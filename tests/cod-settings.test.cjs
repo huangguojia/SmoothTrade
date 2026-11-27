@@ -12,6 +12,6 @@ assert.equal((await ctx.updateCustomerCodSettings(env,{role:'admin',username:'ad
 assert.equal((await ctx.updateCustomerCodSettings(env,{role:'admin',username:'admin'},'CUS-005',{...body,settings:{...body.settings,codOutstandingLimit:100}})).status,422);
 const result=await ctx.updateCustomerCodSettings(env,{role:'admin',username:'admin'},'CUS-005',body);assert.equal(result.ok,true);assert.equal(state.customers[0].codOutstandingLimit,25000);assert.equal(state.extra,'concurrent order edit');
 assert.match(ctx.codLimitError(20000,9825.82,11000),/10,174.18/);
-fs.writeFileSync('/tmp/cod-sql.json',JSON.stringify(events.slice(0,3)));
+fs.writeFileSync(require('node:path').join(require('node:os').tmpdir(),'cod-sql.json'),JSON.stringify(events.slice(0,3)));
 console.log('PASS: duplicate SKU deduplication, settled exclusion, targeted correction, concurrency retry, idempotence, authorization, stale settings conflict, validation and detailed quota message.');
 })().catch(e=>{console.error(e);process.exitCode=1});

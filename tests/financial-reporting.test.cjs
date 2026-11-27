@@ -29,7 +29,7 @@ r=ctx.F.records({...state,skus:[{sku:'S',currency:'USD',channel1:0}]})[0];assert
 const worker=fs.readFileSync('worker/index.js','utf8');vm.runInContext(worker.slice(worker.indexOf('async function syncFinancialRecords'),worker.indexOf('async function api(')),ctx);
 const calls=[];const env={DB:{prepare(sql){return {sql,params:[],bind(...p){this.params=p;return this},async first(){return null},async run(){calls.push([this.sql,this.params]);return {}}}},async batch(items){calls.push(...items.map(x=>[x.sql,x.params]));}}};
 (async()=>{await ctx.syncFinancialRecords(env,{payload:JSON.stringify(state),version:2});await ctx.syncFinancialRecords(env,{payload:JSON.stringify({...state,orders:[{...base,logisticsFeeSnapshot:999}]}),version:1});
-fs.writeFileSync('/tmp/finance-sql-test.json',JSON.stringify({schema:fs.readFileSync('drizzle/0004_financial_reporting.sql','utf8'),calls}));
+fs.writeFileSync(require('node:path').join(require('node:os').tmpdir(),'finance-sql-test.json'),JSON.stringify({schema:fs.readFileSync('drizzle/0004_financial_reporting.sql','utf8'),calls}));
 console.log('PASS: unified costs, receivables, guarantees, fee pass-through, multi-SKU, void/review exclusions, cost provenance, no source mutations.');})().catch(e=>{console.error(e);process.exitCode=1});
 
 const supplierLocked=ctx.F.records({...state,orders:[{...base,purchasePriceSnapshot:15/7,purchasePriceSource:'supplier_purchase_price_locked'}]})[0];assert.equal(supplierLocked.productCost,4.29);assert.equal(supplierLocked.sources[0].source,'supplier_purchase_price_locked');

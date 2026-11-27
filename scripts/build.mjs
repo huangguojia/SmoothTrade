@@ -3,7 +3,7 @@ const root=new URL("../",import.meta.url),output=new URL("../dist/",import.meta.
 await rm(output,{recursive:true,force:true});await mkdir(new URL("server/",output),{recursive:true});
 const [html,css,app,worker]=await Promise.all(["src/index.html","src/styles.css","src/app.js","worker/index.js"].map(x=>readFile(new URL(x,root),"utf8")));
 const template=await readFile(new URL("src/order-template.js",root),"utf8");
-const localeRows=(await readFile(new URL("src/locales/catalog.tsv",root),"utf8")).trim().split("\n").map(line=>line.split("\t"));
+const localeRows=(await readFile(new URL("src/locales/catalog.tsv",root),"utf8")).trim().split(/\r?\n/).map(line=>line.split("\t"));
 const catalogs={en:{},es:{},"zh-TW":JSON.parse(await readFile(new URL("src/locales/zh-TW.json",root),"utf8"))};
 for(const [source,en,es] of localeRows){if(!source||!en||!es)throw new Error(`Incomplete locale: ${source}`);catalogs.en[source]=en;catalogs.es[source]=es;}
 const i18n=(await readFile(new URL("src/i18n.js",root),"utf8")).replace("__LOCALE_CATALOGS__",()=>JSON.stringify(catalogs));

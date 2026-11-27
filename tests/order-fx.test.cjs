@@ -9,6 +9,6 @@ const missing=[{sku:'S',distributorPrice:70}];await c.applyOrderFx(env,{...state
 cached=null;fail=true;const untouched=[{sku:'S',distributorPrice:70}];await assert.rejects(c.applyOrderFx(env,state,untouched,true),/暂不可用/);assert.equal(untouched[0].fxLockedAt,undefined);assert.equal(untouched[0].distributorPrice,70);
 fail=false;expired=true;await assert.rejects(c.latestUsdCny(env),/过期或无效/);
 const sql=[];const atomic={DB:{prepare(q){return {bind(...params){return {q,params}}}},async batch(statements){sql.push(...statements);return [{meta:{changes:0}}]}}};assert.equal(await c.commitFxReview(atomic,{version:1},{},[{...lines[0],orderNo:'O',distributor:'D'}],{username:'a',role:'operations'},'{}','review'),false);assert.equal(sql.length,4);assert(sql.slice(1).every(x=>x.q.includes('WHERE EXISTS')));
-fs.writeFileSync('/tmp/fx-sql-test.json',JSON.stringify(sql));
+fs.writeFileSync(require('node:path').join(require('node:os').tmpdir(),'fx-sql-test.json'),JSON.stringify(sql));
 console.log('PASS latest quotes, CNY/USD mixed orders, source price preservation, approval revaluation, locked purchase costs, no double conversion, immutable lock, provider failure/expiry and CAS guards');
 })().catch(e=>{console.error(e);process.exitCode=1});

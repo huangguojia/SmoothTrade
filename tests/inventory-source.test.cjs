@@ -22,6 +22,6 @@ assert.ok(events.some(s=>s.sql.includes('order_events')));
 supplierCategories=[{category:'X'}];r=await ctx.performOrderCollectionAction(env,user,'create',{order:{...old,date:'2026-10-18',items:[{sku:'OTHER',qty:3}]}});assert.ok(r.ok,JSON.stringify(r));assert.equal(state.orders.at(-1).fulfillmentSource,'external');assert.equal(ctx.serverInventory(state).OTHER.available,0);
 // Correction transaction: execute the actual prepared SQL later using Python SQLite.
 const calls=[];const correctionEnv={DB:{prepare(sql){let params=[];return {sql,params,bind(...p){this.params=p;params=p;return this},async first(){if(sql.includes('inventory_source_records'))return null;return {payload:JSON.stringify({...state,orders:[old]}),version:10}},async all(){return {results:[]}}}},async batch(stmts){calls.push(...stmts.map(s=>[s.sql,s.params]));return [{meta:{changes:1}}];}}};
-await ctx.repairCus006ExternalShipment(correctionEnv);fs.writeFileSync('/tmp/inventory-correction-sql.json',JSON.stringify(calls));
+await ctx.repairCus006ExternalShipment(correctionEnv);fs.writeFileSync(require('node:path').join(require('node:os').tmpdir(),'inventory-correction-sql.json'),JSON.stringify(calls));
 console.log('PASS: unrelated create, no source injection, no new shortage, source authorization, audited external shipment, rollback on invalid stock.');
 })().catch(e=>{console.error(e);process.exitCode=1});

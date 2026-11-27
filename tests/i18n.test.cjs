@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-const rows=fs.readFileSync('src/locales/catalog.tsv','utf8').trim().split('\n').map(s=>s.split('\t'));
+const rows=fs.readFileSync('src/locales/catalog.tsv','utf8').trim().split(/\r?\n/).map(s=>s.split('\t'));
 const catalogs={en:{},es:{},'zh-TW':JSON.parse(fs.readFileSync('src/locales/zh-TW.json','utf8'))};
 for(const [key,en,es] of rows){assert.ok(key&&en&&es);catalogs.en[key]=en;catalogs.es[key]=es;}
 class Element {
