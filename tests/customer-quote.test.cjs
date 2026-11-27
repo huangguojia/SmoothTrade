@@ -1,0 +1,6 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const c={TextEncoder,Uint8Array,document:{addEventListener(){}}};vm.createContext(c);vm.runInContext(fs.readFileSync('shared/quotation.js','utf8'),c);vm.runInContext(fs.readFileSync('src/customer-quote.js','utf8'),c);
+const q={seller:'Example',customer:'Buyer',number:'Q-001',date:'2026-10-29',validUntil:'2026-11-05',items:[{sku:'X',name:'Example product',qty:3,price:1.11}],shipping:25,discount:1,taxRate:5};
+c.validateCustomerQuote(q);assert.equal(c.customerQuoteTotals(q).total,27.45);
+assert.throws(()=>c.validateCustomerQuote({...q,discount:4}));assert.throws(()=>c.validateCustomerQuote({...q,taxRate:101}));assert.throws(()=>c.validateCustomerQuote({...q,validUntil:'2026-10-01'}));assert.throws(()=>c.validateCustomerQuote({...q,items:[{...q.items[0],price:''}]}));
+const pdf=Buffer.from(c.quotePdfBytes([{width:100,height:100,bytes:new Uint8Array([255,216,255,217])}]));const raw=pdf.toString();assert(raw.startsWith('%PDF-1.4'));const start=Number(raw.match(/startxref\n(\d+)/)[1]);assert.equal(pdf.subarray(start,start+4).toString(),'xref');assert(!raw.includes('profit'));console.log('PASS rounded totals, invalid prices/discount/tax/date rejection, self-contained PDF cross-reference');

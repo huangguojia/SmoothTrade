@@ -1,0 +1,15 @@
+{
+  "name": "profitflow-rbac-prototype",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/test.mjs",
+    "test:one": "node scripts/test.mjs --filter",
+    "test:adapters": "node scripts/test-adapters.mjs",
+    "db:guard": "node scripts/migration-guard.mjs",
+    "start": "node --no-warnings scripts/prod-server.mjs",
+    "dev": "node --no-warnings scripts/dev-server.mjs"
+  }
+}

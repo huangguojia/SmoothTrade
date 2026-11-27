@@ -1,0 +1,24 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const worker=fs.readFileSync('worker/index.js','utf8');
+const c=vm.createContext({console,Date,crypto:require('crypto').webcrypto,structuredClone,Request,Response,Headers,Uint8Array,TextEncoder});
+vm.runInContext(worker.split('export default {')[0].replace('__HTML__','""').replace('__CSS__','""').replace('__APP__','""'),c);
+vm.runInContext('normalizeState=s=>s;publicState=s=>s;',c);
+const id='12345678-1234-4321-8765-123456789012';
+let state={customers:[{id:'C1',name:'Hugo',status:'正常',visibleCategories:['Test']}],orders:[{orderNo:'SO-TEST',distributor:'Hugo',creationRequestId:id}],skus:[{sku:'A',category:'Test',currency:'USD'}]};
+const env={DB:{prepare(){return {async first(){return {payload:JSON.stringify(state),version:10}}}}}};
+(async()=>{
+const user={role:'distributor',distributorId:'C1'};
+const replay=await c.performOrderCollectionAction(env,user,'create',{requestId:id});
+assert.equal(replay.ok,true);assert.equal(replay.orderNos[0],'SO-TEST');assert.equal(state.orders.length,1);
+assert.equal((await c.performOrderCollectionAction(env,{role:'operations'},'create',{})).status,403);
+assert.equal((await c.performOrderCollectionAction(env,user,'create',{requestId:'bad'})).status,422);
+vm.runInContext('serverEffectivePrice=()=>15;serverCodOutstanding=()=>0;',c);
+const order={cod:false,date:'2026-10-27',recipientName:'Test',address1:'Test',city:'Test',state:'CA',postalCode:'12345',country:'US',items:[{sku:'A',qty:1}]};
+const changed=await c.performOrderCollectionAction(env,user,'create',{order,expectedPrices:{A:{price:10,currency:'USD'}}});
+assert.equal(changed.status,409);assert.match(changed.error,/价格或币种/);
+const missingHistoryEnv={DB:{prepare(sql){return {bind(...params){assert.equal(params[1],'C1');return this},async first(){return sql.includes('quote_history')?null:{payload:JSON.stringify(state),version:10}}}}}};
+assert.equal((await c.performOrderCollectionAction(missingHistoryEnv,user,'create',{sourceHistoryId:'other-users-history',order})).status,404);
+const expiredHistoryEnv={DB:{prepare(sql){return {bind(){return this},async first(){return sql.includes('quote_history')?{id:'history',kind:'quote',payload:JSON.stringify({validUntil:'2000-01-01'})}:{payload:JSON.stringify(state),version:10}}}}}};
+assert.equal((await c.performOrderCollectionAction(expiredHistoryEnv,user,'create',{sourceHistoryId:'history',order})).status,409);
+console.log('PASS history ownership and expiry gates; replay returns existing order without writes, role and request validation, changed price rejected before creation');
+})().catch(e=>{console.error(e);process.exitCode=1});

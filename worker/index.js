@@ -1,0 +1,4766 @@
+function orderCategoryFees(state,customer,items=[]){
+  const categories=[...new Set(items.map(x=>(state.skus||[]).find(s=>s.sku===(typeof x==='string'?x:x.sku))?.category).filter(Boolean))];
+  const fallback={operation:Number(customer?.warehouseProfit||0),logistics:Number(customer?.logisticsFee||0)};
+  const rules=categories.map(category=>({category,...(state.categoryFees?.[category]||fallback)}));
+  return {operation:rules.length?Math.max(...rules.map(r=>r.operation)):fallback.operation,logistics:rules.length?Math.max(...rules.map(r=>r.logistics)):fallback.logistics,currency:'USD',mode:'max-per-component',rules};
+}
+async function updateCategoryFees(env,u,body){
+  if(u.role!=='admin')return {error:'仅管理员可修改品类费用',status:403};
+  const category=String(body.category||''),reason=String(body.reason||'').trim(),v=body.settings;
+  if(!reason||!v||['operation','logistics'].some(k=>typeof v[k]!=='number'||!Number.isFinite(v[k])||v[k]<0||v[k]>1000000))return {error:'请填写非负费用及修改原因',status:422};
+  for(let attempt=0;attempt<3;attempt++){
+    const row=await env.DB.prepare('SELECT payload,version FROM business_state WHERE id=1').first();if(!row)return {error:'数据库尚未初始化',status:409};
+    const state=normalizeState(JSON.parse(row.payload));if(!(state.categories||[]).includes(category))return {error:'品类不存在',status:404};
+    const before=state.categoryFees?.[category]||null;
+    if(JSON.stringify(before)!==JSON.stringify(body.expected))return {error:'该品类费用已被修改，请刷新后重试',status:409};
+    const settings={operation:orderMoney(v.operation),logistics:orderMoney(v.logistics),currency:'USD'};
+    state.categoryFees={...(state.categoryFees||{}),[category]:settings};
+    const stamp=new Date().toISOString(),id=crypto.randomUUID(),writer=u.username+':category-fee:'+id,detail=JSON.stringify({before,after:settings,reason});
+    const guard=' WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)';
+    const result=await env.DB.batch([
+      env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?').bind(JSON.stringify(state),stamp,writer,row.version),
+      env.DB.prepare('INSERT INTO category_fee_rules(category,operation,logistics,currency,updated_at,updated_by) SELECT ?,?,?,?,?,?'+guard+' ON CONFLICT(category) DO UPDATE SET operation=excluded.operation,logistics=excluded.logistics,currency=excluded.currency,updated_at=excluded.updated_at,updated_by=excluded.updated_by').bind(category,settings.operation,settings.logistics,'USD',stamp,u.username,row.version+1,writer),
+      env.DB.prepare('INSERT INTO category_fee_events(event_id,category,occurred_at,username,detail) SELECT ?,?,?,?,?'+guard).bind(id,category,stamp,u.username,detail,row.version+1,writer),
+      env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,?'+guard).bind(stamp,u.username,u.role,'修改品类订单费用',category,detail,row.version+1,writer)
+    ]);
+    if(result[0]?.meta?.changes)return {ok:true,state:publicState(state,u),version:row.version+1};
+  }return {error:'数据正在更新，请重试',status:409};
+}
+const HTML = __HTML__,
+  CSS = __CSS__,
+  APP = __APP__;
+const INITIAL_HASH =
+  "6269bdc44514c668efb1ee9442d68ac81c662367fa36c1883e3027ee197f4036";
+const BUILTIN = {
+  "admin.demo": { role: "admin", hash: INITIAL_HASH },
+  "operations.demo": { role: "operations", hash: INITIAL_HASH },
+  "finance.demo": { role: "finance", hash: INITIAL_HASH },
+  "pacific.client": {
+    role: "distributor",
+    distributorId: "CUS-004",
+    hash: INITIAL_HASH,
+  },
+};
+let legacyRepairsChecked = false;
+let seedPurgeChecked = false;
+let seedSkuPurgeChecked = false;
+const json = (data, status = 200, headers = {}) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      ...headers,
+    },
+  });
+const hex = (b) =>
+  [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
+const hash = async (s) =>
+  hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
+// === ATTRIBUTION_SOURCE_START ===
+const ATTR_UNATTRIBUTED = "未归属";
+// 终端小B稳定标识：trim → lowercase → 折叠空白后，用 country+postal+recipient 组合Hash。
+// 收件人为空时不猜测，返回空串（对应"未归属"）。纯同步 FNV 双Hash，跨环境确定性一致。
+function attributionKey(recipient, country, postal) {
+  const norm = s => String(s || "").trim().toLowerCase().replace(/\s+/g, " ");
+  const who = norm(recipient);
+  if (!who) return "";
+  const raw = [who, norm(country), norm(postal)].join("|");
+  let h1 = 0x811c9dc5, h2 = 0x01000193;
+  for (let i = 0; i < raw.length; i++) {
+    h1 = Math.imul(h1 ^ raw.charCodeAt(i), 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ raw.charCodeAt(i), 0x85ebca6b) >>> 0;
+  }
+  return "ck_" + h1.toString(36) + h2.toString(36);
+}
+// 按 channel 聚合：订单数/应收/利润（直接读财务账本，不重算口径）/复购率。
+// allowedSkus 非空时为 operations 品类过滤：订单所有行的 SKU 都必须可见。
+function aggregateAttribution(headers, records, allowedSkus) {
+  const profitByOrder = new Map(), recvByOrder = new Map();
+  for (const r of records || []) {
+    if (!r.eligible) continue;
+    profitByOrder.set(r.order_no, (profitByOrder.get(r.order_no) || 0) + (r.profit_cents || 0));
+    recvByOrder.set(r.order_no, (recvByOrder.get(r.order_no) || 0) + (r.receivable_cents || 0));
+  }
+  const buckets = new Map(), clientOrders = new Map();
+  for (const h of headers || []) {
+    let lines = [];
+    try { lines = JSON.parse(h.lines_snapshot || "[]"); } catch { lines = []; }
+    if (allowedSkus && lines.length && !lines.every(l => allowedSkus.has(l.sku))) continue;
+    const ch = h.channel || ATTR_UNATTRIBUTED;
+    if (!buckets.has(ch)) buckets.set(ch, { channel: ch, orders: 0, receivableCents: 0, profitCents: 0, clients: new Set(), campaigns: new Map() });
+    const b = buckets.get(ch);
+    b.orders++;
+    b.receivableCents += recvByOrder.get(h.order_no) || 0;
+    b.profitCents += profitByOrder.get(h.order_no) || 0;
+    if (h.end_client_key) {
+      b.clients.add(h.end_client_key);
+      clientOrders.set(h.end_client_key, (clientOrders.get(h.end_client_key) || 0) + 1);
+    }
+    if (h.channel_campaign) b.campaigns.set(h.channel_campaign, (b.campaigns.get(h.channel_campaign) || 0) + 1);
+  }
+  const totalRepeat = [...clientOrders.values()].filter(n => n > 1).length;
+  const totalClients = clientOrders.size;
+  const result = [...buckets.values()].map(b => ({
+    channel: b.channel, orders: b.orders,
+    receivableCents: b.receivableCents, profitCents: b.profitCents,
+    identifiedClients: b.clients.size,
+    campaigns: [...b.campaigns.entries()].map(([name, count]) => ({ name, count })),
+  })).sort((a, b) => b.orders - a.orders);
+  return { buckets: result, repeatClients: totalRepeat, identifiedClients: totalClients, repeatRate: totalClients ? totalRepeat / totalClients : 0 };
+}
+// === ATTRIBUTION_SOURCE_END ===
+const bytes = (n) => {
+  const a = new Uint8Array(n);
+  crypto.getRandomValues(a);
+  return a;
+};
+async function strongHash(password, iterations = 100000) {
+  const salt = bytes(16),
+    key = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(password),
+      "PBKDF2",
+      false,
+      ["deriveBits"],
+    ),
+    derived = await crypto.subtle.deriveBits(
+      { name: "PBKDF2", hash: "SHA-256", salt, iterations },
+      key,
+      256,
+    );
+  return `pbkdf2$${iterations}$${hex(salt)}$${hex(derived)}`;
+}
+async function verifyPassword(password, stored) {
+  if (!stored) return false;
+  if (!stored.startsWith("pbkdf2$")) return (await hash(password)) === stored;
+  const [, count, saltHex, expected] = stored.split("$"),
+    salt = new Uint8Array(saltHex.match(/.{2}/g).map((x) => parseInt(x, 16))),
+    key = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(password),
+      "PBKDF2",
+      false,
+      ["deriveBits"],
+    ),
+    derived = await crypto.subtle.deriveBits(
+      { name: "PBKDF2", hash: "SHA-256", salt, iterations: +count },
+      key,
+      256,
+    );
+  return hex(derived) === expected;
+}
+// 登录限流：纯函数负责状态判定，DB 读写单独封装，便于单测（tests/login-security.test.cjs）
+const LOGIN_MAX_FAILURES = 5, LOGIN_LOCK_MS = 15 * 60 * 1000;
+const loginAttemptKey = (normalized, req) =>
+  normalized + '|' + (req.headers.get('cf-connecting-ip') || req.headers.get('x-forwarded-for') || '');
+function loginLockState(row, nowMs) {
+  if (!row) return { locked: false, failures: 0 };
+  return { locked: !!row.locked_until && Date.parse(row.locked_until) > nowMs, failures: row.failures || 0 };
+}
+function nextFailureState(failures, nowMs) {
+  const n = failures + 1;
+  return { failures: n, lockedUntil: n >= LOGIN_MAX_FAILURES ? new Date(nowMs + LOGIN_LOCK_MS).toISOString() : null };
+}
+const readAttempts = (env, key) =>
+  env.DB.prepare('SELECT failures,locked_until FROM login_attempts WHERE attempt_key=?').bind(key).first();
+const upsertAttempts = (env, key, failures, lockedUntil, iso) =>
+  env.DB.prepare(`INSERT INTO login_attempts(attempt_key,failures,locked_until,updated_at) VALUES(?,?,?,?)
+  ON CONFLICT(attempt_key) DO UPDATE SET failures=excluded.failures,locked_until=excluded.locked_until,updated_at=excluded.updated_at`)
+  .bind(key, failures, lockedUntil, iso).run();
+const clearAttempts = (env, key) =>
+  env.DB.prepare('DELETE FROM login_attempts WHERE attempt_key=?').bind(key).run();
+const cookie = (req) =>
+  Object.fromEntries(
+    (req.headers.get("cookie") || "")
+      .split(";")
+      .map((x) => x.trim().split("="))
+      .filter((x) => x.length === 2),
+  );
+const LEGACY_SESSION_EXPIRY = '9999-12-31T23:59:59.999Z';
+const SESSION_TTL_MS = 30 * 86400 * 1000;
+const sessionTtlMs = env => env.PERSISTENT_SESSION === 'true' ? Infinity : SESSION_TTL_MS;
+const sessionExpiryIso = (env, nowMs = Date.now()) => env.PERSISTENT_SESSION === 'true'
+  ? LEGACY_SESSION_EXPIRY : new Date(nowMs + SESSION_TTL_MS).toISOString();
+const sessionCookieMaxAge = env => env.PERSISTENT_SESSION === 'true' ? 34560000 : Math.floor(SESSION_TTL_MS / 1000);
+const authenticatedSessions = new WeakMap();
+const persistentSessionCookie = (token, env) =>
+  `pf_session=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${sessionCookieMaxAge(env)}`;
+async function retainSession(req,env,table,token,tokenHash,expiry,user){
+  // Only a currently valid session may be extended; never recreate a revoked row.
+  const nowIso = new Date().toISOString();
+  if(env.PERSISTENT_SESSION === 'true'){
+    if(expiry!==LEGACY_SESSION_EXPIRY)await env.DB.prepare(`UPDATE ${table} SET expires_at=? WHERE token_hash=? AND expires_at>?`).bind(LEGACY_SESSION_EXPIRY,tokenHash,nowIso).run();
+  }else{
+    // 默认：滑动续期 30 天（每次带有效会话的请求都续）
+    await env.DB.prepare(`UPDATE ${table} SET expires_at=? WHERE token_hash=? AND expires_at>?`).bind(new Date(Date.now()+SESSION_TTL_MS).toISOString(),tokenHash,nowIso).run();
+  }
+  authenticatedSessions.set(req,token);
+  return user;
+}
+function renewSessionCookie(req,env,response,url){
+ const token=authenticatedSessions.get(req);
+ if(!token||url.pathname==='/api/logout'||response.status===401||response.headers.has('set-cookie'))return response;
+ const headers=new Headers(response.headers);headers.set('set-cookie',persistentSessionCookie(token,env));headers.set('cache-control','no-store');
+ return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
+}
+async function session(req, env) {
+  const token = cookie(req).pf_session;
+  if (!token) return null;
+  const tokenHash = await hash(token),
+    now = new Date().toISOString();
+  const regular=await env.DB.prepare(
+    "SELECT username, role, distributor_id AS distributorId, expires_at AS expiresAt FROM sessions WHERE token_hash=? AND expires_at>?",
+  )
+    .bind(tokenHash, now)
+    .first();
+  if(regular){const {expiresAt,...user}=regular;return retainSession(req,env,'sessions',token,tokenHash,expiresAt,user);}
+  const supplier=await env.DB.prepare("SELECT a.username,a.id AS supplierId,s.expires_at AS expiresAt FROM supplier_sessions s JOIN supplier_accounts a ON a.id=s.supplier_id WHERE s.token_hash=? AND s.expires_at>? AND a.status='正常'").bind(tokenHash,now).first();
+  if(!supplier)return null;
+  const {expiresAt,...user}=supplier;return retainSession(req,env,'supplier_sessions',token,tokenHash,expiresAt,{...user,role:'supplier'});
+}
+const proofTypes = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "application/pdf",
+]);
+const safeFileName = (name) =>
+  String(name || "proof")
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .slice(-120) || "proof";
+async function audit(env, u, action, objectId = "", detail = "") {
+  await env.DB.prepare(
+    "INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) VALUES(?,?,?,?,?,?)",
+  )
+    .bind(
+      new Date().toISOString(),
+      u.username,
+      u.role,
+      action,
+      objectId,
+      String(detail).slice(0, 1000),
+    )
+    .run();
+}
+function stateUser(state, username) {
+  const roleMap = { 管理员: "admin", 运营: "operations", 财务: "finance" },
+    normalized = String(username || "").trim().toLowerCase(),
+    u = state?.systemUsers?.find(
+      (x) => String(x.username || "").trim().toLowerCase() === normalized,
+    );
+  if (u)
+    return {
+      username: u.username,
+      role: roleMap[u.role],
+      hash: u.passwordHash,
+      status: u.status,
+    };
+  const c = state?.customers?.find(
+    (x) => String(x.account || "").trim().toLowerCase() === normalized,
+  );
+  return c
+    ? {
+        username: c.account,
+        role: "distributor",
+        distributorId: c.id,
+        hash: c.passwordHash,
+        status: c.status,
+      }
+    : null;
+}
+function normalizeState(state) {
+  if (!state) return state;
+  if (!Array.isArray(state.categories))
+    state.categories = [
+      ...new Set((state.skus || []).map((x) => x.category).filter(Boolean)),
+    ];
+  for (const c of state.customers || [])
+    Object.assign(c, {
+      allowCod: c.allowCod ?? true,
+      codLimit: Number(c.codLimit ?? 5000),
+      codOutstandingLimit: Number(
+        c.codOutstandingLimit ?? ((c.allowCod ?? true) ? 10000 : 0),
+      ),
+      allowedCollectionMethods: c.allowedCollectionMethods || [
+        "PayPal",
+        "Stripe",
+        "Zelle",
+        "Bank Transfer",
+      ],
+      riskLevel: c.riskLevel || "正常",
+      codEffectiveDate: c.codEffectiveDate || "",
+      codApprovalReason: c.codApprovalReason || "",
+    });
+  for (const o of state.orders || [])
+    if (o.cod && (!o.settlementStatus || o.settlementStatus === "非代收")) {
+      o.settlementStatus =
+        o.paymentStatus === "已付款"
+          ? "待返款"
+          : o.orderReviewStatus === "审核驳回"
+            ? "审核驳回"
+            : "待订单审核";
+      o.refundStatus = o.settlementStatus;
+    }
+  return state;
+}
+function correctCodSettlementHistory(state) {
+  if (state?.dataCorrections?.codSettlementV58) return 0;
+  const groups = new Map();
+  for (const o of state?.orders || []) {
+    if (!o.cod) continue;
+    if (!groups.has(o.orderNo)) groups.set(o.orderNo, []);
+    groups.get(o.orderNo).push(o);
+  }
+  let corrected = 0;
+  const finalStatuses = new Set([
+    "待返款",
+    "运营已返款",
+    "返款异常",
+    "分销商已确认",
+  ]);
+  for (const lines of groups.values()) {
+    const first = lines[0],
+      paid = first.paymentStatus === "已付款";
+    let target = null;
+    if (paid && !finalStatuses.has(first.settlementStatus)) target = "待返款";
+    if (!paid && first.settlementStatus === "待返款")
+      target =
+        first.orderReviewStatus === "审核驳回"
+          ? "审核驳回"
+          : first.orderReviewStatus === "已确认"
+            ? "待付款审核"
+            : "待订单审核";
+    if (target) {
+      for (const o of lines) {
+        o.settlementStatus = target;
+        o.refundStatus = target;
+      }
+      corrected++;
+    }
+  }
+  state.dataCorrections = {
+    ...(state.dataCorrections || {}),
+    codSettlementV58: {
+      correctedOrders: corrected,
+      correctedAt: new Date().toISOString(),
+    },
+  };
+  return corrected;
+}
+async function repairCodSettlementHistory(env) {
+  const row = await env.DB.prepare(
+    "SELECT payload,version FROM business_state WHERE id=1",
+  ).first();
+  if (!row) return;
+  const state = JSON.parse(row.payload);
+  if (state?.dataCorrections?.codSettlementV58) return;
+  const corrected = correctCodSettlementHistory(state),
+    now = new Date().toISOString(),
+    result = await env.DB.prepare(
+      "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?",
+    )
+      .bind(
+        JSON.stringify(state),
+        now,
+        "system:cod-settlement-v58",
+        row.version,
+      )
+      .run();
+  if (result.meta.changes)
+    await audit(
+      env,
+      { username: "system", role: "system" },
+      "校正历史代收结算状态",
+      "app_state",
+      `已检查历史代收订单，校正 ${corrected} 个订单`,
+    );
+}
+function correctBalancePaidHistory(state) {
+  if (state?.dataCorrections?.nonCodBalanceSettlementV59) return 0;
+  const groups = new Map();
+  for (const o of state?.orders || []) {
+    if (!groups.has(o.orderNo)) groups.set(o.orderNo, []);
+    groups.get(o.orderNo).push(o);
+  }
+  let corrected = 0;
+  for (const lines of groups.values()) {
+    const first = lines[0],
+      fullyCovered =
+        !first.cod &&
+        first.orderReviewStatus === "已确认" &&
+        first.paymentStatus === "待付款" &&
+        Number(first.refundBalanceUsed || 0) > 0 &&
+        Number(first.paymentDue || 0) <= 0.01;
+    if (!fullyCovered) continue;
+    for (const o of lines)
+      Object.assign(o, {
+        paymentStatus: "已付款",
+        paymentMethod: "待返余额抵扣",
+        paidAmount: 0,
+        paymentReview: "balance_credit",
+        paymentReviewedAt: new Date().toISOString(),
+        paymentReviewedBy: "系统自动抵扣",
+        fulfillmentStatus:
+          o.fulfillmentStatus === "待采购" ? "待采购" : "已锁库",
+        status: "已付款 / 待发货",
+      });
+    corrected++;
+  }
+  state.dataCorrections = {
+    ...(state.dataCorrections || {}),
+    nonCodBalanceSettlementV59: {
+      correctedOrders: corrected,
+      correctedAt: new Date().toISOString(),
+    },
+  };
+  return corrected;
+}
+async function repairBalancePaidHistory(env) {
+  const row = await env.DB.prepare(
+    "SELECT payload,version FROM business_state WHERE id=1",
+  ).first();
+  if (!row) return;
+  const state = JSON.parse(row.payload);
+  if (state?.dataCorrections?.nonCodBalanceSettlementV59) return;
+  const corrected = correctBalancePaidHistory(state),
+    now = new Date().toISOString(),
+    result = await env.DB.prepare(
+      "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?",
+    )
+      .bind(
+        JSON.stringify(state),
+        now,
+        "system:balance-payment-v59",
+        row.version,
+      )
+      .run();
+  if (result.meta.changes)
+    await audit(
+      env,
+      { username: "system", role: "system" },
+      "校正待返余额全额抵扣订单",
+      "app_state",
+      `已检查历史非代收订单，自动确认付款 ${corrected} 个订单`,
+    );
+}
+async function repairCus006Order0008(env) {
+  const row = await env.DB.prepare(
+    "SELECT payload,version FROM business_state WHERE id=1",
+  ).first();
+  if (!row) return;
+  const state = JSON.parse(row.payload),
+    key = "cus006Order0008CreditV64";
+  if (state.dataCorrections?.[key]) return;
+  const customer = state.customers?.find((c) => c.id === "CUS-006"),
+    orderNo = "SO-26.9.11-0008",
+    lines = (state.orders || []).filter(
+      (o) => o.orderNo === orderNo && o.distributor === customer?.name,
+    ),
+    head = lines[0];
+  let outcome = "",
+    updatedAt = new Date().toISOString();
+  const cents = (v) => Math.round(Number(v || 0) * 100);
+  if (!customer || !head) outcome = "CUS-006 或指定订单不存在";
+  else if (
+    head.cod ||
+    head.orderReviewStatus !== "已确认" ||
+    head.paymentStatus !== "待付款" ||
+    head.paymentProofKey ||
+    Number(head.paidAmount || 0) > 0
+  )
+    outcome = `状态不符合安全校正条件：审核 ${head.orderReviewStatus || "—"}、付款 ${head.paymentStatus || "—"}、凭证 ${!!head.paymentProofKey}、提交时间 ${head.submittedAt || "—"}、实付 ${head.paidAmount || 0}、方式 ${head.paymentMethod || "—"}`;
+  else {
+    const total =
+        lines.reduce(
+          (n, o) =>
+            n + cents(o.distributorPrice ?? o.salePrice) * Number(o.qty || 0),
+          0,
+        ) +
+        cents(head.operationFeeSnapshot ?? head.warehouseProfitSnapshot) +
+        cents(
+          head.logisticsFeeSnapshot ??
+            Math.max(
+              0,
+              Number(head.shipping || 0) -
+                Number(
+                  (head.operationFeeSnapshot ?? head.warehouseProfitSnapshot) ||
+                    0,
+                ),
+            ),
+        ),
+      prior = cents(head.refundBalanceUsed),
+      due = Math.max(0, total - prior);
+    if (!Number.isSafeInteger(total) || total < 0 || prior < 0 || prior > total)
+      outcome = "订单费用或原抵扣数据异常，需人工核对";
+    else {
+      for (const [i, o] of lines.entries())
+        Object.assign(o, {
+          creditDebt: i === 0 ? due / 100 : 0,
+          paymentDue: 0,
+          paymentStatus: "已付款",
+          paymentMethod: "待返余额抵扣",
+          paymentReview: "balance_credit",
+          paidAmount: 0,
+          paymentReviewedAt: updatedAt,
+          paymentReviewedBy: "系统历史负余额校正",
+          fulfillmentStatus:
+            o.fulfillmentStatus === "待采购" ? "待采购" : "已锁库",
+          status: "已付款 / 待发货",
+        });
+      let remaining = due,
+        offset = 0;
+      const groups = new Map();
+      for (const o of state.orders || [])
+        if (
+          o.distributor === customer.name &&
+          o.cod &&
+          o.paymentStatus === "已付款" &&
+          o.settlementStatus === "待返款"
+        ) {
+          if (!groups.has(o.orderNo)) groups.set(o.orderNo, []);
+          groups.get(o.orderNo).push(o);
+        }
+      for (const group of groups.values()) {
+        if (remaining <= 0) break;
+        const first = group[0],
+          collected = cents(first.collectionAmount),
+          fee =
+            Math.round((collected * Number(first.feeRate || 0)) / 100) +
+            cents(first.fixedFee),
+          charges =
+            group.reduce(
+              (n, o) =>
+                n +
+                cents(o.distributorPrice ?? o.salePrice) * Number(o.qty || 0),
+              0,
+            ) +
+            cents(first.operationFeeSnapshot ?? first.warehouseProfitSnapshot) +
+            cents(
+              first.logisticsFeeSnapshot ??
+                Math.max(
+                  0,
+                  Number(first.shipping || 0) -
+                    Number(
+                      (first.operationFeeSnapshot ??
+                        first.warehouseProfitSnapshot) ||
+                        0,
+                    ),
+                ),
+            ),
+          oldApplied = cents(first.balanceAppliedOut),
+          available = Math.max(0, collected - fee - charges - oldApplied),
+          take = Math.min(available, remaining);
+        if (!take) continue;
+        for (const o of group) {
+          o.balanceAppliedOut = Number(o.balanceAppliedOut || 0) + take / 100;
+          o.refundAmount =
+            (collected - fee - charges - oldApplied - take) / 100;
+        }
+        remaining -= take;
+        offset += take;
+      }
+      head.creditDebt = remaining / 100;
+      outcome = `费用 ${total / 100}；原抵扣 ${prior / 100}；新增负余额 ${due / 100}；已冲抵 ${offset / 100}；剩余 ${remaining / 100}`;
+    }
+  }
+  state.dataCorrections = {
+    ...(state.dataCorrections || {}),
+    [key]: { orderNo, customerId: "CUS-006", result: outcome, at: updatedAt },
+  };
+  const result = await env.DB.prepare(
+    "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?",
+  )
+    .bind(
+      JSON.stringify(state),
+      updatedAt,
+      "system:cus006-credit-v62",
+      row.version,
+    )
+    .run();
+  if (result.meta.changes)
+    await audit(
+      env,
+      { username: "system", role: "system" },
+      "指定订单历史账务校正",
+      orderNo,
+      `CUS-006；${outcome}`,
+    );
+}
+async function repairCus006Order0019(env) {
+  const row = await env.DB.prepare(
+    "SELECT payload,version FROM business_state WHERE id=1",
+  ).first();
+  if (!row) return;
+  const state = JSON.parse(row.payload),
+    key = "cus006Order0019CreditV66";
+  if (state.dataCorrections?.[key]) return;
+  const customer = state.customers?.find((c) => c.id === "CUS-006"),
+    orderNo = "SO-26.9.24-0019",
+    lines = (state.orders || []).filter(
+      (o) => o.orderNo === orderNo && o.distributor === customer?.name,
+    ),
+    head = lines[0],
+    cents = (v) => Math.round(Number(v || 0) * 100),
+    at = new Date().toISOString();
+  let outcome = "";
+  if (!head) outcome = "指定订单不存在";
+  else if (
+    head.cod ||
+    head.orderReviewStatus !== "已确认" ||
+    head.paymentStatus !== "待付款" ||
+    head.paymentProofKey ||
+    Number(head.paidAmount || 0) > 0
+  )
+    outcome = `状态不符合安全校正条件：${head.orderReviewStatus}/${head.paymentStatus}，已确认凭证 ${!!head.paymentProofKey}，实付 ${head.paidAmount || 0}`;
+  else {
+    const total =
+        lines.reduce(
+          (n, o) =>
+            n +
+            cents(
+              Number(o.distributorPrice ?? o.salePrice) * Number(o.qty || 0),
+            ),
+          0,
+        ) +
+        cents(head.operationFeeSnapshot ?? head.warehouseProfitSnapshot) +
+        cents(
+          head.logisticsFeeSnapshot ??
+            Math.max(
+              0,
+              Number(head.shipping || 0) -
+                Number(
+                  (head.operationFeeSnapshot ?? head.warehouseProfitSnapshot) ||
+                    0,
+                ),
+            ),
+        ),
+      already = cents(head.refundBalanceUsed),
+      due = Math.max(0, total - already);
+    if (
+      !Number.isSafeInteger(total) ||
+      total <= 0 ||
+      already < 0 ||
+      already > total
+    )
+      outcome = "订单金额或历史抵扣异常，未改写";
+    else {
+      let remaining = due,
+        used = 0;
+      const groups = new Map();
+      for (const o of state.orders || [])
+        if (
+          o.distributor === customer.name &&
+          o.cod &&
+          o.paymentStatus === "已付款" &&
+          o.settlementStatus === "待返款"
+        ) {
+          if (!groups.has(o.orderNo)) groups.set(o.orderNo, []);
+          groups.get(o.orderNo).push(o);
+        }
+      for (const g of groups.values()) {
+        if (remaining <= 0) break;
+        const first = g[0],
+          collected = cents(first.collectionAmount),
+          fee =
+            Math.round((collected * Number(first.feeRate || 0)) / 100) +
+            cents(first.fixedFee),
+          charges =
+            g.reduce(
+              (n, o) =>
+                n +
+                cents(
+                  Number(o.distributorPrice ?? o.salePrice) *
+                    Number(o.qty || 0),
+                ),
+              0,
+            ) +
+            cents(first.operationFeeSnapshot ?? first.warehouseProfitSnapshot) +
+            cents(
+              first.logisticsFeeSnapshot ??
+                Math.max(
+                  0,
+                  Number(first.shipping || 0) -
+                    Number(
+                      (first.operationFeeSnapshot ??
+                        first.warehouseProfitSnapshot) ||
+                        0,
+                    ),
+                ),
+            ),
+          oldApplied = cents(first.balanceAppliedOut),
+          available = Math.max(0, collected - fee - charges - oldApplied),
+          take = Math.min(available, remaining);
+        if (!take) continue;
+        for (const o of g) {
+          o.balanceAppliedOut = Number(o.balanceAppliedOut || 0) + take / 100;
+          o.refundAmount =
+            (collected - fee - charges - oldApplied - take) / 100;
+        }
+        remaining -= take;
+        used += take;
+      }
+      const stock = new Map();
+      for (const p of state.purchases || [])
+        if (p.status === "已入库")
+          stock.set(
+            p.sku,
+            (stock.get(p.sku) || 0) +
+              Math.max(
+                0,
+                Number(p.receivedQty || 0) - Number(p.damagedQty || 0),
+              ),
+          );
+      for (const o of state.orders || [])
+        if (
+          ["已锁库", "待发货", "已发货", "已签收"].includes(o.fulfillmentStatus)
+        )
+          stock.set(o.sku, (stock.get(o.sku) || 0) - Number(o.qty || 0));
+      const shortage = lines.some(
+        (o) => (stock.get(o.sku) || 0) < Number(o.qty || 0),
+      );
+      for (const [i, o] of lines.entries())
+        Object.assign(o, {
+          refundBalanceUsed: i === 0 ? (already + used) / 100 : 0,
+          creditDebt: i === 0 ? remaining / 100 : 0,
+          paymentDue: 0,
+          paymentStatus: "已付款",
+          paymentMethod: "待返余额抵扣",
+          paymentReview: "balance_credit",
+          paidAmount: 0,
+          paymentReviewedAt: at,
+          paymentReviewedBy: "系统历史负余额校正",
+          fulfillmentStatus: shortage ? "待采购" : "已锁库",
+          status: shortage ? "已付款 / 待采购" : "已付款 / 待发货",
+        });
+      outcome = `费用 ${total / 100}；原抵扣 ${already / 100}；本次抵扣 ${used / 100}；待冲抵负余额 ${remaining / 100}；履约 ${shortage ? "待采购" : "已锁库"}`;
+    }
+  }
+  state.dataCorrections = {
+    ...(state.dataCorrections || {}),
+    [key]: { customerId: "CUS-006", orderNo, result: outcome, at },
+  };
+  const result = await env.DB.prepare(
+    "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?",
+  )
+    .bind(JSON.stringify(state), at, "system:cus006-credit-v66", row.version)
+    .run();
+  if (result.meta.changes)
+    await audit(
+      env,
+      { username: "system", role: "system" },
+      "指定订单0019账务校正",
+      orderNo,
+      `CUS-006；${outcome}`,
+    );
+}
+async function reconcileCus006Ledger(env) {
+  const row = await env.DB.prepare(
+    "SELECT payload,version FROM business_state WHERE id=1",
+  ).first();
+  if (!row) return;
+  const state = JSON.parse(row.payload),
+    key = "cus006FullLedgerV68";
+  if (state.dataCorrections?.[key]) return;
+  const customer = state.customers?.find((c) => c.id === "CUS-006");
+  if (!customer) return;
+  const groups = new Map();
+  for (const o of state.orders || [])
+    if (o.distributor === customer.name) {
+      if (!groups.has(o.orderNo)) groups.set(o.orderNo, []);
+      groups.get(o.orderNo).push(o);
+    }
+  const cod = [],
+    non = [],
+    untouched = [],
+    moneyCents = (value) => Math.round(Number(value || 0) * 100),
+    charges = (lines) => {
+      const h = lines[0],
+        products = lines.reduce(
+          (n, o) =>
+            n + Number(o.distributorPrice ?? o.salePrice) * Number(o.qty || 0),
+          0,
+        ),
+        operation = Number(
+          h.operationFeeSnapshot ?? h.warehouseProfitSnapshot ?? 0,
+        ),
+        logistics = Number(
+          h.logisticsFeeSnapshot ??
+            Math.max(0, Number(h.shipping || 0) - operation),
+        );
+      return moneyCents(products + operation + logistics);
+    };
+  for (const [orderNo, lines] of groups) {
+    const h = lines[0];
+    if (h.cod) {
+      if (h.paymentStatus === "已付款" && h.settlementStatus === "待返款")
+        cod.push({ orderNo, lines, head: h });
+      else untouched.push(orderNo);
+    } else if (
+      h.orderReviewStatus === "已确认" &&
+      h.paymentStatus === "已付款" &&
+      h.paymentMethod === "待返余额抵扣" &&
+      !h.paymentProofKey &&
+      Number(h.paidAmount || 0) === 0
+    )
+      non.push({ orderNo, lines, head: h });
+    else untouched.push(orderNo);
+  }
+  const now = new Date().toISOString(),
+    before = {},
+    after = {},
+    errors = [];
+  for (const { orderNo, head } of cod)
+    before[orderNo] = {
+      applied: head.balanceAppliedOut ?? 0,
+      refund: head.refundAmount ?? null,
+    };
+  for (const { orderNo, head } of non)
+    before[orderNo] = {
+      credit: head.refundBalanceUsed ?? 0,
+      debt: head.creditDebt ?? 0,
+      due: head.paymentDue ?? null,
+    };
+  if (non.length !== 3 || cod.length !== 16 || untouched.length !== 2)
+    errors.push(
+      `订单范围变化：代收待返 ${cod.length}、余额抵扣 ${non.length}、其他 ${untouched.length}`,
+    );
+  const codFunds = cod
+    .sort((a, b) =>
+      String(a.head.orderReviewedAt || a.head.date).localeCompare(
+        String(b.head.orderReviewedAt || b.head.date),
+      ),
+    )
+    .map((g) => {
+      const h = g.head,
+        gross = moneyCents(
+          Number(h.collectionAmount || 0) -
+            charges(g.lines) / 100 -
+            (Number(h.collectionAmount || 0) * Number(h.feeRate || 0)) / 100 -
+            Number(h.fixedFee || 0),
+        );
+      if (gross < 0) errors.push(`${g.orderNo} 代收待返金额为负`);
+      return { ...g, gross, applied: 0 };
+    });
+  const nonDebts = non
+    .sort((a, b) =>
+      String(a.head.orderReviewedAt || a.head.date).localeCompare(
+        String(b.head.orderReviewedAt || b.head.date),
+      ),
+    )
+    .map((g) => ({ ...g, total: charges(g.lines), applied: 0, debt: 0 }));
+  if (errors.length) {
+    await audit(
+      env,
+      { username: "system", role: "system" },
+      "CUS006全量账务校正暂停",
+      "CUS-006",
+      errors.join("；"),
+    );
+    return;
+  }
+  for (const debt of nonDebts) {
+    let left = debt.total;
+    for (const fund of codFunds) {
+      const take = Math.min(left, fund.gross - fund.applied);
+      if (take <= 0) continue;
+      fund.applied += take;
+      debt.applied += take;
+      left -= take;
+      if (!left) break;
+    }
+    debt.debt = left;
+  }
+  const appliedTotal = codFunds.reduce((n, g) => n + g.applied, 0),
+    creditedTotal = nonDebts.reduce((n, g) => n + g.applied, 0);
+  if (appliedTotal !== creditedTotal) throw Error("CUS-006 账本借贷不平衡");
+  for (const g of codFunds) {
+    const refund = (g.gross - g.applied) / 100;
+    for (const o of g.lines) {
+      o.balanceAppliedOut = g.applied / 100;
+      o.refundAmount = refund;
+    }
+    after[g.orderNo] = { applied: g.applied / 100, refund };
+  }
+  for (const g of nonDebts) {
+    for (const [i, o] of g.lines.entries()) {
+      o.refundBalanceUsed = i === 0 ? g.applied / 100 : 0;
+      o.creditDebt = i === 0 ? g.debt / 100 : 0;
+      o.paymentDue = 0;
+    }
+    after[g.orderNo] = {
+      total: g.total / 100,
+      credit: g.applied / 100,
+      debt: g.debt / 100,
+      due: 0,
+    };
+  }
+  const summary = {
+    customerId: "CUS-006",
+    orderCount: groups.size,
+    codReconciled: cod.length,
+    nonCodReconciled: non.length,
+    untouched,
+    appliedTotal: appliedTotal / 100,
+    remainingDebt: nonDebts.reduce((n, g) => n + g.debt, 0) / 100,
+    pendingRefund: codFunds.reduce((n, g) => n + g.gross - g.applied, 0) / 100,
+    before,
+    after,
+    at: now,
+  };
+  state.dataCorrections = { ...(state.dataCorrections || {}), [key]: summary };
+  const result = await env.DB.prepare(
+    "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?",
+  )
+    .bind(JSON.stringify(state), now, "system:cus006-ledger-v68", row.version)
+    .run();
+  if (result.meta.changes) {
+    await audit(
+      env,
+      { username: "system", role: "system" },
+      "CUS006全量账务校正",
+      "CUS-006",
+      `核对 ${groups.size} 单；校正 ${cod.length} 笔代收待返和 ${non.length} 笔非代收抵扣；累计抵扣 ${summary.appliedTotal}；剩余负余额 ${summary.remainingDebt}；待返 ${summary.pendingRefund}；其他 ${untouched.join(",")}`,
+    );
+  }
+}
+function publicState(state, u) {
+  const out = structuredClone(normalizeState(state));
+  if (out.dataCorrections) {
+    delete out.dataCorrections.seedCustomersPurgeV108;
+    delete out.dataCorrections.seedSkusPurgeV109;
+  }
+  (out.systemUsers || []).forEach((x) => {
+    delete x.password;
+    delete x.passwordHash;
+  });
+  (out.customers || []).forEach((x) => {
+    delete x.password;
+    delete x.passwordHash;
+  });
+  if (u.role === "distributor") {
+    const customer = (out.customers || []).find(
+        (c) => c.id === u.distributorId,
+      ),
+      name = customer?.name;
+    out.orders = (out.orders || []).filter((x) => x.distributor === name);
+    out.customers = customer ? [customer] : [];
+    out.systemUsers = [];
+    out.purchases = (out.purchases || []).map((p) => ({
+      sku: p.sku,
+      qty: p.qty,
+      receivedQty: p.receivedQty,
+      damagedQty: p.damagedQty,
+      status: p.status,
+    }));
+    out.priceOverrides = out.priceOverrides?.[name]
+      ? { [name]: out.priceOverrides[name] }
+      : {};
+    out.categoryMarkups = out.categoryMarkups?.[name]
+      ? { [name]: out.categoryMarkups[name] }
+      : {};
+    out.auditLogs = [];
+  }
+  return out;
+}
+function equal(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+function secureAuditLogs(oldState, next, u) {
+  const oldLogs = oldState?.auditLogs || [],
+    incoming = next?.auditLogs || [],
+    sameEntry = (a, b) =>
+      ["action", "orderNo", "detail"].every(
+        (k) => String(a?.[k] || "") === String(b?.[k] || ""),
+      );
+  let added = u.role === "distributor" ? incoming.length : -1;
+  if (u.role !== "distributor")
+    for (let n = 0; n <= Math.min(5, incoming.length); n++) {
+      const tail = incoming.slice(n);
+      if (
+        tail.length <= oldLogs.length &&
+        tail.every((x, i) => sameEntry(x, oldLogs[i]))
+      ) {
+        added = n;
+        break;
+      }
+    }
+  if (added < 0 || added > 5) return false;
+  const stamp = new Date().toLocaleString("sv-SE", {
+    timeZone: "Asia/Shanghai",
+    hour12: false,
+  });
+  next.auditLogs = [
+    ...incoming.slice(0, added).map((x) => ({
+      time: stamp,
+      user: u.username,
+      role: u.role,
+      action: String(x.action || "业务操作").slice(0, 100),
+      orderNo: String(x.orderNo || "").slice(0, 100),
+      detail: String(x.detail || "").slice(0, 1000),
+    })),
+    ...oldLogs,
+  ].slice(0, 1000);
+  return true;
+}
+function warehouseNeeds(lines){
+  const needs=new Map();for(const x of lines)if(x.fulfillmentSource!=='external')needs.set(x.sku,(needs.get(x.sku)||0)+Number(x.qty));return needs;
+}
+function warehouseShort(needs,inv){return [...needs].some(([sku,q])=>!(q>0)||Number(inv[sku]?.available||0)<q);}
+function reconcileRestockedOrders(state){
+  const groups=new Map();for(const x of state.orders||[]){if(!groups.has(x.orderNo))groups.set(x.orderNo,[]);groups.get(x.orderNo).push(x);}
+  const inv=serverInventory(state),changed=[];
+  for(const [no,lines] of [...groups].sort(([a],[b])=>a.localeCompare(b))){
+    if(lines.some(x=>x.orderReviewStatus!=='已确认'||x.fulfillmentStatus!=='待采购'||isVoidedOrder(x)||x.cancellationStatus||x.trackingNo||x.fulfillmentSource==='external'||x.fulfillmentMode==='supplier'))continue;
+    const needs=warehouseNeeds(lines);if(warehouseShort(needs,inv))continue;
+    const reserve=lines.every(x=>x.paymentStatus==='已付款'||x.guaranteeStatus==='已担保');
+    if(reserve)for(const [sku,q] of needs)inv[sku].available-=q;
+    for(const x of lines){x.fulfillmentStatus=reserve?'已锁库':'待锁库';if(reserve)x.status=x.paymentStatus==='已付款'?'已付款 / 待发货':'担保发货 / 待发货';}
+    changed.push(no);
+  }
+  return changed;
+}
+function validateStockChange(state, previous = null) {
+  const next = serverInventory(state), before = previous ? serverInventory(previous) : {};
+  const errors = [];
+  for (const [sku, x] of Object.entries(next)) {
+    const oldAvailable = Number(before[sku]?.available || 0);
+    if (x.available < 0 && (!previous || x.available < oldAvailable))
+      errors.push(`SKU ${sku} 可用库存不足 ${Math.abs(x.available)} 件；本次操作不能增加本仓缺口，请补货或选择其他渠道发货`);
+  }
+  return errors;
+}
+function applyFulfillmentSource(lines, source, reason, username, stamp) {
+  if (!["warehouse","external"].includes(source)) return "请选择有效发货来源";
+  if (!String(reason || "").trim()) return "变更发货来源必须填写原因";
+  for (const x of lines) Object.assign(x, {
+    fulfillmentSource: source, fulfillmentSourceReason: String(reason).trim(),
+    fulfillmentSourceUpdatedBy: username, fulfillmentSourceUpdatedAt: stamp,
+  });
+  // External fulfilment is still subject to payment/guarantee approval.
+  if(source === "external") for(const x of lines)
+    if(x.fulfillmentStatus === "待采购" && x.paymentStatus === "已付款") x.fulfillmentStatus = "待发货";
+  return null;
+}
+function validate(state, previous = null) {
+  const errors = [];
+  for (const k of [
+    "skus",
+    "purchases",
+    "orders",
+    "customers",
+    "systemUsers",
+    "categories",
+  ])
+    if (!Array.isArray(state[k])) errors.push(`${k} 必须为数组`);
+  const unique = (list, key, label) => {
+    const seen = new Set();
+    for (const x of list || []) {
+      const v = key(x);
+      if (!v || seen.has(v)) errors.push(`${label} 重复或为空：${v || "空值"}`);
+      seen.add(v);
+    }
+  };
+  unique(state.skus, (x) => x.sku, "SKU");
+  unique(state.customers, (x) => x.id, "分销商ID");
+  unique(state.customers, (x) => x.account, "分销商账号");
+  unique(state.systemUsers, (x) => x.username, "内部账号");
+  unique(state.categories, (x) => x, "品类");
+  unique(
+    state.purchases,
+    (x) => `${x.poNo || x.batch}|${x.sku}`,
+    "采购批次SKU",
+  );
+  unique(state.orders, (x) => `${x.orderNo}|${x.sku}`, "订单SKU");
+  const skuMap = new Map((state.skus || []).map((x) => [x.sku, x])),
+    customerMap = new Map((state.customers || []).map((x) => [x.name, x]));
+  for (const p of state.purchases || []) {
+    if (!skuMap.has(p.sku))
+      errors.push(`采购 ${p.poNo || p.batch} 引用了不存在的 SKU ${p.sku}`);
+    if (
+      +p.qty <= 0 ||
+      +p.receivedQty < 0 ||
+      +p.damagedQty < 0 ||
+      +p.receivedQty > +p.qty ||
+      +p.damagedQty > +p.receivedQty
+    )
+      errors.push(`采购 ${p.poNo || p.batch}/${p.sku} 数量关系不合法`);
+    if (+p.price < 0) errors.push(`采购 ${p.sku} 价格不能为负数`);
+  }
+  const payRefs = new Map(),
+    refundRefs = new Map();
+  for (const o of state.orders || []) {
+    const customer = customerMap.get(o.distributor),
+      sku = skuMap.get(o.sku);
+    if (
+      !o.orderNo ||
+      !o.distributor ||
+      !o.recipientName ||
+      !o.address1 ||
+      !o.city ||
+      !o.state ||
+      !o.postalCode ||
+      !o.country
+    )
+      errors.push(`订单 ${o.orderNo || "未编号"} 缺少必要信息`);
+    if (!sku) errors.push(`订单 ${o.orderNo} 引用了不存在的 SKU ${o.sku}`);
+    if (!customer)
+      errors.push(`订单 ${o.orderNo} 引用了不存在的分销商 ${o.distributor}`);
+    if (
+      customer &&
+      sku &&
+      !(customer.visibleCategories || []).includes(sku.category)
+    )
+      errors.push(`订单 ${o.orderNo} 的分销商无权采购 ${sku.category}`);
+    if (+o.qty <= 0 || +o.salePrice < 0)
+      errors.push(`订单 ${o.orderNo}/${o.sku} 数量或价格不合法`);
+    if (
+      o.cod &&
+      !isVoidedOrder(o) &&
+      !["分销商已确认", "无需返款"].includes(o.settlementStatus) &&
+      (+o.collectionAmount <= 0 ||
+        +o.feeRate < 0 ||
+        +o.fixedFee < 0 ||
+        customer?.allowCod === false ||
+        +o.collectionAmount > +customer?.codLimit)
+    )
+      errors.push(`代收订单 ${o.orderNo} 金额、手续费或授信不合法`);
+    for (const [ref, map, label] of [
+      [o.paymentReference, payRefs, "付款流水号"],
+      [o.refundReference, refundRefs, "返款流水号"],
+    ])
+      if (ref) {
+        const prior = map.get(ref);
+        if (prior && prior !== o.orderNo)
+          errors.push(`${label} ${ref} 已用于订单 ${prior}`);
+        map.set(ref, o.orderNo);
+      }
+  }
+  const codOrders = new Map(),
+    codTotals = new Map();
+  for (const o of state.orders || []) {
+    if (!o.cod || isVoidedOrder(o) || codOrders.has(o.orderNo)) continue;
+    codOrders.set(o.orderNo, o);
+    const customer = customerMap.get(o.distributor),
+      unsettled = !["分销商已确认", "无需返款"].includes(o.settlementStatus);
+    if (
+      unsettled &&
+      customer &&
+      !(customer.allowedCollectionMethods || []).some(
+        (m) =>
+          String(m).toLocaleLowerCase() ===
+          String(o.collectionMethod).toLocaleLowerCase(),
+      )
+    )
+      errors.push(`代收订单 ${o.orderNo} 的代收方式未获授权`);
+    if (
+      unsettled &&
+      customer &&
+      ["暂停", "待审核"].includes(customer.riskLevel)
+    )
+      errors.push(`代收订单 ${o.orderNo} 的分销商代收状态不可用`);
+    if (!["分销商已确认", "无需返款"].includes(o.settlementStatus))
+      codTotals.set(
+        o.distributor,
+        (codTotals.get(o.distributor) || 0) + Number(o.collectionAmount || 0),
+      );
+  }
+  for (const [name, total] of codTotals) {
+    const customer = customerMap.get(name);
+    if (customer && total > Number(customer.codOutstandingLimit || 0))
+      errors.push(`${name} 未结算代收金额超过总额度`);
+  }
+  errors.push(...validateStockChange(state, previous));
+  const creditByCustomer = new Map();
+  for (const o of state.orders || []) {
+    if (
+      !o.cod ||
+      isVoidedOrder(o) ||
+      !o.codShortfallMode ||
+      creditByCustomer.has(o.orderNo)
+    )
+      continue;
+    creditByCustomer.set(o.orderNo, o);
+  }
+  const creditTotals = new Map();
+  for (const o of creditByCustomer.values()) {
+    if (o.codShortfallMode === "credit" && Number(o.creditDebt || 0) > 0) {
+      if (
+        o.paymentStatus !== "已付款" ||
+        !o.paymentProofKey ||
+        !o.paymentReference
+      )
+        errors.push(`代收授信订单 ${o.orderNo} 缺少已核实的代收凭证`);
+      creditTotals.set(
+        o.distributor,
+        (creditTotals.get(o.distributor) || 0) + Number(o.creditDebt || 0),
+      );
+    }
+    if (
+      o.codShortfallMode === "topup" &&
+      o.paymentStatus === "已付款" &&
+      (!o.supplementProofKey || !o.supplementReference)
+    )
+      errors.push(`代收差额订单 ${o.orderNo} 缺少补付凭证`);
+  }
+  for (const [name, total] of creditTotals) {
+    const c = customerMap.get(name);
+    if (c && total > Number(c.codShortfallCreditLimit || 0) + 0.001)
+      errors.push(`${name} 代收差额超过授信额度`);
+  }
+  return errors.slice(0, 30);
+}
+function hasActiveShippingGuarantee(o) {
+  return !!o.cod && o.guaranteeStatus === "已担保" && !isVoidedOrder(o);
+}
+function canSubmitOrderProof(o, supplement = false) {
+  return !isVoidedOrder(o) && o.cancellationStatus !== "待运营审核" &&
+    o.orderReviewStatus === "已确认" &&
+    (["待付款", "付款异常", ...(supplement ? ["待补差额"] : [])].includes(o.paymentStatus) ||
+      (hasActiveShippingGuarantee(o) && o.paymentStatus === "已付款" && o.settlementStatus === "代收待到账"));
+}
+function validateOrderStateMachine(state) {
+  const errors = [],
+    groups = new Map();
+  for (const o of state.orders || []) {
+    if (!groups.has(o.orderNo)) groups.set(o.orderNo, []);
+    groups.get(o.orderNo).push(o);
+  }
+  for (const [orderNo, lines] of groups) {
+    const o = lines[0],
+      fulfilled = ["已锁库", "待发货", "已发货", "已签收"].includes(
+        o.fulfillmentStatus,
+      ),
+      shipped = ["已发货", "已签收"].includes(o.fulfillmentStatus);
+    if (fulfilled && o.paymentStatus !== "已付款" &&
+      !(hasActiveShippingGuarantee(o) && ["审核中", "付款异常", "待补差额"].includes(o.paymentStatus)))
+      errors.push(
+        `订单 ${orderNo} 未付款，不能进入履约状态 ${o.fulfillmentStatus}`,
+      );
+    if (shipped && !o.trackingNo)
+      errors.push(`订单 ${orderNo} 已发货但缺少物流单号`);
+    if (
+      o.orderReviewStatus === "审核驳回" &&
+      (o.paymentStatus === "已付款" || fulfilled)
+    )
+      errors.push(`订单 ${orderNo} 已驳回，不能付款或履约`);
+    if (
+      !o.cod &&
+      o.paymentStatus === "已付款" &&
+      Number(o.paymentDue || 0) > 0.01
+    )
+      errors.push(`非代收订单 ${orderNo} 已付款但剩余应付不为 0`);
+    if (
+      !o.cod &&
+      !["非代收", "无需返款", undefined, null, ""].includes(o.settlementStatus)
+    )
+      errors.push(`非代收订单 ${orderNo} 的代收结算状态不合法`);
+    if (
+      ["待返款", "运营已返款", "返款异常", "分销商已确认"].includes(
+        o.settlementStatus,
+      ) &&
+      (!o.cod || o.paymentStatus !== "已付款")
+    )
+      errors.push(`订单 ${orderNo} 尚未完成代收付款审核，不能进入返款流程`);
+    if (o.settlementStatus === "分销商已确认" && o.orderStatus !== "已完成")
+      errors.push(`订单 ${orderNo} 已确认返款但未完成订单`);
+  }
+  return errors;
+}
+function allowed(oldState, next, u) {
+  if (validateOrderStateMachine(next).length) return false;
+  const sections = [
+    "skus",
+    "purchases",
+    "orders",
+    "customers",
+    "systemUsers",
+    "priceOverrides",
+    "categoryMarkups",
+    "collectionMethodConfig",
+    "assignedCategories",
+    "categories",
+  ];
+  if (u.role === "admin") {
+    if (
+      !sections
+        .filter(
+          (k) =>
+            ![
+              "orders",
+              "customers",
+              "systemUsers",
+              "priceOverrides",
+              "categoryMarkups",
+              "collectionMethodConfig",
+              "assignedCategories",
+              "categories",
+            ].includes(k),
+        )
+        .every((k) => equal(oldState[k], next[k]))
+    )
+      return false;
+    const strip = (o) =>
+      Object.fromEntries(
+        Object.entries(o).filter(([k]) => k !== "collectionMethod"),
+      );
+    return equal(
+      (oldState.orders || []).map(strip),
+      (next.orders || []).map(strip),
+    );
+  }
+  if (u.role === "operations")
+    return sections
+      .filter((k) => !["skus", "purchases", "orders", "customers"].includes(k))
+      .every((k) => equal(oldState[k], next[k]));
+  if (u.role === "finance") {
+    if (
+      !sections
+        .filter((k) => k !== "orders")
+        .every((k) => equal(oldState[k], next[k]))
+    )
+      return false;
+    const fields = new Set([
+        "financeReconciled",
+        "financeReconciledBy",
+        "financeReconciledAt",
+        "financeRefundReviewed",
+        "financeRefundReviewedBy",
+        "financeRefundReviewedAt",
+      ]),
+      strip = (o) =>
+        Object.fromEntries(Object.entries(o).filter(([k]) => !fields.has(k)));
+    return equal(
+      (oldState.orders || []).map(strip),
+      (next.orders || []).map(strip),
+    );
+  }
+  if (u.role === "distributor") {
+    if (
+      !sections
+        .filter((k) => k !== "orders")
+        .every((k) => equal(oldState[k], next[k]))
+    )
+      return false;
+    const name = (oldState.customers || []).find(
+        (c) => c.id === u.distributorId,
+      )?.name,
+      oldOwn = (oldState.orders || []).filter((o) => o.distributor === name),
+      nextOwn = (next.orders || []).filter((o) => o.distributor === name),
+      oldOther = (oldState.orders || []).filter((o) => o.distributor !== name),
+      nextOther = (next.orders || []).filter((o) => o.distributor !== name);
+    if (!equal(oldOther, nextOther)) return false;
+    const mutable = new Set([
+        "paidAmount",
+        "paymentMethod",
+        "paymentReference",
+        "paymentProof",
+        "paymentProofKey",
+        "paymentProofType",
+        "paymentProofSize",
+        "paymentNote",
+        "supplementProof",
+        "supplementProofKey",
+        "supplementProofType",
+        "supplementProofSize",
+        "supplementReference",
+        "supplementAmount",
+        "paymentStatus",
+        "status",
+        "submittedAt",
+        "settlementStatus",
+        "refundStatus",
+        "refundIssue",
+        "refundConfirmedAt",
+        "orderStatus",
+      ]),
+      strip = (o) =>
+        Object.fromEntries(Object.entries(o).filter(([k]) => !mutable.has(k))),
+      protectedFields = [
+        "orderNo",
+        "sku",
+        "distributor",
+        "customer",
+        "salePrice",
+        "distributorPrice",
+        "priceSnapshot",
+      ];
+    for (const o of oldOwn) {
+      const n = nextOwn.find((x) => x.orderNo === o.orderNo && x.sku === o.sku),
+        rejected =
+          (o.orderReviewStatus === "审核驳回" ||
+            o.orderStatus === "审核驳回") &&
+          o.paymentStatus === "待付款";
+      if (rejected) {
+        if (!n) continue;
+        if (protectedFields.some((k) => !equal(o[k], n[k]))) return false;
+        continue;
+      }
+      if (!n || !equal(strip(o), strip(n))) return false;
+    }
+    const oldKeys = new Set(oldOwn.map((o) => `${o.orderNo}|${o.sku}`));
+    for (const n of nextOwn) {
+      if (oldKeys.has(`${n.orderNo}|${n.sku}`)) continue;
+      const prior = oldOwn.filter((o) => o.orderNo === n.orderNo);
+      if (prior.length) return false;
+    }
+    return true;
+  }
+  return false;
+}
+async function credentials(oldState, next) {
+  const oldUsers = new Map([
+    ...(oldState?.systemUsers || []).map((x) => [x.username, x]),
+    ...(oldState?.customers || []).map((x) => [x.account, x]),
+  ]);
+  for (const x of [...(next.systemUsers || []), ...(next.customers || [])]) {
+    const key = x.username || x.account,
+      old = oldUsers.get(key);
+    if (x.password) {
+      x.passwordHash = await strongHash(x.password);
+      delete x.password;
+    } else if (old?.passwordHash) x.passwordHash = old.passwordHash;
+  }
+}
+const orderEventSnapshot = (o) =>
+  JSON.stringify({
+    cod:o.cod,collectionMethod:o.collectionMethod,collectionAmount:o.collectionAmount,feeRate:o.feeRate,fixedFee:o.fixedFee,
+    sourceHistoryId:o.sourceHistoryId||null,
+    fxLockedAt:o.fxLockedAt||null,fxQuote:o.fxQuote||null,
+    orderReviewStatus: o.orderReviewStatus,
+    paymentStatus: o.paymentStatus,
+    fulfillmentStatus: o.fulfillmentStatus,
+    settlementStatus: o.settlementStatus,
+    orderStatus: o.orderStatus,
+    cancellationStatus: o.cancellationStatus || "",
+    cancellationReason: o.cancellationReason || "",
+    cancellationRefundAmount: o.cancellationRefundAmount ?? null,
+    carrier: o.carrier || "",
+    trackingNo: o.trackingNo || "",
+    actualRefundAmount: o.actualRefundAmount ?? null,
+    paidAmount: o.paidAmount ?? null,
+    paymentDue: o.paymentDue ?? null,
+    paymentDifference: o.paymentDifference ?? null,
+    codShortfallCovered: o.codShortfallCovered ?? null,
+    refundBalanceUsed: o.refundBalanceUsed ?? null,
+    codShortfallBalanceSources: o.codShortfallBalanceSources || [],
+    paymentReference: o.paymentReference || "",
+    settlementRecordId: o.settlementRecordId || "",
+    paymentProofKey: o.paymentProofKey || "",
+    paymentProofs: o.paymentProofs || [],
+    supplementReference: o.supplementReference || "",
+    supplementProofKey: o.supplementProofKey || "",
+    refundReference: o.refundReference || "",
+    refundNote: o.refundNote || "",
+    cancellationRefundReference: o.cancellationRefundReference || "",
+    refundConfirmedAmount: o.refundConfirmedAmount ?? null,
+    refundConfirmedBy: o.refundConfirmedBy || "",
+    refundIssue: o.refundIssue || "",
+    financeReconciled: !!o.financeReconciled,
+    financeRefundReviewed: !!o.financeRefundReviewed,
+    fulfillmentSource: o.fulfillmentSource || "warehouse",
+    fulfillmentSourceReason: o.fulfillmentSourceReason || "",
+    guaranteeStatus: o.guaranteeStatus || "",
+    guaranteeMode: o.guaranteeMode || "",
+    guaranteeAmount: o.guaranteeAmount ?? null,
+  });
+const orderMoney = (n) =>
+  Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+function isVoidedOrder(o) {
+  return (
+    o.fulfillmentStatus === "已取消" ||
+    ["待退款", "已取消", "已退款"].includes(o.cancellationStatus) ||
+    ["取消待退款", "已取消"].includes(o.orderStatus)
+  );
+}
+function serverCodRefund(lines) {
+  const o = lines[0],
+    products = lines.reduce(
+      (n, x) =>
+        n + Number(x.distributorPrice ?? x.salePrice) * Number(x.qty || 0),
+      0,
+    ),
+    operation = Number(
+      o.operationFeeSnapshot ?? o.warehouseProfitSnapshot ?? 0,
+    ),
+    logistics = Number(
+      o.logisticsFeeSnapshot ??
+        Math.max(0, Number(o.shipping || 0) - operation),
+    ),
+    fee =
+      (Number(o.collectionAmount || 0) * Number(o.feeRate || 0)) / 100 +
+      Number(o.fixedFee || 0);
+  return orderMoney(
+    Number(o.collectionAmount || 0) -
+      products -
+      operation -
+      logistics -
+      fee -
+      Number(o.balanceAppliedOut || 0),
+  );
+}
+function serverInventory(state) {
+  const map = {};
+  for (const s of state.skus || [])
+    map[s.sku] = { inQty: 0, outQty: 0, locked: 0, cost: 0, avg: 0 };
+  const batches = new Map();
+  for (const p of (state.purchases || []).filter(
+    (x) => x.status === "已入库",
+  )) {
+    const key = p.poNo || p.batch;
+    if (!batches.has(key)) batches.set(key, []);
+    batches.get(key).push(p);
+  }
+  for (const lines of batches.values()) {
+    const h = lines[0],
+      goodsTotal = lines.reduce(
+        (n, p) => n + Number(p.qty || 0) * Number(p.price || 0),
+        0,
+      ),
+      extra =
+        Number(h.domesticFreight || 0) +
+        Number(h.internationalFreight || 0) +
+        Number(h.tax || 0) +
+        Number(h.otherCost || 0);
+    for (const p of lines) {
+      if (!map[p.sku])
+        map[p.sku] = { inQty: 0, outQty: 0, locked: 0, cost: 0, avg: 0 };
+      const x = map[p.sku],
+        received = Math.max(
+          0,
+          Number(p.receivedQty ?? p.qty) - Number(p.damagedQty || 0),
+        ),
+        goods = Number(p.qty || 0) * Number(p.price || 0);
+      x.cost +=
+        goods +
+        (goodsTotal ? (extra * goods) / goodsTotal : extra / lines.length);
+      x.inQty += received;
+      x.avg = x.inQty ? x.cost / x.inQty : 0;
+    }
+  }
+  for (const o of state.orders || []) {
+    if (isVoidedOrder(o) || o.fulfillmentSource === "external") continue;
+    if (!map[o.sku])
+      map[o.sku] = { inQty: 0, outQty: 0, locked: 0, cost: 0, avg: 0 };
+    if (["已发货", "已签收"].includes(o.fulfillmentStatus))
+      map[o.sku].outQty += Number(o.qty || 0);
+    if (["已锁库", "待发货"].includes(o.fulfillmentStatus))
+      map[o.sku].locked += Number(o.qty || 0);
+  }
+  for (const x of Object.values(map)) {
+    x.stock = x.inQty - x.outQty;
+    x.available = x.stock - x.locked;
+  }
+  return map;
+}
+function serverRefundableBalance(state, customer, exclude = "") {
+  const seen = new Set();
+  let total = 0;
+  for (const x of state.orders || []) {
+    if (
+      x.distributor !== customer ||
+      !x.cod ||
+      x.orderNo === exclude ||
+      isVoidedOrder(x) ||
+      x.settlementStatus !== "待返款" ||
+      seen.has(x.orderNo)
+    )
+      continue;
+    seen.add(x.orderNo);
+    total += Math.max(
+      0,
+      serverCodRefund(state.orders.filter((o) => o.orderNo === x.orderNo)),
+    );
+  }
+  return orderMoney(total);
+}
+function serverApplyRefundBalance(state, customer, target, amount, allocations = null) {
+  let remaining = Math.max(0, Number(amount || 0)),
+    used = 0,
+    seen = new Set();
+  for (const x of state.orders || []) {
+    if (
+      x.distributor !== customer ||
+      !x.cod ||
+      x.orderNo === target ||
+      isVoidedOrder(x) ||
+      x.settlementStatus !== "待返款" ||
+      (allocations && (x.paymentStatus !== "已付款" || x.cancellationStatus === "待运营审核")) ||
+      seen.has(x.orderNo) ||
+      remaining <= 0
+    )
+      continue;
+    seen.add(x.orderNo);
+    const group = state.orders.filter((o) => o.orderNo === x.orderNo),
+      take = orderMoney(
+        Math.min(Math.max(0, serverCodRefund(group)), remaining),
+      );
+    if (!take) continue;
+    group.forEach(
+      (o) =>
+        (o.balanceAppliedOut = orderMoney(
+          Number(o.balanceAppliedOut || 0) + take,
+        )),
+    );
+    if (allocations) {
+      allocations.push({ orderNo: x.orderNo, amount: take });
+      for (const o of group)
+        o.codShortfallBalanceAppliedOut = orderMoney(Number(o.codShortfallBalanceAppliedOut || 0) + take);
+    }
+    group.forEach((o) => (o.refundAmount = serverCodRefund(group)));
+    remaining = orderMoney(remaining - take);
+    used = orderMoney(used + take);
+  }
+  return used;
+}
+function serverRestoreRefundBalance(state, customer, target, amount) {
+  let remaining = Math.max(0, Number(amount || 0)),
+    restored = 0,
+    seen = new Set();
+  const sources = (state.orders || [])
+    .filter(
+      (x) =>
+        x.distributor === customer &&
+        x.cod &&
+        x.orderNo !== target &&
+        !isVoidedOrder(x) &&
+        Number(x.balanceAppliedOut || 0) > 0,
+    )
+    .reverse();
+  for (const x of sources) {
+    if (seen.has(x.orderNo) || remaining <= 0) continue;
+    seen.add(x.orderNo);
+    const group = state.orders.filter((o) => o.orderNo === x.orderNo),
+      available = orderMoney(Number(group[0].balanceAppliedOut || 0) - Number(group[0].codShortfallBalanceAppliedOut || 0)),
+      take = orderMoney(Math.min(available, remaining));
+    if (take <= 0) continue;
+    group.forEach(
+      (o) =>
+        (o.balanceAppliedOut = orderMoney(
+          Math.max(0, Number(o.balanceAppliedOut || 0) - take),
+        )),
+    );
+    group.forEach((o) => (o.refundAmount = serverCodRefund(group)));
+    remaining = orderMoney(remaining - take);
+    restored = orderMoney(restored + take);
+  }
+  return restored;
+}
+function serverCreditOutstanding(state, customer, exclude = "") {
+  const seen = new Set();
+  let total = 0;
+  for (const x of state.orders || []) {
+    if (
+      x.distributor !== customer ||
+      x.orderNo === exclude ||
+      isVoidedOrder(x) ||
+      Number(x.creditDebt || 0) <= 0.001 ||
+      seen.has(x.orderNo)
+    )
+      continue;
+    seen.add(x.orderNo);
+    total += Number(x.creditDebt || 0);
+  }
+  return orderMoney(total);
+}
+function serverRefundReferenceOwner(state, reference, excludeOrderNo = "") {
+  const normalized = String(reference || "")
+    .trim()
+    .toLocaleLowerCase();
+  if (!normalized) return null;
+  return (state.orders || []).find(
+    (x) =>
+      x.orderNo !== excludeOrderNo &&
+      [x.refundReference, x.cancellationRefundReference].some(
+        (value) =>
+          String(value || "")
+            .trim()
+            .toLocaleLowerCase() === normalized,
+      ),
+  );
+}
+function serverReconcileCreditDebt(state, customer) {
+  const seen = new Set(),
+    debts = [];
+  for (const x of state.orders || []) {
+    if (
+      x.distributor === customer &&
+      !isVoidedOrder(x) &&
+      x.orderReviewStatus === "已确认" &&
+      Number(x.creditDebt || 0) > 0.001 &&
+      !seen.has(x.orderNo)
+    ) {
+      seen.add(x.orderNo);
+      debts.push(state.orders.filter((o) => o.orderNo === x.orderNo));
+    }
+  }
+  debts.sort((a, b) =>
+    String(a[0].orderReviewedAt || a[0].date).localeCompare(
+      String(b[0].orderReviewedAt || b[0].date),
+    ),
+  );
+  for (const group of debts) {
+    const due = orderMoney(group[0].creditDebt),
+      used = serverApplyRefundBalance(state, customer, group[0].orderNo, due);
+    if (!used) break;
+    group.forEach((x, i) => {
+      x.creditDebt = i ? 0 : orderMoney(due - used);
+      x.refundBalanceUsed = i
+        ? 0
+        : orderMoney(Number(x.refundBalanceUsed || 0) + used);
+      if (x.cod)
+        x.codShortfallCovered = i
+          ? 0
+          : orderMoney(Number(x.codShortfallCovered || 0) + used);
+    });
+  }
+}
+async function latestUsdCny(env){
+  const now=Date.now(),cached=await env.DB.prepare('SELECT payload FROM fx_rate_cache WHERE pair=?').bind('USD/CNY').first();
+  let fallback;try{fallback=JSON.parse(cached?.payload||'null')}catch{}
+  const usable=()=>fallback?.base==='USD'&&fallback?.quote==='CNY'&&Number.isFinite(fallback.rate)&&fallback.rate>0&&Number(fallback.validUntil)>Date.now()&&Date.parse(fallback.updatedAt)<=Date.now()+300000&&Date.now()-Date.parse(fallback.updatedAt)<36*3600000;
+  if(usable()&&now-Number(fallback.fetchedAt)<3600000)return fallback;
+  const unavailable=message=>Object.assign(Error(message),{code:'FX_UNAVAILABLE'});
+  let data;
+  try{const response=await fetch('https://open.er-api.com/v6/latest/USD',{signal:AbortSignal.timeout(10000)});if(!response.ok)throw Error();data=await response.json();}catch{if(usable())return fallback;throw unavailable('汇率服务暂不可用，请稍后重试');}
+  const rate=Number(data?.rates?.CNY),updated=Number(data?.time_last_update_unix)*1000,next=Number(data?.time_next_update_unix)*1000;
+  if(data?.result!=='success'||data.base_code!=='USD'||!Number.isFinite(rate)||rate<=0||!Number.isFinite(updated)||!Number.isFinite(next)||updated>now+300000||now-updated>=36*3600000||next<=now){if(usable())return fallback;throw unavailable('汇率数据过期或无效，请稍后重试');}
+  const quote={base:'USD',quote:'CNY',rate,source:'ExchangeRate-API',sourceUrl:'https://www.exchangerate-api.com',updatedAt:new Date(updated).toISOString(),fetchedAt:now,validUntil:Math.min(next,updated+36*3600000)};
+  await env.DB.prepare('INSERT INTO fx_rate_cache(pair,payload) VALUES(?,?) ON CONFLICT(pair) DO UPDATE SET payload=excluded.payload').bind('USD/CNY',JSON.stringify(quote)).run();return quote;
+}
+async function applyOrderFx(env,state,lines,lock=false){
+  if(lines.some(x=>x.fxLockedAt)){if(lines.every(x=>x.fxLockedAt))return;throw Error('订单汇率锁定记录不完整，请联系管理员');}
+  const drafts=lines.map(x=>{const sku=state.skus.find(s=>s.sku===x.sku),currency=x.sourceCurrency||sku?.currency||'USD',unit=Number(x.sourceUnitPrice??x.distributorPrice??x.salePrice);if(!['USD','CNY'].includes(currency)||!Number.isFinite(unit)||unit<0)throw Error('订单币种或原币单价无效');return {x,currency,unit};});
+  const purchaseSkus=drafts.map(d=>state.skus.find(s=>s.sku===d.x.sku));
+  const needsCny=drafts.some(d=>d.currency==='CNY')||(lock&&purchaseSkus.some(s=>s?.currency==='CNY'));
+  let q;try{q=needsCny?await latestUsdCny(env):{base:'USD',quote:'USD',rate:1,source:'USD',updatedAt:new Date().toISOString()};}
+  catch(e){if(lock||e.code!=='FX_UNAVAILABLE')throw e;
+    for(const {x,currency,unit} of drafts){const usd=currency==='USD'?unit:null;Object.assign(x,{sourceCurrency:currency,sourceUnitPrice:unit,settlementCurrency:'USD',salePrice:usd,distributorPrice:usd,priceSnapshot:usd,fxQuote:null,fxPending:true});}return;
+  }
+  const convert=(value,currency)=>{if(!['USD','CNY'].includes(currency))throw Error('不支持该采购币种');return currency==='CNY'?value/q.rate:value;},stamp=new Date().toISOString();
+  for(const [i,d] of drafts.entries()){
+    const {x,currency,unit}=d,price=Math.round((convert(unit,currency)+Number.EPSILON)*1000000)/1000000;
+    Object.assign(x,{sourceCurrency:currency,sourceUnitPrice:unit,settlementCurrency:'USD',salePrice:price,distributorPrice:price,priceSnapshot:price,fxPending:false,fxQuote:q});
+    if(lock){
+      const sku=purchaseSkus[i],raw=sku?.channel1,valid=raw!==undefined&&raw!==null&&raw!==''&&Number.isFinite(Number(raw))&&Number(raw)>=0;
+      Object.assign(x,{fxLockedAt:stamp,purchaseCostLocked:true,purchasePriceSnapshot:valid?convert(Number(raw),sku.currency||'USD'):null,purchasePriceSource:valid?'sku_purchase_price_locked':'missing_sku_purchase_price'});
+    }
+  }
+}
+async function commitFxReview(env,row,state,lines,u,before,detail,supplierPlan=null){
+  const head=lines[0],id=crypto.randomUUID(),stamp=new Date().toISOString(),writer=u.username+':fx-review:'+id,guard=' WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)';
+  const routingCheck=supplierPlan?supplierRoutingGuard(supplierPlan):{sql:'',args:[]};
+  const snapshot=JSON.stringify(lines.map(x=>({sku:x.sku,qty:x.qty,sourceCurrency:x.sourceCurrency,sourceUnitPrice:x.sourceUnitPrice,distributorPrice:x.distributorPrice,purchasePriceSnapshot:x.purchasePriceSnapshot,supplierPurchaseSnapshot:x.supplierPurchaseSnapshot,supplierShippingCostSnapshot:x.supplierShippingCostSnapshot,fxQuote:x.fxQuote,fxLockedAt:x.fxLockedAt})));
+  const result=await env.DB.batch([
+    env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?'+routingCheck.sql).bind(JSON.stringify(state),stamp,writer,row.version,...routingCheck.args),
+    env.DB.prepare('INSERT INTO order_fx_locks(order_key,order_no,distributor,locked_at,username,snapshot) SELECT ?,?,?,?,?,?'+guard).bind(JSON.stringify([head.distributor,head.orderNo]),head.orderNo,head.distributor,stamp,u.username,snapshot,row.version+1,writer),
+    env.DB.prepare('INSERT INTO order_events(order_no,action,username,role,occurred_at,before_state,after_state,detail) SELECT ?,?,?,?,?,?,?,?'+guard).bind(head.orderNo,'review_order',u.username,u.role,stamp,before,orderEventSnapshot(head),detail,row.version+1,writer),
+    env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,?'+guard).bind(stamp,u.username,u.role,'运营审核订单并锁定汇率',head.orderNo,detail,row.version+1,writer),
+    ...(head.combinedReviewedAt ? [env.DB.prepare('INSERT INTO order_events(order_no,action,username,role,occurred_at,before_state,after_state,detail) SELECT ?,?,?,?,?,?,?,?'+guard).bind(head.orderNo,'payment_review',u.username,u.role,stamp,before,orderEventSnapshot(head),detail,row.version+1,writer)] : []),
+    ...(supplierPlan?supplierRoutingWrites(env,supplierPlan,state,u,stamp,row.version+1,writer):[])
+  ]);return !!result[0]?.meta?.changes;
+}
+
+function serverEffectivePrice(state, name, code) {
+  const sku = (state.skus || []).find((x) => x.sku === code),
+    override = state.priceOverrides?.[name]?.[code],
+    markup = state.categoryMarkups?.[name]?.[sku?.category],
+    cost = serverInventory(state)[code]?.avg || 0;
+  if (override !== undefined) return Number(override);
+  if (markup !== undefined && cost > 0)
+    return orderMoney(cost * (1 + Number(markup) / 100));
+  return Number(sku?.customerPrice || 0);
+}
+function serverCollectionMethod(state, value) {
+  return (
+    Object.keys(state.collectionMethodConfig || {}).find(
+      (x) =>
+        x.toLocaleLowerCase() ===
+        String(value || "")
+          .trim()
+          .toLocaleLowerCase(),
+    ) || ""
+  );
+}
+function serverOrderNo(state, date) {
+  const prefix = `SO-${String(date).replaceAll("-", "").slice(2)}-`,
+    used = new Set((state.orders || []).map((x) => x.orderNo));
+  let value;
+  do {
+    state.orderSequence = Number(state.orderSequence || 0) + 1;
+    value = prefix + String(state.orderSequence).padStart(4, "0");
+  } while (used.has(value));
+  return value;
+}
+function serverCodOutstanding(state, name) {
+  const seen = new Set();
+  let total = 0;
+  for (const o of state.orders || []) {
+    if (
+      o.distributor !== name ||
+      isVoidedOrder(o) ||
+      !o.cod ||
+      seen.has(o.orderNo) ||
+      ["分销商已确认", "无需返款"].includes(o.settlementStatus)
+    )
+      continue;
+    seen.add(o.orderNo);
+    total += Number(o.collectionAmount || 0);
+  }
+  return orderMoney(total);
+}
+function normalizeIncomingOrder(raw, label) {
+  const clean = (k) => String(raw?.[k] ?? "").trim(),
+    items = (raw?.items || []).map((x) => ({
+      sku: String(x?.sku || "")
+        .trim()
+        .toUpperCase(),
+      qty: Number(x?.qty),
+    }));
+  return {
+    label,
+    date: clean("date"),
+    referenceNo: clean("referenceNo"),
+    recipientName: clean("recipientName") || clean("recipient"),
+    address1: clean("address1"),
+    address2: clean("address2"),
+    city: clean("city"),
+    state: clean("state"),
+    postalCode: clean("postalCode"),
+    country: clean("country") || "United States",
+    cod:
+      raw?.cod === true ||
+      ["是", "true", "yes", "1"].includes(clean("cod").toLocaleLowerCase()),
+    collectionMethod: clean("collectionMethod"),
+    collectionAmount: Number(raw?.collectionAmount || 0),
+    items,
+  };
+}
+function groupedImportOrders(lines) {
+  const groups = new Map(),
+    fields = [
+      "date",
+      "referenceNo",
+      "recipientName",
+      "address1",
+      "address2",
+      "city",
+      "state",
+      "postalCode",
+      "country",
+      "cod",
+      "collectionMethod",
+      "collectionAmount",
+    ];
+  for (const [i, line] of (lines || []).entries()) {
+    const key = String(line?.importGroup || `ROW-${i + 2}`).trim();
+    if (!groups.has(key)) groups.set(key, { ...line, items: [] });
+    else {
+      const head = groups.get(key);
+      for (const field of fields) {
+        const a = String(head[field] ?? "")
+            .trim()
+            .toLocaleLowerCase(),
+          b = String(line[field] ?? "")
+            .trim()
+            .toLocaleLowerCase();
+        if (a && b && a !== b)
+          throw Error(`导入订单标识 ${key} 的主单字段不一致`);
+      }
+    }
+    groups.get(key).items.push({ sku: line.sku, qty: line.qty });
+  }
+  return [...groups.entries()].map(([key, value]) =>
+    normalizeIncomingOrder(value, key),
+  );
+}
+async function incomingPaymentProof(env,u,payment,cod,requestId,state){
+  if(!payment)return {};
+  const amount=Number(payment.amount),reference=String(payment.reference||'').trim(),method=String(payment.method||'').trim(),proofs=payment.proofs||[payment.proof||{}];
+  if(!Array.isArray(proofs)||!proofs.length||proofs.length>10)return {error:'每笔订单支持1至10份凭证',status:422};
+  const proof=proofs[0];
+  if(!requestId || !Number.isFinite(amount)||amount<=0||!method||(!cod&&!reference))return {error:'请填写有效收款金额、方式及非代收付款流水号',status:422};
+  const keys=new Set();
+  for(const file of proofs){
+    if(!file||!String(file.key||'').startsWith(`payment-proofs/${u.distributorId}/draft-${requestId}/`) || !await env.FILES.head(file.key))return {error:'凭证不存在或不属于本次订单',status:422};
+    if(keys.has(file.key))return {error:'凭证重复，请移除重复附件',status:422};
+    keys.add(file.key);
+  }
+  if(reference&&state.orders.some(x=>x.paymentReference===reference))return {error:'付款流水号已用于其他订单',status:409};
+  return {fields:{paymentProofs:proofs.map(f=>({key:f.key,name:String(f.name||'凭证').slice(0,120),type:String(f.type||''),size:Number(f.size||0)})),paymentProofKey:proof.key,paymentProof:String(proof.name||'凭证'),paymentProofType:proof.type,paymentProofSize:proof.size,paidAmount:amount,paymentMethod:method,paymentReference:reference,paymentNote:String(payment.note||''),paymentStatus:'审核中',paymentUseBalance:!cod&&payment.useBalance===true}};
+}
+
+async function performOrderCollectionAction(env, u, action, body) {
+  if (u.role !== "distributor")
+    return { error: "仅分销商可以创建或导入订单", status: 403 };
+  if (!["create", "import"].includes(action))
+    return { error: "不支持的订单操作", status: 404 };
+  const requestId = String(body.requestId || "");
+  if (requestId && !/^[a-zA-Z0-9-]{16,80}$/.test(requestId)) return {error:"请求标识无效",status:422};
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const row = await env.DB.prepare(
+      "SELECT payload,version FROM business_state WHERE id=1",
+    ).first();
+    if (!row) return { error: "数据库尚未初始化", status: 409 };
+    const state = normalizeState(JSON.parse(row.payload)),
+      customer = (state.customers || []).find((c) => c.id === u.distributorId);
+    if (!customer || customer.status !== "正常")
+      return { error: "分销商账号不可用", status: 403 };
+    if (requestId) {
+      const prior = state.orders.filter(o => o.creationRequestId === requestId && o.distributor === customer.name);
+      if (prior.length) return {ok:true,version:row.version,state:publicState(state,u),orderNos:[...new Set(prior.map(o=>o.orderNo))],lineCount:prior.length};
+    }
+  if(action === "create" && typeof body.order?.cod !== "boolean") return {error:"请明确选择订单类型",status:422};
+    let sourceHistory = null;
+    if(action === "create" && body.sourceHistoryId){
+      sourceHistory=await env.DB.prepare('SELECT id,kind,payload FROM quote_history WHERE id=? AND distributor_id=?').bind(String(body.sourceHistoryId),u.distributorId).first();
+      if(!sourceHistory)return {error:"来源试算或报价不存在或无权访问",status:404};
+      const snapshot=JSON.parse(sourceHistory.payload);
+      if(sourceHistory.kind==='quote'&&snapshot.validUntil<new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'})&&!body.acceptExpiredQuote)return {error:"报价已过期，请确认最新价格后再创建订单",status:409};
+    }
+    let incoming;
+    try {
+      incoming =
+        action === "import"
+          ? groupedImportOrders(body.lines)
+          : [normalizeIncomingOrder(body.order, "手动订单")];
+    } catch (e) {
+      return { error: e.message, status: 422 };
+    }
+    if (!incoming.length) return { error: "没有可导入的订单", status: 422 };
+    const refs = new Set(),
+      created = [],
+      stamp = new Date().toLocaleString("sv-SE", {
+        timeZone: "Asia/Shanghai",
+        hour12: false,
+      }),
+      outstanding = serverCodOutstanding(state, customer.name);
+    let pendingCod = 0;
+    for (const order of incoming) {
+      const required = [
+          ["date", "订单日期"],
+          ["recipientName", "收件人"],
+          ["address1", "地址-1"],
+          ["city", "城市"],
+          ["state", "省/州"],
+          ["postalCode", "邮编"],
+          ["country", "国家/地区"],
+        ],
+        missing = required.filter(([k]) => !order[k]).map(([, v]) => v);
+      if (missing.length)
+        return {
+          error: `${order.label} 缺少：${missing.join("、")}`,
+          status: 422,
+        };
+      if (
+        !/^\d{4}-\d{2}-\d{2}$/.test(order.date) ||
+        Number.isNaN(Date.parse(`${order.date}T00:00:00Z`)) ||
+        Number(order.date.slice(0, 4)) < 2000 ||
+        Number(order.date.slice(0, 4)) > 2100
+      )
+        return { error: `${order.label} 的订单日期无效`, status: 422 };
+      if (!order.items.length)
+        return { error: `${order.label} 未填写 SKU`, status: 422 };
+      const skuSeen = new Set();
+      for (const item of order.items) {
+        const sku = (state.skus || []).find((x) => x.sku === item.sku);
+        if (!sku)
+          return { error: `SKU 不存在：${item.sku || "未填写"}`, status: 422 };
+        if (!(customer.visibleCategories || []).includes(sku.category))
+          return { error: `无权采购品类 ${sku.category}`, status: 403 };
+        if (!Number.isInteger(item.qty) || item.qty <= 0)
+          return {
+            error: `${order.label} 的 SKU ${item.sku} 数量必须为正整数`,
+            status: 422,
+          };
+        if (skuSeen.has(item.sku))
+          return {
+            error: `${order.label} 内 SKU ${item.sku} 重复`,
+            status: 422,
+          };
+        const expected = body.expectedPrices?.[item.sku];
+        if (action === "create" && expected && (Number(expected.price) !== serverEffectivePrice(state,customer.name,item.sku) || expected.currency !== (sku.currency || "USD")))
+          return {error:`SKU ${item.sku} 的价格或币种已更新，请刷新商品价格后重新确认订单`,status:409};
+        skuSeen.add(item.sku);
+      }
+      if (order.referenceNo) {
+        const key = order.referenceNo.toLocaleLowerCase();
+        if (refs.has(key))
+          return {
+            error: `分销商订单号 ${order.referenceNo} 在本次提交中重复`,
+            status: 422,
+          };
+        const prior = (state.orders || []).find(
+          (x) =>
+            x.distributor === customer.name &&
+            String(x.referenceNo || "").toLocaleLowerCase() === key,
+        );
+        if (prior)
+          return {
+            error: `分销商订单号 ${order.referenceNo} 已存在于系统订单 ${prior.orderNo}`,
+            status: 409,
+          };
+        refs.add(key);
+      }
+      let method = "",
+        preset = { rate: 0, fixed: 0 };
+      if (order.cod) {
+        method = serverCollectionMethod(state, order.collectionMethod);
+        preset = state.collectionMethodConfig?.[method];
+        if (
+          !customer.allowCod ||
+          ["暂停", "待审核"].includes(customer.riskLevel)
+        )
+          return { error: "当前账号不能使用代收", status: 422 };
+        if (
+          !method ||
+          !(customer.allowedCollectionMethods || []).some(
+            (x) => x.toLocaleLowerCase() === method.toLocaleLowerCase(),
+          )
+        )
+          return { error: "代收方式未获授权", status: 422 };
+        if (
+          !Number.isFinite(order.collectionAmount) ||
+          order.collectionAmount <= 0 ||
+          order.collectionAmount > Number(customer.codLimit || 0)
+        )
+          return {
+            error: `代收金额必须大于 0 且不超过单笔额度 ${customer.codLimit || 0}`,
+            status: 422,
+          };
+        pendingCod += order.collectionAmount;
+        if (
+          outstanding + pendingCod >
+          Number(customer.codOutstandingLimit || 0)
+        )
+          return { error: codLimitError(customer.codOutstandingLimit,outstanding,pendingCod), status: 422 };
+      } else if (order.collectionMethod || order.collectionAmount > 0)
+        return {
+          error: `${order.label} 为非代收订单，请清空代收方式和金额`,
+          status: 422,
+        };
+      const payment=await incomingPaymentProof(env,u,action==='create'?body.payment:null,order.cod,requestId,state);
+      if(payment.error)return payment;
+      const orderNo = serverOrderNo(state, order.date),
+        fees = orderCategoryFees(state,customer,order.items),
+        operation = fees.operation, logistics = fees.logistics;
+      order.items.forEach((item, i) => {
+        const price = serverEffectivePrice(state, customer.name, item.sku);
+        state.orders.push({
+          orderNo,
+          creationRequestId: requestId,
+          sourceHistoryId: sourceHistory?.id || null,
+          referenceNo: order.referenceNo,
+          date: order.date,
+          distributor: customer.name,
+          customer: customer.name,
+          recipient: order.recipientName,
+          recipientName: order.recipientName,
+          address1: order.address1,
+          address2: order.address2,
+          city: order.city,
+          state: order.state,
+          postalCode: order.postalCode,
+          country: order.country,
+          sku: item.sku,
+          qty: item.qty,
+          salePrice: price,
+          distributorPrice: price,
+          priceSnapshot: price,
+          shipping: i ? 0 : orderMoney(operation + logistics),
+          operationFeeSnapshot: i ? 0 : operation,
+          logisticsFeeSnapshot: i ? 0 : logistics,
+          categoryFeeSnapshot: i ? null : fees,
+          warehouseProfitSnapshot: i ? 0 : operation,
+          cod: order.cod,
+          collectionMethod: order.cod ? method : "",
+          collectionAmount: order.cod ? order.collectionAmount : 0,
+          feeRate: order.cod ? Number(preset.rate || 0) : 0,
+          fixedFee: order.cod ? Number(preset.fixed || 0) : 0,
+          orderReviewStatus: "待运营审核",
+          orderStatus: "待运营审核",
+          paymentStatus: "待付款",
+          fulfillmentStatus: "待审核",
+          settlementStatus: order.cod ? "待订单审核" : "非代收",
+          refundStatus: order.cod ? "待订单审核" : "未生效",
+          status: "待运营审核",
+          submittedAt: stamp,
+          ...payment.fields,
+        });
+      });
+      created.push({ orderNo, items: order.items.length });
+    }
+    try{for(const entry of created)await applyOrderFx(env,state,state.orders.filter(x=>x.orderNo===entry.orderNo));}catch(error){return {error:error.message,status:503};}
+    const supplierBindings=(await env.DB.prepare('SELECT category FROM supplier_categories').all()).results||[];
+    const supplierSkuBindings=(await env.DB.prepare('SELECT sku FROM supplier_sku_bindings').all()).results||[];
+    for(const entry of created)for(const x of state.orders.filter(x=>x.orderNo===entry.orderNo))if(supplierSkuBindings.some(b=>b.sku===x.sku)||supplierBindings.some(b=>b.category===state.skus.find(s=>s.sku===x.sku)?.category))applyFulfillmentSource([x],'external','品类绑定供应商直发',u.username,stamp);
+    const errors = [...validate(state, JSON.parse(row.payload)), ...validateOrderStateMachine(state)];
+    if (errors.length) return { error: errors[0], status: 422 };
+    const label =
+        action === "import" ? "分销商批量导入订单" : "分销商手动创建订单",
+      detail = `${created.length} 个订单，${created.reduce((n, x) => n + x.items, 0)} 条 SKU 明细`;
+    state.auditLogs = [
+      {
+        time: stamp,
+        user: u.username,
+        role: u.role,
+        action: label,
+        orderNo: created.map((x) => x.orderNo).join(","),
+        detail,
+      },
+      ...(state.auditLogs || []),
+    ].slice(0, 1000);
+    const now=new Date().toISOString(),writer=u.username+':create:'+crypto.randomUUID();
+    const guard=' WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)';
+    const statements=[env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?').bind(JSON.stringify(state),now,writer,row.version)];
+    for(const entry of created){
+      const head=state.orders.find(x=>x.orderNo===entry.orderNo);
+      for(const eventAction of [action==='import'?'import_order':'create_order',...(head.paymentProofKey?['submit_payment']:[])])statements.push(env.DB.prepare('INSERT INTO order_events(order_no,action,username,role,occurred_at,before_state,after_state,detail) SELECT ?,?,?,?,?,?,?,?'+guard).bind(entry.orderNo,eventAction,u.username,u.role,now,'{}',orderEventSnapshot(head),eventAction==='submit_payment'?JSON.stringify({proof:head.paymentProofKey,amount:head.paidAmount,reference:head.paymentReference}):`${entry.items} 条 SKU 明细`,row.version+1,writer));
+    }
+    statements.push(env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,?'+guard).bind(now,u.username,u.role,label,created.map(x=>x.orderNo).join(','),detail,row.version+1,writer));
+    const result=await env.DB.batch(statements);
+    if(!result[0]?.meta?.changes)continue;
+    return {
+      ok: true,
+      version: row.version + 1,
+      state: publicState(state, u),
+      orderNos: created.map((x) => x.orderNo),
+      lineCount: created.reduce((n, x) => n + x.items, 0),
+    };
+  }
+  return { error: "订单数据刚被其他用户更新，请重试", status: 409 };
+}
+function settleCodShortfall(state, lines, u, stamp, mode, note, shortage, retry = false) {
+  const o = lines[0], guaranteed = hasActiveShippingGuarantee(o);
+  const prior = Number(o.codShortfallCovered || 0), sources = [];
+  const used = guaranteed ? 0 : serverApplyRefundBalance(
+    state, o.distributor, o.orderNo, Math.max(0, orderMoney(shortage - prior)), sources,
+  );
+  if (retry && !used)
+    return { error: "当前没有可用于这笔差额的待返余额", status: 409 };
+  const covered = orderMoney(prior + used), remaining = Math.max(0, orderMoney(shortage - covered));
+  const credit = remaining > 0 && mode === "credit";
+  if (credit) {
+    if (!note) return { error: "授信处理必须填写审核原因", status: 422 };
+    const customer = (state.customers || []).find((x) => x.name === o.distributor);
+    const limit = Math.max(0, orderMoney(Number(customer?.codShortfallCreditLimit || 0) -
+      serverCreditOutstanding(state, o.distributor, o.orderNo)));
+    if (remaining > limit)
+      return { error: `抵扣后差额 ${remaining} 超过剩余授信额度 ${limit}`, status: 422 };
+  }
+  const paid = remaining === 0 || credit;
+  const inv = serverInventory(state), quantities = new Map();
+  for (const x of lines)
+    if (x.fulfillmentSource !== "external")
+      quantities.set(x.sku, (quantities.get(x.sku) || 0) + Number(x.qty || 0));
+  const needsStock = [...quantities].some(([sku, qty]) => Number(inv[sku]?.available || 0) < qty);
+  const allocations = [...(o.codShortfallBalanceSources || []), ...sources];
+  lines.forEach((x, i) => Object.assign(x, {
+    codShortfall: shortage,
+    codShortfallMode: remaining === 0 ? "balance" : credit ? "credit" : "topup",
+    ...(allocations.length && !i ? { codShortfallBalanceSources: allocations } : {}),
+    refundBalanceUsed: i ? 0 : orderMoney(Number(x.refundBalanceUsed || 0) + used),
+    codShortfallCovered: i ? 0 : covered,
+    creditDebt: credit && !i ? remaining : 0,
+    paymentDue: paid || i ? 0 : remaining,
+    paymentStatus: paid ? "已付款" : "待补差额",
+    paymentReview: credit ? "approved_credit" : paid ? "approved" : "cod_verified",
+    settlementStatus: paid ? "无需返款" : "待补差额",
+    refundStatus: paid ? "无需返款" : "待补差额",
+    refundAmount: 0,
+    fulfillmentStatus: guaranteed ? x.fulfillmentStatus : !paid ? "待锁库" : needsStock ? "待采购" : "已锁库",
+    status: paid ? (needsStock && !guaranteed ? "已付款 / 待采购" : "已付款 / 待发货") : "待补差额",
+    reviewedAt: stamp,
+    reviewedBy: u.username,
+    reviewNote: note,
+    ...(paid ? { unitCostSnapshot: Number(x.unitCostSnapshot ?? inv[x.sku]?.avg ?? 0) } : {}),
+  }));
+  if (guaranteed && credit) serverReconcileCreditDebt(state, o.distributor);
+  const sourcesText = sources.map(x => `${x.orderNo} ${x.amount}`).join("、");
+  return { detail: `代收 ${o.collectionAmount}；缺口 ${shortage}；本次待返抵扣 ${used}${sourcesText ? `（${sourcesText}）` : ""}；${credit ? "授信记账 " : "剩余应补 "}${remaining}` };
+}
+
+function applyPaymentReview(state, lines, u, body, stamp) {
+  const o=lines[0], orderNo=o.orderNo;
+  let detail='', guaranteeEvent=null;
+      if(o.orderReviewStatus!=='已确认')return {error:'请先审核订单',status:409};
+      if (u.role !== "operations")
+        return { error: "仅运营可以审核付款或代收", status: 403 };
+      if (!["审核中", "付款异常"].includes(o.paymentStatus))
+        return { error: "当前付款状态不能审核", status: 409 };
+      const approved = !!body.approved,
+        note = String(body.note || "").trim(),
+        paid = Number(body.paid),
+        reviewReference = String(
+          body.paymentReference || o.paymentReference || "",
+        ).trim(),
+        mode = String(body.mode || "topup"),
+        inv = serverInventory(state),
+        supplement = !!o.supplementProofKey,
+        products = lines.reduce(
+          (n, x) =>
+            n + Number(x.distributorPrice ?? x.salePrice) * Number(x.qty || 0),
+          0,
+        ),
+        charges = orderMoney(
+          products +
+            Number(o.operationFeeSnapshot ?? o.warehouseProfitSnapshot ?? 0) +
+            Number(
+              o.logisticsFeeSnapshot ??
+                Math.max(
+                  0,
+                  Number(o.shipping || 0) - Number(o.operationFeeSnapshot || 0),
+                ),
+            ),
+        ),
+        collectionFee = orderMoney(Number(o.collectionAmount || 0) * Number(o.feeRate || 0) / 100 + Number(o.fixedFee || 0)),
+        codShortfall = orderMoney(charges + collectionFee - Number(o.collectionAmount || 0));
+      if (!approved && !note)
+        return { error: "驳回时必须填写原因", status: 422 };
+      if (!approved) {
+        lines.forEach((x) =>
+          Object.assign(x, {
+            paymentStatus:
+              o.guaranteeStatus === "已担保"
+                ? "已付款"
+                : supplement
+                  ? "待补差额"
+                  : "待付款",
+            settlementStatus:
+              o.guaranteeStatus === "已担保"
+                ? "代收待到账"
+                : o.cod
+                  ? supplement
+                    ? "待补差额"
+                    : "待付款审核"
+                  : "非代收",
+            refundStatus:
+              o.guaranteeStatus === "已担保"
+                ? "代收待到账"
+                : x.refundStatus,
+            status:
+              o.guaranteeStatus === "已担保"
+                ? "担保发货 / 代收待到账"
+                : x.status,
+            reviewNote: note,
+          }),
+        );
+        detail = note;
+      } else {
+        if(!Number.isFinite(paid)||paid<=0)return {error:"请填写有效的核实到账金额",status:422};
+        if (!o.paymentProofKey || (!o.cod && !reviewReference))
+          return {
+            error: o.cod
+              ? "请先核对代收凭证"
+              : "请先核对付款流水号及付款凭证",
+            status: 422,
+          };
+        if (
+          reviewReference &&
+          (state.orders || []).some(
+            (x) =>
+              x.orderNo !== orderNo &&
+              x.paymentReference === reviewReference,
+          )
+        )
+          return { error: "该流水号已用于其他订单", status: 409 };
+        if(!supplement && o.cod && (!Number.isFinite(paid)||Math.abs(paid-Number(o.collectionAmount||0))>0.01))return {error:'核实代收金额与订单代收金额不一致，请核对后审核',status:422};
+        if (supplement) {
+          const shortage = Math.max(0, -serverCodRefund(lines)),
+            remaining = orderMoney(
+              Math.max(
+                0,
+                Number(o.codShortfall || shortage) -
+                  Number(o.codShortfallCovered || 0),
+              ),
+            ),
+            amount = Number(o.supplementAmount || 0);
+          if (!o.supplementReference || Math.abs(remaining - amount) > 0.01)
+            return { error: `补付金额应为 ${remaining}`, status: 422 };
+          lines.forEach((x) =>
+            Object.assign(x, {
+              paymentStatus: "已付款",
+              paymentReview: "approved",
+              settlementStatus: "无需返款",
+              refundStatus: "无需返款",
+              refundAmount: 0,
+              creditDebt: 0,
+              codShortfallPaid: amount,
+              paymentDue: 0,
+              fulfillmentStatus: hasActiveShippingGuarantee(o) ? x.fulfillmentStatus : "已锁库",
+              status: "已付款 / 待发货",
+              reviewedAt: stamp,
+              reviewedBy: u.username,
+              reviewNote: note,
+              unitCostSnapshot: Number(inv[x.sku]?.avg || 0),
+            }),
+          );
+          detail = `差额补付 ${amount}，无需返款`;
+        } else if (o.cod && codShortfall > 0) {
+          const result = settleCodShortfall(state, lines, u, stamp, mode, note, codShortfall);
+          if (result.error) return result;
+          lines.forEach(x => { x.collectionFee = collectionFee; });
+          detail = result.detail;
+        } else {
+          const due = Math.max(
+            0,
+            o.cod
+              ? Number(o.collectionAmount || 0)
+              : charges - Number(o.refundBalanceUsed || 0),
+          );
+          if (!Number.isFinite(paid) || Math.abs(due - paid) > 0.01) {
+            lines.forEach((x) =>
+              Object.assign(x, {
+                paymentStatus: "付款异常",
+                paidAmount: paid,
+                paymentDifference: orderMoney(paid - due),
+                reviewNote: note,
+              }),
+            );
+            detail = `应核销 ${due}，实际 ${paid}`;
+          } else {
+            const guaranteed = o.guaranteeStatus === "已担保",
+              released = guaranteed && o.guaranteeMode === "balance"
+                ? serverRestoreRefundBalance(state, o.distributor, orderNo, Number(o.guaranteeBalanceUsed || 0))
+                : guaranteed
+                  ? Number(o.guaranteeCreditUsed || 0)
+                  : 0;
+            const short=!guaranteed&&warehouseShort(warehouseNeeds(lines),inv);
+            const refund = o.cod ? serverCodRefund(lines) : 0;
+            lines.forEach((x) =>
+              Object.assign(x, {
+                status: guaranteed ? x.fulfillmentStatus : short?"已付款 / 待采购":"已付款 / 待发货",
+                orderStatus: "已确认",
+                paymentStatus: "已付款",
+                fulfillmentStatus: guaranteed ? x.fulfillmentStatus : short?"待采购":"已锁库",
+                paymentReview: "approved",
+                paymentDue: 0,
+                paidAmount: paid,
+                paymentMethod: String(
+                  body.paymentMethod || x.paymentMethod || "",
+                ),
+                paymentReference: reviewReference,
+                reviewedBy: u.username,
+                reviewedAt: stamp,
+                reviewNote: note,
+                shippingCostSnapshot: Number(
+                  o.logisticsFeeSnapshot ?? o.shippingCost ?? o.shipping ?? 0,
+                ),
+                ...(o.cod
+                  ? {
+                      collectionFee: orderMoney(
+                        (Number(o.collectionAmount || 0) *
+                          Number(o.feeRate || 0)) /
+                          100 +
+                          Number(o.fixedFee || 0),
+                      ),
+                      refundAmount: refund,
+                      settlementStatus: "待返款",
+                      refundStatus: "待返款",
+                    }
+                  : {}),
+                unitCostSnapshot: guaranteed
+                  ? Number(x.unitCostSnapshot ?? inv[x.sku]?.avg ?? 0)
+                  : Number(inv[x.sku]?.avg || 0),
+                ...(guaranteed
+                  ? {
+                      guaranteeStatus: "已释放",
+                      guaranteeReleasedAt: stamp,
+                      guaranteeReleasedBy: u.username,
+                      guaranteeBalanceUsed: 0,
+                      guaranteeCreditUsed: 0,
+                      refundBalanceUsed: Math.max(0, Number(x.refundBalanceUsed || 0) - released),
+                      creditDebt: 0,
+                    }
+                  : {}),
+              }),
+            );
+            if (guaranteed)
+              guaranteeEvent = {
+                eventType: "release",
+                source: o.guaranteeMode,
+                amount: Number(o.guaranteeAmount || released),
+                note: "代收款审核到账，释放发货担保",
+              };
+            if (o.cod) {
+              serverReconcileCreditDebt(state, o.distributor);
+              lines.forEach((x) => (x.refundAmount = serverCodRefund(lines)));
+            }
+            detail = o.cod
+              ? `代收审核通过，应返 ${serverCodRefund(lines)}`
+              : `付款审核通过；待返抵扣 ${o.refundBalanceUsed || 0}`;
+          }
+        }
+      }
+
+  return {detail, guaranteeEvent};
+}
+
+async function performOrderAction(env, u, orderNo, action, body) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const row = await env.DB.prepare(
+      "SELECT payload,version FROM business_state WHERE id=1",
+    ).first();
+    if (!row) return { error: "数据库尚未初始化", status: 409 };
+    const state = normalizeState(JSON.parse(row.payload)),
+      lines = (state.orders || []).filter((o) => o.orderNo === orderNo),
+      o = lines[0];
+    if (!o) return { error: "订单不存在", status: 404 };
+    const customer = (state.customers || []).find(
+      (c) => c.id === u.distributorId,
+    );
+    if (u.role === "distributor" && o.distributor !== customer?.name)
+      return { error: "无权操作该订单", status: 403 };
+    const before = orderEventSnapshot(o),
+      stamp = new Date().toLocaleString("sv-SE", {
+        timeZone: "Asia/Shanghai",
+        hour12: false,
+      });
+    let detail = "",
+      guaranteeEvent = null, supplierPlan = null;
+    if (action === "correct_collection") {
+      if(u.role!=='operations')return {error:'仅运营可以更正订单类型',status:403};
+      if(typeof body.cod!=='boolean'||!String(body.reason||'').trim())return {error:'请选择订单类型并填写更正原因',status:422};
+      if(lines.some(x=>!['待付款','审核中','付款异常'].includes(x.paymentStatus)||x.trackingNo||!['待审核','待锁库','待采购'].includes(x.fulfillmentStatus)||x.cancellationStatus||x.guaranteeStatus||Number(x.refundBalanceUsed)||Number(x.creditDebt)||Number(x.balanceAppliedOut)||x.supplementProofKey||x.paymentReview==='cod_verified'))return {error:'订单已有履约或资金记录，不能直接更正类型',status:409};
+      const c=state.customers.find(x=>x.name===o.distributor),cod=body.cod,method=cod?serverCollectionMethod(state,body.collectionMethod):'',amount=cod?Number(body.collectionAmount):0,preset=cod?state.collectionMethodConfig?.[method]:{rate:0,fixed:0};
+      if(cod&&(!c?.allowCod||['暂停','待审核'].includes(c.riskLevel)||!preset||!(c.allowedCollectionMethods||[]).some(x=>x.toLowerCase()===method.toLowerCase())))return {error:'代收方式未获授权',status:422};
+      if(cod&&(!Number.isFinite(amount)||amount<=0||amount>Number(c.codLimit||0)||serverCodOutstanding(state,c.name)-(o.cod?Number(o.collectionAmount||0):0)+amount>Number(c.codOutstandingLimit||0)))return {error:'代收金额无效或超过可用额度',status:422};
+      const priorType={cod:o.cod,method:o.collectionMethod,amount:o.collectionAmount};
+      lines.forEach(x=>Object.assign(x,{cod,collectionMethod:method,collectionAmount:amount,feeRate:Number(preset.rate||0),fixedFee:Number(preset.fixed||0),collectionFee:orderMoney(amount*Number(preset.rate||0)/100+Number(preset.fixed||0)),paymentStatus:x.paymentProofKey?'审核中':'待付款',status:x.paymentProofKey?'付款审核中':'待提交付款资料',paymentReview:'',paymentDifference:0,reviewNote:'',refundAmount:0,settlementStatus:cod?(x.paymentProofKey?'待付款审核':'代收待到账'):'非代收',refundStatus:cod?(x.paymentProofKey?'待付款审核':'代收待到账'):'未生效',paymentMethod:cod?'代收货款抵扣':'',paymentUseBalance:false,collectionCorrectedAt:stamp,collectionCorrectedBy:u.username}));
+      detail=JSON.stringify({before:priorType,after:{cod,method,amount},reason:String(body.reason).trim(),receiptReviewRequired:true});
+    } else if (action === "set_fulfillment_source") {
+      if(u.role!=='operations')return {error:'仅运营可修改发货来源',status:403};
+      if(!String(body.reason||'').trim())return {error:'请填写修改原因',status:422};
+      try{supplierPlan=await prepareSupplierRouting(env,state,lines,u,body.source,body.assignments);}catch(e){return {error:e.message,status:409};}
+      const error=applyFulfillmentSource(lines,body.source==='supplier'?'external':body.source,body.reason,u.username,stamp);if(error)return {error,status:422};
+      for(const x of lines)x.fulfillmentMode=body.source;
+      if(body.source==='supplier'){try{await applySupplierPurchaseCosts(env,lines);}catch(e){return {error:e.message,status:503};}}
+      detail=body.source+'；'+body.reason;
+    } else if (action === "review_order") {
+      if (u.role !== "operations")
+        return { error: "仅运营可以审核订单", status: 403 };
+      if (!["待运营审核", "审核驳回"].includes(o.orderReviewStatus))
+        return { error: "当前订单状态不能重新审核", status: 409 };
+      const approved = !!body.approved,
+        note = String(body.note || "").trim(),
+        operation = Number(body.operation),
+        logistics = Number(body.logistics),
+        expedited = !!body.expedited,
+        shippingFeeNote = String(body.shippingFeeNote || "").trim();
+      if (!approved && !note)
+        return { error: "驳回订单时必须填写原因", status: 422 };
+      if (
+        approved &&
+        (!Number.isFinite(operation) ||
+          !Number.isFinite(logistics) ||
+          operation < 0 ||
+          logistics < 0)
+      )
+        return { error: "操作费和物流费不能为负数", status: 422 };
+      if (approved && expedited && !shippingFeeNote)
+        return { error: "加急物流需要填写渠道或费用说明", status: 422 };
+      if(approved&&body.source){
+        try{supplierPlan=await prepareSupplierRouting(env,state,lines,u,body.source,body.assignments);}catch(e){return {error:e.message,status:409};}
+        applyFulfillmentSource(lines,body.source==='supplier'?'external':body.source,'运营审核确定发货安排',u.username,stamp);
+        for(const x of lines)x.fulfillmentMode=body.source;
+      }
+      if(approved){try{await applyOrderFx(env,state,lines,true);if(supplierPlan?.mode==='supplier')await applySupplierPurchaseCosts(env,lines);}catch(error){return {error:error.message,status:503};}}
+      const inv = serverInventory(state),
+        shortage = lines.some(
+          (x) => x.fulfillmentSource !== "external" && Number(inv[x.sku]?.available || 0) < Number(x.qty || 0),
+        ),
+        products = lines.reduce(
+          (n, x) =>
+            n + Number(x.distributorPrice ?? x.salePrice) * Number(x.qty || 0),
+          0,
+        ),
+        total = orderMoney(products + operation + logistics),
+        used =
+          approved && !o.cod && (!o.paymentProofKey || o.paymentUseBalance)
+            ? serverApplyRefundBalance(
+                state,
+                o.distributor,
+                orderNo,
+                Math.min(
+                  o.paymentProofKey ? Math.max(0,total-Number(o.paidAmount||0)) : total,
+                  serverRefundableBalance(state, o.distributor, orderNo),
+                ),
+              )
+            : 0,
+        debt = 0,
+        covered = approved && !o.cod && !o.paymentProofKey && orderMoney(total-used)<=0.01;
+      lines.forEach((x, i) =>
+        Object.assign(x, {
+          operationFeeSnapshot: i ? 0 : operation,
+          warehouseProfitSnapshot: i ? 0 : operation,
+          logisticsFeeSnapshot: i ? 0 : logistics,
+          shipping: i ? 0 : operation + logistics,
+          expedited,
+          shippingFeeNote,
+          refundBalanceUsed: i ? 0 : used,
+          creditDebt: i ? 0 : debt,
+          paymentDue: i ? 0 : orderMoney(Math.max(0, total - used)),
+          orderReviewStatus: approved ? "已确认" : "审核驳回",
+          orderStatus: approved ? "已确认" : "审核驳回",
+          paymentStatus: covered ? "已付款" : approved && o.paymentProofKey ? "审核中" : "待付款",
+          paymentMethod: covered ? "待返余额抵扣" : x.paymentMethod,
+          paymentReview: covered ? "balance_credit" : x.paymentReview,
+          paidAmount: covered ? 0 : x.paidAmount,
+          fulfillmentStatus: approved
+            ? shortage
+              ? "待采购"
+              : covered
+                ? "已锁库"
+                : "待锁库"
+            : "待审核",
+          settlementStatus: x.cod
+            ? approved
+              ? "待付款审核"
+              : "审核驳回"
+            : "非代收",
+          refundStatus: x.cod
+            ? approved
+              ? "待付款审核"
+              : "审核驳回"
+            : "未生效",
+          reviewNote: note,
+          orderReviewedAt: stamp,
+          orderReviewedBy: u.username,
+          paymentReviewedAt: covered ? stamp : x.paymentReviewedAt,
+          paymentReviewedBy: covered ? "系统自动抵扣" : x.paymentReviewedBy,
+          status: approved
+            ? covered
+              ? "已付款 / 待发货"
+              : o.paymentProofKey ? "付款审核中" : "待提交付款资料"
+            : "审核驳回",
+          ...(covered
+            ? { unitCostSnapshot: Number(inv[x.sku]?.avg || 0) }
+            : {}),
+        }),
+      );
+      detail = approved
+        ? `操作费 ${operation}；物流费 ${logistics}；实际待返抵扣 ${used}；剩余应付 ${orderMoney(Math.max(0,total-used))}`
+        : note;
+
+      if(approved && body.confirmPayment){
+        const result=applyPaymentReview(state,lines,u,{...body,approved:true},stamp);
+        if(result.error)return result;
+        detail+='；'+result.detail;
+        lines.forEach(x=>x.combinedReviewedAt=stamp);
+      }
+    } else if (action === "guarantee_shipping") {
+      if (u.role !== "operations")
+        return { error: "仅运营可以批准担保发货", status: 403 };
+      if (!o.cod || o.orderReviewStatus !== "已确认")
+        return { error: "仅已审核的代收订单可以申请担保发货", status: 409 };
+      if (o.paymentStatus !== "待付款" || o.guaranteeStatus === "已担保")
+        return { error: "当前订单状态不能办理担保发货", status: 409 };
+      const mode = String(body.mode || ""),
+        note = String(body.note || "").trim(),
+        products = lines.reduce(
+          (n, x) => n + Number(x.distributorPrice ?? x.salePrice) * Number(x.qty || 0),
+          0,
+        ),
+        amount = orderMoney(
+          products +
+            Number(o.operationFeeSnapshot ?? o.warehouseProfitSnapshot ?? 0) +
+            Number(o.logisticsFeeSnapshot ?? Math.max(0, Number(o.shipping || 0) - Number(o.operationFeeSnapshot || 0))),
+        ),
+        c = (state.customers || []).find((x) => x.name === o.distributor),
+        inv = serverInventory(state),
+        shortage = lines.some((x) => x.fulfillmentSource !== "external" && Number(inv[x.sku]?.available || 0) < Number(x.qty || 0));
+      if (!note) return { error: "担保发货必须填写审批原因", status: 422 };
+      if (!['balance','credit'].includes(mode))
+        return { error: "请选择代收可用余额或授信额度", status: 422 };
+      let balanceUsed = 0,
+        creditUsed = 0;
+      if (mode === "balance") {
+        const available = serverRefundableBalance(state, o.distributor, orderNo);
+        if (available + 0.001 < amount)
+          return { error: `代收可用余额不足：可用 ${available}，需要 ${amount}`, status: 422 };
+        balanceUsed = serverApplyRefundBalance(state, o.distributor, orderNo, amount);
+        if (Math.abs(balanceUsed - amount) > 0.01)
+          return { error: "代收余额锁定失败，请刷新后重试", status: 409 };
+      } else {
+        const remaining = Number(c?.codShortfallCreditLimit || 0) - serverCreditOutstanding(state, o.distributor, orderNo);
+        if (remaining + 0.001 < amount)
+          return { error: `剩余授信额度不足：可用 ${Math.max(0, remaining)}，需要 ${amount}`, status: 422 };
+        creditUsed = amount;
+      }
+      lines.forEach((x, i) => Object.assign(x, {
+        guaranteeStatus: "已担保",
+        guaranteeMode: mode,
+        guaranteeAmount: i ? 0 : amount,
+        guaranteeBalanceUsed: i ? 0 : balanceUsed,
+        guaranteeCreditUsed: i ? 0 : creditUsed,
+        guaranteeApprovedAt: stamp,
+        guaranteeApprovedBy: u.username,
+        guaranteeNote: note,
+        refundBalanceUsed: i ? 0 : orderMoney(Number(x.refundBalanceUsed || 0) + balanceUsed),
+        creditDebt: i ? 0 : orderMoney(Number(x.creditDebt || 0) + creditUsed),
+        paymentStatus: "已付款",
+        paymentReview: `guaranteed_${mode}`,
+        fulfillmentStatus: shortage ? "待采购" : "已锁库",
+        settlementStatus: "代收待到账",
+        refundStatus: "代收待到账",
+        status: shortage ? "担保发货 / 待采购" : "担保发货 / 待发货",
+        ...(i ? {} : { unitCostSnapshot: Number(inv[x.sku]?.avg || 0) }),
+      }));
+      detail = `${mode === "balance" ? "代收可用余额" : "授信额度"}担保 ${amount}；${note}`;
+      guaranteeEvent = { eventType: "lock", source: mode, amount, note };
+    } else if (action === "payment_review") {
+      const result=applyPaymentReview(state,lines,u,body,stamp);
+      if(result.error)return result;
+      detail=result.detail;guaranteeEvent=result.guaranteeEvent;
+    } else if (action === "apply_cod_shortfall_balance") {
+      if (u.role !== "operations")
+        return { error: "仅运营可以抵扣代收差额", status: 403 };
+      if (!o.cod || o.orderReviewStatus !== "已确认" || o.paymentStatus !== "待补差额" ||
+          o.paymentReview !== "cod_verified" || !o.paymentProofKey || o.supplementProofKey ||
+          o.cancellationStatus === "待运营审核" || isVoidedOrder(o) || hasActiveShippingGuarantee(o))
+        return { error: "订单状态已变化，请刷新后核对差额和凭证", status: 409 };
+      const shortage = orderMoney(o.codShortfall || Math.max(0, -serverCodRefund(lines)));
+      const result = settleCodShortfall(state, lines, u, stamp, "topup", o.reviewNote || "", shortage, true);
+      if (result.error) return result;
+      detail = result.detail;
+    } else if (action === "submit_payment") {
+      if (u.role !== "distributor")
+        return { error: "仅分销商可以提交付款或代收凭证", status: 403 };
+      if (!canSubmitOrderProof(o))
+        return { error: "当前订单状态不能提交付款凭证", status: 409 };
+      const amount = Number(body.amount),
+        method = String(body.method || "").trim(),
+        reference = String(body.reference || "").trim(),
+        note = String(body.note || "").trim(),
+        proof = body.proof || {},
+        proofKey = String(proof.key || "");
+      const expectedPrefix = `payment-proofs/${u.distributorId}/${orderNo}/`;
+      if (
+        !Number.isFinite(amount) ||
+        amount <= 0 ||
+        !method ||
+        (!o.cod && !reference)
+      )
+        return {
+          error: o.cod
+            ? "请填写有效金额和结算方式"
+            : "请填写有效金额、付款方式和流水号",
+          status: 422,
+        };
+      if (
+        !proofKey.startsWith(expectedPrefix) ||
+        !(await env.FILES.head(proofKey))
+      )
+        return { error: "付款凭证不存在或不属于该订单", status: 422 };
+      const duplicate = reference
+        ? (state.orders || []).find(
+            (x) => x.orderNo !== orderNo && x.paymentReference === reference,
+          )
+        : null;
+      if (duplicate)
+        return { error: `流水号已用于订单 ${duplicate.orderNo}`, status: 409 };
+      lines.forEach((x) =>
+        Object.assign(x, {
+          paidAmount: amount,
+          paymentMethod: method,
+          paymentReference: reference,
+          ...(o.cod
+            ? {
+                settlementRecordId:
+                  x.settlementRecordId ||
+                  `COD-${orderNo}-${String(Date.now()).slice(-8)}`,
+              }
+            : {}),
+          paymentProof: String(proof.name || "凭证文件").slice(0, 120),
+          paymentProofKey: proofKey,
+          paymentProofs: [{key:proofKey,name:String(proof.name||"凭证"),type:String(proof.type||""),size:Number(proof.size||0)}],
+          paymentProofType: String(proof.type || ""),
+          paymentProofSize: Number(proof.size || 0),
+          paymentNote: note,
+          paymentStatus: "审核中",
+          status: "付款审核中",
+          settlementStatus: o.cod ? "待付款审核" : x.settlementStatus,
+          refundStatus: o.cod ? "待付款审核" : x.refundStatus,
+          submittedAt: stamp,
+        }),
+      );
+      detail = `${method}${reference ? ` ${reference}` : ""}；${proof.name || "凭证文件"}`;
+    } else if (action === "submit_supplement") {
+      if (u.role !== "distributor")
+        return { error: "仅分销商可以提交补差额凭证", status: 403 };
+      if (!o.cod || o.paymentStatus !== "待补差额" || !canSubmitOrderProof(o, true))
+        return { error: "当前订单不在可补差额状态", status: 409 };
+      const amount = Number(body.amount),
+        reference = String(body.reference || "").trim(),
+        method = String(body.method || "").trim(),
+        note = String(body.note || "").trim(),
+        proof = body.proof || {},
+        proofKey = String(proof.key || ""),
+        due = orderMoney(
+          Math.max(
+            0,
+            Number(o.codShortfall || Math.max(0, -serverCodRefund(lines))) -
+              Number(o.codShortfallCovered || 0),
+          ),
+        );
+      const expectedPrefix = `payment-proofs/${u.distributorId}/${orderNo}/`;
+      if (
+        !reference ||
+        !method ||
+        !Number.isFinite(amount) ||
+        Math.abs(amount - due) > 0.01
+      )
+        return {
+          error: `补付金额应为 ${due}，并填写付款方式和流水号`,
+          status: 422,
+        };
+      if (
+        !proofKey.startsWith(expectedPrefix) ||
+        !(await env.FILES.head(proofKey))
+      )
+        return { error: "补付凭证不存在或不属于该订单", status: 422 };
+      const duplicate = (state.orders || []).find(
+        (x) =>
+          x.orderNo !== orderNo &&
+          (x.paymentReference === reference ||
+            x.supplementReference === reference),
+      );
+      if (duplicate)
+        return { error: `流水号已用于订单 ${duplicate.orderNo}`, status: 409 };
+      lines.forEach((x) =>
+        Object.assign(x, {
+          supplementAmount: amount,
+          supplementMethod: method,
+          supplementReference: reference,
+          supplementProof: String(proof.name || "凭证文件").slice(0, 120),
+          supplementProofKey: proofKey,
+          supplementProofType: String(proof.type || ""),
+          supplementProofSize: Number(proof.size || 0),
+          supplementNote: note,
+          paymentStatus: "审核中",
+          status: "补付审核中",
+          submittedAt: stamp,
+        }),
+      );
+      detail = `补付 ${amount}；${method} ${reference}；${proof.name || "凭证文件"}`;
+    } else if (action === "report_refund_issue") {
+      if (u.role !== "distributor")
+        return { error: "仅分销商可以报告返款问题", status: 403 };
+      if (!o.cod || o.settlementStatus !== "运营已返款")
+        return { error: "当前返款状态不能报告异常", status: 409 };
+      const reason = String(body.reason || "未到账或金额不符").trim();
+      lines.forEach((x) =>
+        Object.assign(x, {
+          settlementStatus: "返款异常",
+          refundStatus: "返款异常",
+          refundIssue: reason,
+          refundIssueReportedAt: stamp,
+          refundIssueReportedBy: u.username,
+        }),
+      );
+      detail = reason;
+    } else if (action === "request_cancel") {
+      if(await env.DB.prepare("SELECT id FROM supplier_tasks WHERE order_no=? AND status!='已撤回' AND (status IN ('已发货','待运营核实','已核实') OR tracking_no!='') LIMIT 1").bind(orderNo).first())return {error:'供应商已登记发货，请联系运营处理拦截或售后，不能直接取消',status:409};
+      if (u.role !== "distributor")
+        return { error: "仅分销商可以提交取消申请", status: 403 };
+      if (
+        o.orderReviewStatus !== "已确认" ||
+        ["已发货", "已签收", "已取消"].includes(o.fulfillmentStatus) ||
+        o.trackingNo
+      )
+        return { error: "当前订单阶段不能申请取消", status: 409 };
+      if (o.cancellationStatus === "待运营审核")
+        return { error: "取消申请正在等待运营处理", status: 409 };
+      const reason = String(body.reason || "").trim();
+      if (!reason) return { error: "请填写取消原因", status: 422 };
+      lines.forEach((x) =>
+        Object.assign(x, {
+          cancellationStatus: "待运营审核",
+          cancellationReason: reason,
+          cancellationRequestedAt: stamp,
+          cancellationRequestedBy: u.username,
+        }),
+      );
+      detail = reason;
+    } else if (action === "decide_cancel") {
+      if (u.role !== "operations")
+        return { error: "仅运营可以审核取消申请", status: 403 };
+      if (o.cancellationStatus !== "待运营审核")
+        return { error: "当前订单没有待处理的取消申请", status: 409 };
+      const approved = !!body.approved,
+        note = String(body.note || "").trim();
+      if (!approved && !note)
+        return { error: "驳回取消申请时必须填写原因", status: 422 };
+      if (!approved) {
+        lines.forEach((x) =>
+          Object.assign(x, {
+            cancellationStatus: "已驳回",
+            cancellationReviewNote: note,
+            cancellationReviewedAt: stamp,
+            cancellationReviewedBy: u.username,
+          }),
+        );
+        detail = `驳回：${note}`;
+      } else {
+        const balanceOnly = o.paymentReview === "balance_credit";
+        let restored = balanceOnly
+          ? serverRestoreRefundBalance(state, o.distributor, orderNo, Number(o.refundBalanceUsed || 0))
+          : 0;
+        let cashOffsetRefund = 0;
+        for (const allocation of o.codShortfallBalanceSources || []) {
+          const source = state.orders.filter(x => x.distributor === o.distributor && x.orderNo === allocation.orderNo);
+          const head = source[0];
+          if (!head || isVoidedOrder(head) || head.settlementStatus !== "待返款" ||
+              Number(head.codShortfallBalanceAppliedOut || 0) < allocation.amount) {
+            cashOffsetRefund = orderMoney(cashOffsetRefund + allocation.amount);
+            continue;
+          }
+          for (const x of source) {
+            x.balanceAppliedOut = orderMoney(Number(x.balanceAppliedOut || 0) - allocation.amount);
+            x.codShortfallBalanceAppliedOut = orderMoney(Number(x.codShortfallBalanceAppliedOut || 0) - allocation.amount);
+          }
+          for (const x of source) x.refundAmount = serverCodRefund(source);
+          restored = orderMoney(restored + allocation.amount);
+        }
+        const codOffsetOrder = o.codShortfallBalanceSources?.length || Number(o.codShortfallBalanceAppliedOut || 0) > 0;
+        const refundAmount = codOffsetOrder
+          ? Math.max(0, orderMoney(Number(o.collectionAmount || 0) + Number(o.codShortfallPaid || 0) +
+              cashOffsetRefund - Number(o.codShortfallBalanceAppliedOut || 0)))
+          : o.paymentStatus === "已付款" && !balanceOnly
+            ? orderMoney(Number(o.paidAmount || o.collectionAmount || 0))
+            : 0;
+        const cashPaid = refundAmount > 0 || (!codOffsetOrder && o.paymentStatus === "已付款" && !balanceOnly);
+        lines.forEach((x, i) =>
+          Object.assign(x, {
+            cancellationStatus: cashPaid ? "待退款" : "已取消",
+            cancellationReviewNote: note,
+            cancellationReviewedAt: stamp,
+            cancellationReviewedBy: u.username,
+            cancellationRefundAmount: i ? 0 : refundAmount,
+            fulfillmentStatus: "已取消",
+            orderStatus: cashPaid ? "取消待退款" : "已取消",
+            status: cashPaid ? "取消待退款" : "已取消",
+            ...(cashPaid
+              ? {
+                  settlementStatus: x.cod ? "取消待退款" : "非代收",
+                  refundStatus: x.cod ? "取消待退款" : "未生效",
+                }
+              : {
+                  paymentStatus: "已取消",
+                  settlementStatus: x.cod ? "无需返款" : "非代收",
+                  refundStatus: x.cod ? "无需返款" : "未生效",
+                }),
+            ...(balanceOnly
+              ? { refundBalanceUsed: 0, creditDebt: 0, paymentDue: 0 }
+              : {}),
+          }),
+        );
+        detail = cashPaid
+          ? `批准取消；待退款 ${refundAmount}${restored ? `；恢复待返余额 ${restored}` : ""}`
+          : `批准取消；恢复待返余额 ${restored}`;
+      }
+    } else if (action === "cancel_refund") {
+      if (u.role !== "operations")
+        return { error: "仅运营可以登记取消退款", status: 403 };
+      if (o.cancellationStatus !== "待退款")
+        return { error: "当前订单不在取消待退款状态", status: 409 };
+      const amount = Number(body.amount),
+        method = String(body.method || "").trim(),
+        reference = String(body.reference || "").trim(),
+        voucher = String(body.voucher || "").trim(),
+        note = String(body.note || "").trim(),
+        expected = Number(o.cancellationRefundAmount || 0);
+      if (
+        !Number.isFinite(amount) ||
+        amount < 0 ||
+        !method ||
+        !reference ||
+        !voucher
+      )
+        return { error: "请填写有效退款金额、方式、流水号和凭证", status: 422 };
+      if (Math.abs(amount - expected) > 0.01 && !note)
+        return { error: "退款金额与应退金额不一致时必须填写说明", status: 422 };
+      const referenceOwner = serverRefundReferenceOwner(
+        state,
+        reference,
+        orderNo,
+      );
+      if (referenceOwner)
+        return {
+          error: `退款流水号已用于订单 ${referenceOwner.orderNo}`,
+          status: 409,
+        };
+      lines.forEach((x) =>
+        Object.assign(x, {
+          cancellationStatus: "已退款",
+          cancellationRefundedAmount: amount,
+          cancellationRefundMethod: method,
+          cancellationRefundReference: reference,
+          cancellationRefundVoucher: voucher,
+          cancellationRefundNote: note,
+          cancellationRefundedAt: stamp,
+          cancellationRefundedBy: u.username,
+          paymentStatus: "已退款",
+          orderStatus: "已取消",
+          status: "已取消",
+          settlementStatus: x.cod ? "无需返款" : "非代收",
+          refundStatus: x.cod ? "无需返款" : "未生效",
+        }),
+      );
+      detail = `取消退款 ${amount}；${reference}`;
+    } else if (action === "shipment") {
+      if(await env.DB.prepare("SELECT id FROM supplier_tasks WHERE order_no=? AND status!='已撤回' LIMIT 1").bind(orderNo).first())return {error:'供应商直发订单请在供应商直发模块登记各任务物流',status:409};
+      if (u.role !== "operations")
+        return { error: "仅运营可以上传物流", status: 403 };
+      if (
+        o.cancellationStatus === "待运营审核" ||
+        ["待退款", "已取消", "已退款"].includes(o.cancellationStatus)
+      )
+        return { error: "订单正在取消流程中，不能发货", status: 409 };
+      if (o.paymentStatus !== "已付款")
+        return { error: "付款审核通过后才能上传物流", status: 409 };
+      const carrier = String(body.carrier || "").trim(),
+        trackingNo = String(body.trackingNo || "").trim(),
+        note = String(body.note || "").trim();
+      if (!carrier || !trackingNo)
+        return { error: "请填写承运商和物流跟踪号", status: 422 };
+      if (body.source && body.source !== (o.fulfillmentSource || "warehouse")) {
+        const error = applyFulfillmentSource(lines, body.source, note, u.username, stamp);
+        if(error) return {error,status:422};
+      }
+      lines.forEach((x) =>
+        Object.assign(x, {
+          carrier,
+          trackingNo,
+          shippingNote: note,
+          shippedAt: stamp,
+          fulfillmentStatus: "已发货",
+          orderStatus: "履约中",
+          status: "已发货",
+        }),
+      );
+      detail = `${carrier} · ${trackingNo}`;
+    } else if (action === "delivery") {
+      if (u.role !== "operations")
+        return { error: "仅运营可以确认签收", status: 403 };
+      const shipmentTasks=(await env.DB.prepare("SELECT * FROM supplier_tasks WHERE order_no=? AND status!='已撤回'").bind(orderNo).all()).results||[];
+      if(shipmentTasks.some(t=>!supplierShipmentRecorded(t)))return {error:'供应商任务尚未全部发货或存在物流异常，请先处理',status:409};
+      if (lines.some(x=>x.fulfillmentStatus !== "已发货" || !x.trackingNo))
+        return { error: "订单尚未发货或缺少物流单号", status: 409 };
+      lines.forEach((x) =>
+        Object.assign(x, {
+          fulfillmentStatus: "已签收",
+          deliveredAt: stamp,
+          orderStatus:
+            x.cod && x.settlementStatus !== "无需返款" ? "待结算" : "已完成",
+          status:
+            x.cod && x.settlementStatus !== "无需返款" ? "待结算" : "已完成",
+        }),
+      );
+      detail = o.trackingNo;
+    } else if (action === "refund") {
+      if (u.role !== "operations")
+        return { error: "仅运营可以登记返款", status: 403 };
+      if (
+        !o.cod ||
+        o.paymentStatus !== "已付款" ||
+        o.fulfillmentStatus !== "已签收" ||
+        !["待返款", "返款异常"].includes(o.settlementStatus)
+      )
+        return { error: "当前订单状态不能办理返款", status: 409 };
+      const expected = serverCodRefund(lines),
+        amount = Number(body.amount),
+        method = String(body.method || "").trim(),
+        reference = String(body.reference || "").trim(),
+        voucher = String(body.voucher || "").trim(),
+        note = String(body.note || "").trim();
+      if (
+        !Number.isFinite(amount) ||
+        amount < 0 ||
+        !method ||
+        !reference ||
+        !voucher
+      )
+        return { error: "请填写有效返款金额、方式、流水号和凭证", status: 422 };
+      const diff = orderMoney(amount - expected);
+      if (Math.abs(diff) > 0.01 && !note)
+        return { error: "返款金额有差异时必须填写说明", status: 422 };
+      const referenceOwner = serverRefundReferenceOwner(
+        state,
+        reference,
+        orderNo,
+      );
+      if (referenceOwner)
+        return {
+          error: `返款流水号已用于订单 ${referenceOwner.orderNo}`,
+          status: 409,
+        };
+      const settlement = Math.abs(diff) > 0.01 ? "返款异常" : "运营已返款";
+      lines.forEach((x) =>
+        Object.assign(x, {
+          settlementStatus: settlement,
+          refundStatus: settlement,
+          refundAmount: expected,
+          actualRefundAmount: amount,
+          refundDifference: diff,
+          refundMethod: method,
+          refundReference: reference,
+          refundVoucher: voucher,
+          refundNote: note,
+          refundedBy: u.username,
+          refundedAt: stamp,
+        }),
+      );
+      detail = `应返 ${expected}，实际返 ${amount}；${reference}`;
+    } else if (action === "confirm_refund") {
+      if (u.role !== "distributor")
+        return { error: "仅分销商可以确认到账", status: 403 };
+      if (o.settlementStatus !== "运营已返款")
+        return { error: "返款尚未登记或当前状态不能确认", status: 409 };
+      if (
+        !o.refundReference ||
+        !o.refundVoucher ||
+        !Number.isFinite(Number(o.actualRefundAmount)) ||
+        Math.abs(Number(o.actualRefundAmount) - Number(o.refundAmount)) > 0.01
+      )
+        return {
+          error: "返款记录不完整或金额不一致，不能确认到账",
+          status: 422,
+        };
+      lines.forEach((x) =>
+        Object.assign(x, {
+          settlementStatus: "分销商已确认",
+          refundStatus: "分销商已确认",
+          refundConfirmedAt: stamp,
+          refundConfirmedBy: u.username,
+          refundConfirmedAmount: Number(o.actualRefundAmount),
+          orderStatus: "已完成",
+          status: "已完成",
+        }),
+      );
+      detail = "分销商确认到账";
+    } else if (action === "finance_reconcile") {
+      if (u.role !== "finance")
+        return { error: "仅财务可以完成收款对账", status: 403 };
+      if (o.paymentStatus !== "已付款")
+        return { error: "订单尚未确认付款", status: 409 };
+      lines.forEach((x) =>
+        Object.assign(x, {
+          financeReconciled: true,
+          financeReconciledBy: u.username,
+          financeReconciledAt: stamp,
+        }),
+      );
+      detail = "账面金额与交易流水一致";
+    } else if (action === "finance_refund") {
+      if (u.role !== "finance")
+        return { error: "仅财务可以复核返款", status: 403 };
+      if (!["运营已返款", "分销商已确认"].includes(o.settlementStatus))
+        return { error: "返款尚未由运营登记", status: 409 };
+      lines.forEach((x) =>
+        Object.assign(x, {
+          financeRefundReviewed: true,
+          financeRefundReviewedBy: u.username,
+          financeRefundReviewedAt: stamp,
+        }),
+      );
+      detail = "返款金额、流水和凭证一致";
+    } else return { error: "不支持的订单操作", status: 404 };
+    const labels = {
+        correct_collection: "运营更正订单类型及代收资料",
+        set_fulfillment_source: "运营修改发货来源",
+        review_order: "运营审核订单",
+        payment_review: "运营审核付款或代收",
+        guarantee_shipping: "运营批准代收担保发货",
+        submit_payment: "分销商提交付款或代收凭证",
+        submit_supplement: "分销商提交代收差额补付",
+        apply_cod_shortfall_balance: "运营抵扣代收差额",
+        report_refund_issue: "分销商报告返款问题",
+        request_cancel: "分销商申请取消订单",
+        decide_cancel: "运营审核取消申请",
+        cancel_refund: "登记取消订单退款",
+        shipment: "上传物流单号",
+        delivery: "确认订单签收",
+        refund: "登记订单返款",
+        confirm_refund: "分销商确认返款",
+        finance_reconcile: "财务完成收款对账",
+        finance_refund: "财务完成返款复核",
+      },
+      errors = [...validateStockChange(state, JSON.parse(row.payload)), ...validateOrderStateMachine(state)];
+    if (action === "shipment" || (action === "set_fulfillment_source" && body.source === "warehouse")) {
+      const inv=serverInventory(state);
+      for(const x of lines) if(x.fulfillmentSource !== "external" && Number(inv[x.sku]?.available || 0)<0)
+        errors.push(`SKU ${x.sku} 本仓库存不足，请补货或选择其他渠道发货`);
+    }
+    if (errors.length) return { error: errors[0], status: 422 };
+    state.auditLogs = [
+      {
+        time: stamp,
+        user: u.username,
+        role: u.role,
+        action: labels[action],
+        orderNo,
+        detail,
+      },
+      ...(state.auditLogs || []),
+    ].slice(0, 1000);
+    if(action==='review_order'&&body.approved&&lines[0].fxLockedAt){
+      if(!await commitFxReview(env,row,state,lines,u,before,detail,supplierPlan))continue;
+      return {ok:true,version:row.version+1,state:publicState(state,u)};
+    }
+    if(action==='set_fulfillment_source'&&supplierPlan){
+      if(!await commitSupplierRouting(env,row,state,lines,u,supplierPlan,before,detail))continue;
+      return {ok:true,version:row.version+1,state:publicState(state,u)};
+    }
+    if (action === "apply_cod_shortfall_balance" ||
+        (action === "payment_review" && o.codShortfallBalanceSources?.length && !guaranteeEvent) ||
+        (action === "decide_cancel" && (o.codShortfallBalanceSources?.length || o.codShortfallBalanceAppliedOut))) {
+      const now = new Date().toISOString(), writer = u.username + ":cod-offset:" + crypto.randomUUID();
+      const guard = " WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)";
+      const result = await env.DB.batch([
+        env.DB.prepare("UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?")
+          .bind(JSON.stringify(state), now, writer, row.version),
+        env.DB.prepare("INSERT INTO order_events(order_no,action,username,role,occurred_at,before_state,after_state,detail) SELECT ?,?,?,?,?,?,?,?" + guard)
+          .bind(orderNo, action, u.username, u.role, now, before, orderEventSnapshot(o), detail, row.version + 1, writer),
+        env.DB.prepare("INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,?" + guard)
+          .bind(now, u.username, u.role, labels[action], orderNo, detail, row.version + 1, writer),
+      ]);
+      if (!result[0]?.meta?.changes) continue;
+      return { ok: true, version: row.version + 1, state: publicState(state, u) };
+    }
+    const after = orderEventSnapshot(lines[0]),
+      result = await env.DB.prepare(
+        "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?",
+      )
+        .bind(
+          JSON.stringify(state),
+          new Date().toISOString(),
+          u.username,
+          row.version,
+        )
+        .run();
+    if (!result.meta.changes) continue;
+    const statements = [
+      env.DB.prepare(
+        "INSERT INTO order_events(order_no,action,username,role,occurred_at,before_state,after_state,detail) VALUES(?,?,?,?,?,?,?,?)",
+      ).bind(
+        orderNo,
+        action,
+        u.username,
+        u.role,
+        new Date().toISOString(),
+        before,
+        after,
+        detail,
+      ),
+      env.DB.prepare(
+        "INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) VALUES(?,?,?,?,?,?)",
+      ).bind(
+        new Date().toISOString(),
+        u.username,
+        u.role,
+        labels[action],
+        orderNo,
+        detail,
+      ),
+    ];
+    if (guaranteeEvent)
+      statements.push(
+        env.DB.prepare(
+          "INSERT INTO order_guarantee_events(order_no,distributor,event_type,source,amount_cents,username,occurred_at,note) VALUES(?,?,?,?,?,?,?,?)",
+        ).bind(
+          orderNo,
+          o.distributor,
+          guaranteeEvent.eventType,
+          guaranteeEvent.source,
+          Math.round(Number(guaranteeEvent.amount || 0) * 100),
+          u.username,
+          new Date().toISOString(),
+          guaranteeEvent.note,
+        ),
+      );
+    await env.DB.batch(statements);
+    return { ok: true, version: row.version + 1, state: publicState(state, u) };
+  }
+  return { error: "订单刚被其他用户更新，请刷新后重试", status: 409 };
+}
+async function performRejectedOrderAction(env, u, orderNo, action, body) {
+  if (!["update_rejected", "delete_rejected"].includes(action))
+    return performOrderAction(env, u, orderNo, action, body);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const row = await env.DB.prepare(
+      "SELECT payload,version FROM business_state WHERE id=1",
+    ).first();
+    if (!row) return { error: "数据库尚未初始化", status: 409 };
+    const state = normalizeState(JSON.parse(row.payload));
+    const lines = (state.orders || []).filter((x) => x.orderNo === orderNo);
+    const o = lines[0];
+    const customer = (state.customers || []).find(
+      (c) => c.id === u.distributorId,
+    );
+    if (u.role !== "distributor" || !o || o.distributor !== customer?.name)
+      return { error: "无权操作该订单", status: o ? 403 : 404 };
+    if (o.orderReviewStatus !== "审核驳回" || o.paymentStatus !== "待付款")
+      return { error: "只有被驳回且未付款的订单可以修改或删除", status: 409 };
+    const before = orderEventSnapshot(o);
+    const stamp = new Date().toLocaleString("sv-SE", {
+      timeZone: "Asia/Shanghai",
+      hour12: false,
+    });
+    let detail, label;
+    if (action === "delete_rejected") {
+      state.orders = state.orders.filter((x) => x.orderNo !== orderNo);
+      detail = "删除被驳回且未付款订单";
+      label = "分销商删除被驳回订单";
+    } else {
+      const required = {
+        recipientName: String(body.recipientName || "").trim(),
+        address1: String(body.address1 || "").trim(),
+        address2: String(body.address2 || "").trim(),
+        city: String(body.city || "").trim(),
+        state: String(body.state || "").trim(),
+        postalCode: String(body.postalCode || "").trim(),
+        country: String(body.country || "").trim(),
+      };
+      const qtys = body.qtys || {},
+        cod = !!body.cod;
+      const amount = Number(body.collectionAmount || 0);
+      const method = serverCollectionMethod(state, body.collectionMethod);
+      if (Object.entries(required).some(([k, v]) => k !== "address2" && !v))
+        return { error: "请填写完整收件人信息", status: 422 };
+      const previous=lines.map(x=>({sku:x.sku,qty:x.qty})),items=body.items===undefined?lines.map(x=>({sku:x.sku,qty:Number(qtys[x.sku])})):body.items;
+      if(!Array.isArray(items)||!items.length||items.length>500||items.some(x=>!x||typeof x.sku!=='string'||!Number.isSafeInteger(x.qty)||x.qty<1)||new Set(items.map(x=>x.sku)).size!==items.length)return {error:'请提交不重复的有效 SKU 和正整数数量',status:422};
+      if(lines.some(x=>x.fxLockedAt||x.trackingNo||x.creditDebt||x.refundBalanceUsed||x.guaranteeStatus))return {error:'已有锁价、物流或资金记录，不能更换商品',status:409};
+      const replacement=[];
+      for(const item of items){
+        const sku=state.skus.find(s=>s.sku===item.sku);
+        if(!sku||!customer.visibleCategories?.includes(sku.category))return {error:'商品不可采购',status:422};
+        const unit=serverEffectivePrice(state,customer.name,sku.sku);
+        replacement.push({...o,sku:sku.sku,qty:item.qty,sourceCurrency:sku.currency||'USD',sourceUnitPrice:unit,paymentDue:0});
+      }
+      state.orders=state.orders.filter(x=>x.orderNo!==orderNo).concat(replacement);
+      lines.splice(0,lines.length,...replacement);
+      let preset = { rate: 0, fixed: 0 };
+      if (cod) {
+        preset = state.collectionMethodConfig?.[method];
+        if (
+          !customer.allowCod ||
+          !method ||
+          !(customer.allowedCollectionMethods || []).some(
+            (x) => x.toLocaleLowerCase() === method.toLocaleLowerCase(),
+          )
+        )
+          return { error: "代收方式未获授权", status: 422 };
+        if (
+          amount <= 0 ||
+          amount > Number(customer.codLimit || 0) ||
+          serverCodOutstanding(state, customer.name) -
+            Number(o.collectionAmount || 0) +
+            amount >
+            Number(customer.codOutstandingLimit || 0)
+        )
+          return { error: "代收金额超过可用额度", status: 422 };
+      }
+      const fees = orderCategoryFees(state,customer,lines),
+        operation = fees.operation, logistics = fees.logistics;
+      lines.forEach((x, i) =>
+        Object.assign(x, required, {
+          recipient: required.recipientName,
+          qty: x.qty,
+          cod,
+          collectionMethod: cod ? method : "",
+          collectionAmount: cod ? amount : 0,
+          feeRate: cod ? Number(preset.rate || 0) : 0,
+          fixedFee: cod ? Number(preset.fixed || 0) : 0,
+          orderReviewStatus: "待运营审核",
+          orderStatus: "待运营审核",
+          paymentStatus: "待付款",
+          fulfillmentStatus: "待审核",
+          settlementStatus: cod ? "待订单审核" : "非代收",
+          refundStatus: cod ? "待订单审核" : "未生效",
+          reviewNote: "",
+          resubmittedAt: stamp,
+          status: "待运营审核",
+          shipping: i ? 0 : orderMoney(operation + logistics),
+          operationFeeSnapshot: i ? 0 : operation,
+          logisticsFeeSnapshot: i ? 0 : logistics,
+          categoryFeeSnapshot: i ? null : fees,
+          warehouseProfitSnapshot: i ? 0 : operation,
+        }),
+      );
+      try{await applyOrderFx(env,state,lines);}catch(error){return {error:error.message,status:503};}
+      detail = JSON.stringify({previous,items});
+      label = "分销商修改并重提订单";
+    }
+    const errors = [...validate(state, JSON.parse(row.payload)), ...validateOrderStateMachine(state)];
+    if (errors.length) return { error: errors[0], status: 422 };
+    state.auditLogs = [
+      {
+        time: stamp,
+        user: u.username,
+        role: u.role,
+        action: label,
+        orderNo,
+        detail,
+      },
+      ...(state.auditLogs || []),
+    ].slice(0, 1000);
+    const after =
+      action === "delete_rejected"
+        ? JSON.stringify({ deleted: true })
+        : orderEventSnapshot(lines[0]);
+    const result = await env.DB.prepare(
+      "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?",
+    )
+      .bind(
+        JSON.stringify(state),
+        new Date().toISOString(),
+        u.username,
+        row.version,
+      )
+      .run();
+    if (!result.meta.changes) continue;
+    const now = new Date().toISOString();
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO order_events(order_no,action,username,role,occurred_at,before_state,after_state,detail) VALUES(?,?,?,?,?,?,?,?)",
+      ).bind(orderNo, action, u.username, u.role, now, before, after, detail),
+      env.DB.prepare(
+        "INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) VALUES(?,?,?,?,?,?)",
+      ).bind(now, u.username, u.role, label, orderNo, detail),
+    ]);
+    return { ok: true, version: row.version + 1, state: publicState(state, u) };
+  }
+  return { error: "订单刚被其他用户更新，请重试", status: 409 };
+}
+
+// Versioned, rebuildable reporting ledger; independent of business transactions.
+async function syncFinancialRecords(env, row) {
+  if (!row) return [];
+  const state=JSON.parse(row.payload), records=FinancialReporting.records(state);
+  const done=await env.DB.prepare('SELECT source_version FROM financial_rebuilds WHERE source_version=? AND rule_version=? AND distributor=?').bind(row.version,FinancialReporting.ruleVersion,'__all__').first();
+  if(done) return records;
+  const stamp=new Date().toISOString(), cents=x=>Math.round(Number(x||0)*100);
+  const statements=records.map(r=>env.DB.prepare(`INSERT INTO financial_order_records
+    (order_key,order_no,distributor,source_version,rule_version,eligible,receivable_cents,settled_cents,remaining_cents,product_cost_cents,logistics_cents,fee_cents,profit_cents,provenance,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(order_key) DO UPDATE SET
+    source_version=excluded.source_version,rule_version=excluded.rule_version,eligible=excluded.eligible,
+    receivable_cents=excluded.receivable_cents,settled_cents=excluded.settled_cents,remaining_cents=excluded.remaining_cents,
+    product_cost_cents=excluded.product_cost_cents,logistics_cents=excluded.logistics_cents,fee_cents=excluded.fee_cents,
+    profit_cents=excluded.profit_cents,provenance=excluded.provenance,updated_at=excluded.updated_at
+    WHERE excluded.source_version>=financial_order_records.source_version AND excluded.rule_version>=financial_order_records.rule_version`)
+    .bind(JSON.stringify([r.distributor,r.orderNo]),r.orderNo,r.distributor,row.version,FinancialReporting.ruleVersion,r.eligible?1:0,
+      cents(r.eligible?r.receivable:0),cents(r.eligible?r.settled:0),cents(r.eligible?r.remaining:0),cents(r.eligible?r.productCost:0),cents(r.eligible?r.logistics:0),cents(r.eligible?r.fees:0),r.eligible&&r.profit===null?null:cents(r.eligible?r.profit:0),JSON.stringify({date:r.date,costRecognized:r.costRecognized,logisticsSource:r.logisticsSource,sources:r.sources,issues:r.issues}),stamp));
+  // D1 statement limits: bounded idempotent batches. The completion marker is written last.
+  for(let i=0;i<statements.length;i+=40) await env.DB.batch(statements.slice(i,i+40));
+  await env.DB.prepare('UPDATE financial_order_records SET eligible=0 WHERE source_version<? AND rule_version<=?').bind(row.version,FinancialReporting.ruleVersion).run();
+  const summaries=[...new Set(records.map(r=>r.distributor))].map(name=> {
+    const selected=records.filter(r=>r.distributor===name), totals=FinancialReporting.totals(selected);
+    const customer=(state.customers||[]).find(c=>c.name===name);
+    return env.DB.prepare('INSERT OR IGNORE INTO financial_rebuilds (source_version,rule_version,distributor,summary,created_at) VALUES (?,?,?,?,?)')
+      .bind(row.version,FinancialReporting.ruleVersion,name,JSON.stringify({customerId:customer?.id,...totals,excluded:selected.filter(r=>!r.eligible).length,issues:selected.filter(r=>r.eligible&&r.issues.length).map(r=>({order:r.orderNo,issues:r.issues}))}),stamp);
+  });
+  for(let i=0;i<summaries.length;i+=40) await env.DB.batch(summaries.slice(i,i+40));
+  await env.DB.prepare('INSERT OR IGNORE INTO financial_rebuilds (source_version,rule_version,distributor,summary,created_at) VALUES (?,?,?,?,?)').bind(row.version,FinancialReporting.ruleVersion,'__all__',JSON.stringify(FinancialReporting.totals(records)),stamp).run();
+  return records;
+}
+
+const COD_SETTING_FIELDS=['allowCod','codLimit','codOutstandingLimit','codShortfallCreditLimit','riskLevel','codEffectiveDate','codApprovalReason'];
+function codSettings(c){return Object.fromEntries(COD_SETTING_FIELDS.map(k=>[k,c[k]??null]));}
+function codLimitError(limit,used,requested){
+  const usd=n=>'$'+Number(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+  return `未结算代收额度不足：总额度 ${usd(limit)}，已使用 ${usd(used)}，剩余 ${usd(Math.max(0,limit-used))}，本次申请 ${usd(requested)}`;
+}
+async function commitCodSettings(env,row,state,c,before,actor,role,reason,eventId){
+  const stamp=new Date().toISOString(),writer=actor+':cod:'+crypto.randomUUID();
+  const used=serverCodOutstanding(state,c.name),after=codSettings(c);
+  const detail=JSON.stringify({before,after,used,available:orderMoney(Math.max(0,c.codOutstandingLimit-used)),sourceVersion:row.version});
+  const guard='EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)';
+  state.auditLogs=[{time:stamp,user:actor,role,action:'修改代收额度',orderNo:c.id,detail:reason+'；'+detail},...(state.auditLogs||[])].slice(0,1000);
+  const result=await env.DB.batch([
+    env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?').bind(JSON.stringify(state),stamp,writer,row.version),
+    env.DB.prepare('INSERT INTO customer_cod_events(event_id,customer_id,occurred_at,username,reason,detail) SELECT ?,?,?,?,?,? WHERE '+guard).bind(eventId,c.id,stamp,actor,reason,detail,row.version+1,writer),
+    env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE '+guard).bind(stamp,actor,role,'修改代收额度',c.id,detail,row.version+1,writer)
+  ]);
+  return !!result[0]?.meta?.changes;
+}
+async function updateCustomerCodSettings(env,u,id,body){
+  if(u.role!=='admin')return {error:'仅管理员可以修改代收额度',status:403};
+  const reason=String(body.reason||'').trim(),v=body.settings;
+  if(!reason||!v||typeof v.allowCod!=='boolean')return {error:'请填写审批或修改原因',status:422};
+  for(const k of ['codLimit','codOutstandingLimit','codShortfallCreditLimit'])
+    if(typeof v[k]!=='number'||!Number.isFinite(v[k])||v[k]<0)return {error:'额度必须为非负金额',status:422};
+  if(v.allowCod&&(v.codLimit<=0||v.codOutstandingLimit<v.codLimit||!/^\d{4}-\d{2}-\d{2}$/.test(v.codEffectiveDate||'')))return {error:'未结算总额度必须大于或等于单笔额度，且额度必须大于 0',status:422};
+  if(!['正常','限制','暂停','待审核'].includes(v.riskLevel))return {error:'无效的风险状态',status:422};
+  for(let attempt=0;attempt<3;attempt++){
+    const row=await env.DB.prepare('SELECT payload,version FROM business_state WHERE id=1').first();
+    if(!row)return {error:'数据库尚未初始化',status:409};
+    const state=normalizeState(JSON.parse(row.payload)),c=state.customers.find(x=>x.id===id);
+    if(!c)return {error:'分销商不存在',status:404};
+    const before=codSettings(c);
+    if(JSON.stringify(before)!==JSON.stringify(body.expected))return {error:'代收设置已被其他管理员更新，请刷新后重试',status:409};
+    const methods=Object.keys(state.collectionMethodConfig||{});
+    if(v.allowCod&&!methods.length)return {error:'请至少选择一种代收方式',status:422};
+    Object.assign(c,{allowCod:v.allowCod,codLimit:v.allowCod?orderMoney(v.codLimit):0,codOutstandingLimit:v.allowCod?orderMoney(v.codOutstandingLimit):0,codShortfallCreditLimit:v.allowCod?orderMoney(v.codShortfallCreditLimit):0,riskLevel:v.allowCod?v.riskLevel:'暂停',codEffectiveDate:v.allowCod?v.codEffectiveDate:'',codApprovalReason:reason,allowedCollectionMethods:v.allowCod?methods:[]});
+    if(await commitCodSettings(env,row,state,c,before,u.username,u.role,reason,crypto.randomUUID()))return {ok:true,state:publicState(state,u),version:row.version+1};
+  }
+  return {error:'数据已更新，请重试',status:409};
+}
+let hugoCodCorrectionChecked=false;
+async function repairHugoCodLimit(env){
+  if(hugoCodCorrectionChecked)return;
+  const key='cus005-cod-limit-v121';
+  if(await env.DB.prepare('SELECT event_id FROM customer_cod_events WHERE event_id=?').bind(key).first()){hugoCodCorrectionChecked=true;return;}
+  for(let attempt=0;attempt<3;attempt++){
+    const row=await env.DB.prepare('SELECT payload,version FROM business_state WHERE id=1').first();if(!row)return;
+    const state=normalizeState(JSON.parse(row.payload)),c=state.customers.find(c=>c.id==='CUS-005'&&c.name==='Hugo');if(!c)return;
+    const before=codSettings(c),oldLimit=c.codOutstandingLimit;
+    // User confirms a $20,000 total; only repair the reported $10,000 configuration.
+    if(oldLimit===10000)c.codOutstandingLimit=20000;
+    const reason=oldLimit===10000?'用户确认未结算代收总额度为20000美元；校正原10000美元配置':'核查Hugo代收额度；当前值已非10000美元，保留现值';
+    if(await commitCodSettings(env,row,state,c,before,'system:cus005-cod-v121','system',reason,key)){hugoCodCorrectionChecked=true;return;}
+  }
+  throw new Error('Hugo额度校正遇到并发更新，将重试');
+}
+
+function canAccessSkuImage(state,u,sku,write=false){
+  if(u.role==='admin')return true;
+  if(u.role==='operations')return (u.categories||state.assignedCategories||[]).includes(sku.category);
+  if(write)return false;
+  if(u.role==='distributor')return (state.customers||[]).find(c=>c.id===u.distributorId)?.visibleCategories?.includes(sku.category)||false;
+  return false;
+}
+function skuImageMime(bytes){
+  if(bytes[0]===255&&bytes[1]===216&&bytes[2]===255)return 'image/jpeg';
+  if([137,80,78,71,13,10,26,10].every((v,i)=>bytes[i]===v))return 'image/png';
+  if(String.fromCharCode(...bytes.slice(0,4))==='RIFF'&&String.fromCharCode(...bytes.slice(8,12))==='WEBP')return 'image/webp';
+  return null;
+}
+async function skuImageApi(req,env,u,code){
+  let row=await env.DB.prepare('SELECT payload,version FROM business_state WHERE id=1').first();
+  if(!row)return json({error:'数据库尚未初始化'},409);
+  let state=JSON.parse(row.payload),sku=(state.skus||[]).find(s=>s.sku===code);
+  if(!sku)return json({error:'SKU 不存在'},404);
+  const write=req.method==='POST';
+  const supplierAccess=u.role==='supplier'&&!write&&req.method==='GET'&&(await supplierCatalog(env,state)).some(s=>s.sku===code&&s.supplierId===u.supplierId);
+  if(!supplierAccess&&!canAccessSkuImage(state,u,sku,write))return json({error:'无权访问产品图片'},403);
+  if(req.method==='GET'){
+    if(!sku.imageKey)return json({error:'暂无产品图片'},404);
+    const variant=new URL(req.url).searchParams.get('view');
+    const derived=['thumb','preview'].includes(variant)?await env.FILES.get(sku.imageKey+'.'+variant+'-v1'):null;
+    const object=derived||await env.FILES.get(sku.imageKey);if(!object)return json({error:'图片文件不存在'},404);
+    const etag='"'+(object.etag||encodeURIComponent(sku.imageKey))+(derived?'-'+variant:'')+'"';
+    const headers={'content-type':object.httpMetadata?.contentType||'application/octet-stream','cache-control':derived?'private,max-age=86400':'private,no-cache','etag':etag,'x-content-type-options':'nosniff','content-disposition':'inline'};
+    if(req.headers.get('if-none-match')===etag)return new Response(null,{status:304,headers});
+    return new Response(object.body,{headers:{...headers,'content-length':String(object.size)}});
+  }
+  if(!write)return json({error:'不支持的操作'},405);
+  const form=await req.formData().catch(()=>null);if(!form)return json({error:'请选择产品图片'},422);
+  const expected=String(form.get('expectedKey')||''),remove=form.get('remove')==='1';
+  if((sku.imageKey||'')!==expected)return json({error:'产品图片已更新，请刷新后重试'},409);
+  if(form.get('optimize')==='1'){
+    if(!expected)return json({error:'暂无产品图片'},422);
+    const files=[];
+    for(const variant of ['thumb','preview']){
+      const file=form.get(variant),limit=variant==='thumb'?100*1024:500*1024;
+      if(!file?.size||file.size>limit||typeof file.arrayBuffer!=='function')return json({error:'压缩图片大小无效'},422);
+      const bytes=new Uint8Array(await file.arrayBuffer()),type=skuImageMime(bytes);
+      if(!type)return json({error:'压缩图片格式无效'},422);
+      files.push({variant,bytes,type});
+    }
+    // Derived keys belong to the exact original, so concurrent replacement cannot attach stale previews.
+    for(const f of files)await env.FILES.put(expected+'.'+f.variant+'-v1',f.bytes,{httpMetadata:{contentType:f.type},customMetadata:{sku:code,sourceKey:expected}});
+    return json({ok:true,sku:code,bytes:files.reduce((n,f)=>n+f.bytes.length,0)});
+  }
+  let key='',name='',type='';
+  if(!remove){
+    const file=form.get('image');
+    if(!file||typeof file.arrayBuffer!=='function'||file.size<=0||file.size>5*1024*1024)return json({error:'请选择不超过 5MB 的 JPG、PNG 或 WEBP 图片'},422);
+    const bytes=new Uint8Array(await file.arrayBuffer());type=skuImageMime(bytes);
+    if(!type)return json({error:'请选择不超过 5MB 的 JPG、PNG 或 WEBP 图片'},422);
+    name=safeFileName(file.name);key='sku-images/'+crypto.randomUUID();
+    await env.FILES.put(key,bytes,{httpMetadata:{contentType:type},customMetadata:{sku:code,originalName:name}});
+  }
+  for(let attempt=0;attempt<3;attempt++){
+    row=await env.DB.prepare('SELECT payload,version FROM business_state WHERE id=1').first();
+    state=JSON.parse(row.payload);sku=state.skus.find(s=>s.sku===code);
+    if(!sku||!canAccessSkuImage(state,u,sku,true)||(sku.imageKey||'')!==expected){if(key)await env.FILES.delete(key);return json({error:'产品资料已更新，请刷新后重试'},409);}
+    const stamp=new Date().toISOString(),writer=u.username+':sku-image:'+crypto.randomUUID();
+    Object.assign(sku,{imageKey:key,imageName:name,imageType:type,imageUpdatedAt:stamp});
+    const detail=JSON.stringify({sku:code,previousKey:expected,imageKey:key,imageName:name});
+    const results=await env.DB.batch([
+      env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?').bind(JSON.stringify(state),stamp,writer,row.version),
+      env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)').bind(stamp,u.username,u.role,remove?'移除产品图片':'更新产品图片',code,detail,row.version+1,writer)
+    ]);
+    if(results[0]?.meta?.changes)return json({ok:true,state:publicState(state,u),version:row.version+1});
+  }
+  if(key)await env.FILES.delete(key);
+  return json({error:'数据正在更新，请重试'},409);
+}
+
+function skuImportSnapshot(s){return s?Object.fromEntries(['sku','name','category','currency','channel1','customerPrice','lowStock','imageKey','specType','classifications'].map(k=>[k,s[k]??null])):null;}
+function prepareSkuImport(state,u,rows,uploads){
+  const seen=new Set();let added=0,updated=0;
+  for(const r of rows){
+    const code=String(r.sku||'').trim().toUpperCase();if(!code||code.length>100||seen.has(code))throw Error('SKU 为空、过长或重复');seen.add(code);
+    const old=(state.skus||[]).find(s=>s.sku===code);
+    if(old&&!canAccessSkuImage(state,u,old,true))throw Error(`无权修改 SKU ${code}`);
+    if(JSON.stringify(skuImportSnapshot(old))!==JSON.stringify(r.expected))throw Error(`SKU ${code} 已被其他用户修改，请刷新后重新导入`);
+    const next={...(old||{sku:code,customerPrice:0,lowStock:0,channel2:0,channel3:0})};
+    for(const k of ['name','category','currency'])if(r[k]!==undefined&&String(r[k]).trim()!=='')next[k]=String(r[k]).trim();
+    if(r.specType!==undefined&&(String(r.specType).trim()!==''||r.clearAttributes===true)){
+      const value=String(r.specType).trim();if(value.length>80)throw Error(`SKU ${code} 的规格类型最多 80 个字符`);next.specType=value;
+    }
+    if(r.classifications!==undefined&&(String(r.classifications).trim()!==''||r.clearAttributes===true)){
+      const values=Array.isArray(r.classifications)?r.classifications:String(r.classifications).split(/[、,，;；|]/);
+      const labels=[...new Set(values.map(x=>String(x).trim()).filter(Boolean))];
+      if(labels.length>10||labels.some(x=>x.length>40))throw Error(`SKU ${code} 最多 10 个分类，每个分类最多 40 个字符`);
+      next.classifications=labels;
+    }
+    next.currency=String(next.currency||'').toUpperCase();
+    for(const k of ['channel1','customerPrice','lowStock'])if(r[k]!==undefined&&r[k]!==null&&String(r[k]).trim()!==''){
+      const n=Number(r[k]);if(!Number.isFinite(n)||n<0||(k==='lowStock'&&!Number.isInteger(n)))throw Error(`SKU ${code} 的价格或安全库存不合法`);next[k]=n;
+    }
+    if(!next.name||!next.category||!['USD','CNY'].includes(next.currency)||!Number.isFinite(next.channel1))throw Error(`新增 SKU ${code} 必须填写产品名称、品类、币种和渠道1采购价`);
+    if(!(state.categories||[]).includes(next.category)||!canAccessSkuImage(state,u,next,true))throw Error(`SKU ${code} 的品类不存在或未授权`);
+    const image=uploads.get(r.imageField);if(r.imageField&&!image)throw Error(`SKU ${code} 图片缺失`);
+    if(image)Object.assign(next,{imageKey:image.key,imageType:image.type,imageName:image.name,imageUpdatedAt:new Date().toISOString()});
+    Object.assign(next,{updatedAt:new Date().toISOString(),updatedBy:u.username});
+    if(old){state.skus[state.skus.indexOf(old)]=next;updated++;}else{state.skus.push(next);added++;}
+  }
+  return {added,updated,images:uploads.size};
+}
+async function stageSkuImageApi(req,env,u){
+  if(!['admin','operations'].includes(u.role))return json({error:'仅运营和管理员可以上传 SKU 图片'},403);
+  if(Number(req.headers.get('content-length')||0)>6*1024*1024)return json({error:'单张图片不得超过 5MB'},413);
+  const form=await req.formData().catch(()=>null),file=form?.get('image');
+  if(!file||typeof file.arrayBuffer!=='function'||!file.size||file.size>5*1024*1024)return json({error:'单张图片不得超过 5MB'},422);
+  const type=skuImageMime(new Uint8Array(await file.slice(0,12).arrayBuffer()));if(!type)return json({error:'仅支持 JPG、PNG、WEBP 图片'},422);
+  const key='sku-images/staged-'+crypto.randomUUID(),name=safeFileName(file.name);
+  await env.FILES.put(key,file.stream(),{httpMetadata:{contentType:type},customMetadata:{owner:u.username,originalName:name,stagedAt:String(Date.now())}});
+  return json({key});
+}
+async function importSkuApi(req,env,u){
+  if(!['admin','operations'].includes(u.role))return json({error:'仅运营和管理员可以导入 SKU'},403);
+  if(Number(req.headers.get('content-length')||0)>52*1024*1024)return json({error:'本批数据超过 50MB，请分批导入'},413);
+  const staged=req.headers.get('content-type')?.includes('application/json');
+  const form=staged?null:await req.formData().catch(()=>null);let rows;
+  try{rows=staged?(await req.json()).rows:JSON.parse(String(form?.get('rows')||''));}catch{return json({error:'SKU 导入数据不合法'},422);}
+  if(!Array.isArray(rows)||!rows.length||rows.length>2000||rows.some(r=>!r||typeof r!=='object'))return json({error:'每次请导入 1 至 2000 个 SKU'},422);
+  const uploads=new Map();let total=0;
+  try{
+    for(const r of rows)if(r.imageField){
+      if(uploads.has(r.imageField))throw Error('不同 SKU 不能使用同一个图片字段');
+      if(staged){
+        if(!/^sku-images\/staged-[a-f0-9-]{36}$/.test(r.imageKey||''))throw Error(`SKU ${r.sku} 图片上传凭据无效`);
+        if([...uploads.values()].some(x=>x.key===r.imageKey))throw Error('不同 SKU 不能重复使用上传凭据');
+        const image=await env.FILES.head(r.imageKey),meta=image?.customMetadata;
+        if(!image||meta?.owner!==u.username||!Number.isFinite(Number(meta.stagedAt))||Date.now()-Number(meta.stagedAt)>24*60*60*1000)throw Error(`SKU ${r.sku} 图片上传已失效，请重新导入`);
+        total+=image.size;if(!image.size||image.size>5*1024*1024||total>1024*1024*1024)throw Error('本批图片总大小超过 1GB 或单张超过 5MB');
+        if(!['image/png','image/jpeg','image/webp'].includes(image.httpMetadata?.contentType))throw Error('图片格式无效');
+        uploads.set(r.imageField,{key:r.imageKey,type:image.httpMetadata.contentType,name:meta.originalName});continue;
+      }
+      const f=form.get(r.imageField);if(!f||typeof f.arrayBuffer!=='function'||!f.size||f.size>5*1024*1024)throw Error(`SKU ${r.sku} 图片无效或超过 5MB`);
+      total+=f.size;if(total>50*1024*1024)throw Error('本批图片总大小超过 50MB，请分批导入');
+      const bytes=new Uint8Array(await f.slice(0,12).arrayBuffer()),type=skuImageMime(bytes);if(!type)throw Error(`SKU ${r.sku} 仅支持 JPG、PNG、WEBP 图片`);
+      uploads.set(r.imageField,{key:'sku-images/'+crypto.randomUUID(),file:f,type,name:safeFileName(f.name)});
+    }
+  }catch(error){return json({error:error.message},422);}
+  let stored=false;
+  const cleanup=async()=>{
+    if(!stored||staged)return;
+    // A transport error may occur after a committed transaction: retain referenced files.
+    try{const current=await env.DB.prepare('SELECT payload,version FROM business_state WHERE id=1').first();
+      if(!current)return;const referenced=new Set((JSON.parse(current.payload).skus||[]).map(s=>s.imageKey));
+      await Promise.allSettled([...uploads.values()].filter(x=>!referenced.has(x.key)).map(x=>env.FILES.delete(x.key)));
+    }catch{}
+  };
+  try{
+    for(let attempt=0;attempt<3;attempt++){
+      const row=await env.DB.prepare('SELECT payload,version FROM business_state WHERE id=1').first();if(!row)throw Error('数据库尚未初始化');
+      const state=normalizeState(JSON.parse(row.payload)),result=prepareSkuImport(state,u,rows,uploads);
+      if(!stored){stored=true;for(const image of uploads.values())if(image.file)await env.FILES.put(image.key,image.file.stream(),{httpMetadata:{contentType:image.type},customMetadata:{originalName:image.name}});}
+      const stamp=new Date().toISOString(),writer=u.username+':sku-import:'+crypto.randomUUID();
+      const attributes=rows.map(r=>{const s=state.skus.find(x=>x.sku===String(r.sku).trim().toUpperCase());return {sku:s.sku,specType:s.specType||'',classifications:s.classifications||[]};});
+      const detail=JSON.stringify({...result,skus:rows.map(r=>r.sku),attributes,reasons:rows.map(r=>String(r.reason||'').slice(0,500)),images:[...uploads.values()].map(x=>({key:x.key,name:x.name}))});
+      const writes=await env.DB.batch([
+        env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?').bind(JSON.stringify(state),stamp,writer,row.version),
+        env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)').bind(stamp,u.username,u.role,rows.length===1?'保存SKU资料':'批量导入SKU及图片','SKU',detail,row.version+1,writer),
+        env.DB.prepare("INSERT INTO sku_attributes(sku,spec_type,classifications,updated_at,updated_by) SELECT json_extract(value,'$.sku'),json_extract(value,'$.specType'),json_extract(value,'$.classifications'),?,? FROM json_each(?) WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?) ON CONFLICT(sku) DO UPDATE SET spec_type=excluded.spec_type,classifications=excluded.classifications,updated_at=excluded.updated_at,updated_by=excluded.updated_by").bind(stamp,u.username,JSON.stringify(attributes),row.version+1,writer)
+      ]);
+      if(writes[0]?.meta?.changes)return json({ok:true,...result,state:publicState(state,u),version:row.version+1});
+    }
+    await cleanup();return json({error:'数据正在更新，请重新导入'},409);
+  }catch(error){await cleanup();return json({error:error.message||'导入失败，请重试'},422);}
+}
+
+async function api(req, env, url) {
+  if(url.pathname==='/api/fx/latest'&&req.method==='GET'){try{return json(await latestUsdCny(env));}catch(e){return json({error:e.message},503);}}
+
+  if (url.pathname === "/api/login" && req.method === "POST") {
+    const { username, password } = await req.json(),
+      normalized = String(username || "")
+        .trim()
+        .toLowerCase(),
+      now = new Date();
+    const attemptKey = loginAttemptKey(normalized, req);
+    const nowMs = Date.now();
+    const attemptRow = await readAttempts(env, attemptKey);
+    const lockState = loginLockState(attemptRow, nowMs);
+    if (lockState.locked)
+      return json({ error: "尝试次数过多，请稍后再试" }, 429);
+    const row = await env.DB.prepare(
+        "SELECT payload FROM business_state WHERE id=1",
+      ).first(),
+      state = row ? JSON.parse(row.payload) : null,
+      account =
+        (await supplierLoginAccount(env,normalized)) || stateUser(state, normalized) ||
+        (!state && BUILTIN[normalized]
+          ? { ...BUILTIN[normalized], username: normalized }
+          : null);
+    if (
+      !account ||
+      account.status === "停用" ||
+      !(await verifyPassword(password, account.hash))
+    ) {
+      const { failures, lockedUntil } = nextFailureState(lockState.failures, nowMs);
+      await upsertAttempts(env, attemptKey, failures, lockedUntil, now.toISOString());
+      return json({ error: "账号或密码不正确" }, 401);
+    }
+    await clearAttempts(env, attemptKey);
+    const token = crypto.randomUUID() + crypto.randomUUID(),
+      tokenHash = await hash(token),
+      expires = new Date(sessionExpiryIso(env, nowMs));
+    if(account.role==='supplier')await env.DB.prepare('INSERT INTO supplier_sessions(token_hash,supplier_id,expires_at) VALUES(?,?,?)').bind(tokenHash,account.supplierId,expires.toISOString()).run();
+    else await env.DB.prepare(
+      "INSERT INTO sessions(token_hash,username,role,distributor_id,expires_at,created_at) VALUES(?,?,?,?,?,?)",
+    )
+      .bind(
+        tokenHash,
+        account.username,
+        account.role,
+        account.distributorId || null,
+        expires.toISOString(),
+        now.toISOString(),
+      )
+      .run();
+    await audit(env, { username: account.username, role: account.role }, "登录系统");
+    return json(
+      {
+        user: {
+          username: account.username,
+          role: account.role,
+          distributorId: account.distributorId || null,
+          supplierId: account.supplierId || null,
+        },
+      },
+      200,
+      {
+        "set-cookie": persistentSessionCookie(token, env),
+      },
+    );
+  }
+  const u = await session(req, env);
+  if (!u) return json({ error: "登录已失效" }, 401);
+  if(url.pathname.startsWith('/api/supplier-settlements'))return supplierSettlementsApi(req,env,u,url);
+  if(url.pathname.startsWith('/api/suppliers')||url.pathname.startsWith('/api/supplier-tasks'))return suppliersApi(req,env,u,url);
+  if(u.role==='supplier'){
+    if(/^\/api\/sku-images\/[^/]+$/.test(url.pathname)&&req.method==='GET')return skuImageApi(req,env,u,decodeURIComponent(url.pathname.split('/')[3]));
+    if(url.pathname==='/api/session'&&req.method==='GET')return json({user:u});
+    if(url.pathname==='/api/state'&&req.method==='GET')return json({version:0,state:{skus:[],orders:[],purchases:[],customers:[],systemUsers:[],categories:[],assignedCategories:[],auditLogs:[],priceOverrides:{},categoryMarkups:{},collectionMethodConfig:{}}});
+    if(url.pathname==='/api/logout'&&req.method==='POST'){await env.DB.prepare('DELETE FROM supplier_sessions WHERE token_hash=?').bind(await hash(cookie(req).pf_session)).run();return json({ok:true},200,{'set-cookie':'pf_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0'});}
+    if(url.pathname==='/api/change-password'&&req.method==='POST'){
+      const b=await req.json(),a=await supplierLoginAccount(env,u.username),p=String(b.newPassword||'');
+      if(!await verifyPassword(String(b.currentPassword||''),a.hash))return json({error:'当前密码不正确'},401);
+      if(p.length<10||p.length>128||!/[a-z]/.test(p)||!/[A-Z]/.test(p)||!/[0-9]/.test(p)||!/[\W_]/.test(p))return json({error:'密码需10–128位，包含大小写字母、数字、特殊字符'},422);
+      await env.DB.batch([env.DB.prepare('UPDATE supplier_accounts SET password_hash=?,version=version+1,updated_at=? WHERE id=?').bind(await strongHash(p),new Date().toISOString(),u.supplierId),env.DB.prepare('DELETE FROM supplier_sessions WHERE supplier_id=? AND token_hash<>?').bind(u.supplierId,await hash(cookie(req).pf_session))]);return json({ok:true});
+    }
+    return json({error:'供应商仅可访问自己的直发任务'},403);
+  }
+
+  if(/^\/api\/quote-history(?:\/[a-zA-Z0-9-]+)?$/.test(url.pathname))return quoteHistoryApi(req,env,u,url);
+  if(url.pathname==='/api/category-fees' && req.method==='POST'){const r=await updateCategoryFees(env,u,await req.json().catch(()=>({})));return json(r,r.ok?200:r.status);}
+  if(url.pathname==='/api/skus/import-image' && req.method==='POST')return stageSkuImageApi(req,env,u);
+  if(url.pathname==='/api/skus/import' && req.method==='POST')return importSkuApi(req,env,u);
+
+  if(/^\/api\/sku-images\/[^/]+$/.test(url.pathname))return skuImageApi(req,env,u,decodeURIComponent(url.pathname.split('/')[3]));
+
+  if (/^\/api\/customers\/[^/]+\/cod-settings$/.test(url.pathname) && req.method==='POST') {
+    const result=await updateCustomerCodSettings(env,u,decodeURIComponent(url.pathname.split('/')[3]),await req.json().catch(()=>({})));
+    return result.ok?json(result):json({error:result.error},result.status);
+  }
+
+  if (
+    /^\/api\/orders\/actions\/[^/]+$/.test(url.pathname) &&
+    req.method === "POST"
+  ) {
+    const action = decodeURIComponent(url.pathname.split("/")[4]);
+    const body = await req.json().catch(() => ({}));
+    const result = await performOrderCollectionAction(env, u, action, body);
+    return result.ok
+      ? json(result)
+      : json({ error: result.error }, result.status);
+  }
+  if (
+    /^\/api\/orders\/[^/]+\/actions\/[^/]+$/.test(url.pathname) &&
+    req.method === "POST"
+  ) {
+    const parts = url.pathname.split("/"),
+      orderNo = decodeURIComponent(parts[3]),
+      action = decodeURIComponent(parts[5]),
+      body = await req.json().catch(() => ({})),
+      result = await performRejectedOrderAction(env, u, orderNo, action, body);
+    return result.ok
+      ? json(result)
+      : json({ error: result.error }, result.status);
+  }
+  if (url.pathname === "/api/logout" && req.method === "POST") {
+    const token = cookie(req).pf_session;
+    if (token)
+      await env.DB.prepare("DELETE FROM sessions WHERE token_hash=?")
+        .bind(await hash(token))
+        .run();
+    return json({ ok: true }, 200, {
+      "set-cookie":
+        "pf_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0",
+    });
+  }
+  if (url.pathname === "/api/session" && req.method === "GET")
+    return json({ user: u });
+  if(url.pathname==='/api/order-draft-proof' && req.method==='POST'){
+    if(u.role!=='distributor')return json({error:'仅分销商可以上传凭证'},403);
+    const form=await req.formData(),file=form.get('file'),requestId=String(form.get('requestId')||'');
+    if(!/^[a-zA-Z0-9-]{16,80}$/.test(requestId))return json({error:'请求标识无效'},422);
+    if(!(file instanceof File)||!file.size||!proofTypes.has(file.type))return json({error:'请选择 JPG、PNG、WEBP 或 PDF 凭证'},422);
+    if(file.size>10*1024*1024)return json({error:'凭证文件不能超过10MB'},413);
+    const name=safeFileName(file.name),key=`payment-proofs/${u.distributorId}/draft-${requestId}/${crypto.randomUUID()}-${name}`;
+    await env.FILES.put(key,file.stream(),{httpMetadata:{contentType:file.type},customMetadata:{owner:u.distributorId,requestId}});
+    return json({key,name,type:file.type,size:file.size},201);
+  }
+  if (
+    url.pathname.match(/^\/api\/orders\/[^/]+\/payment-proof$/) &&
+    req.method === "POST"
+  ) {
+    if (u.role !== "distributor")
+      return json({ error: "仅分销商可以提交付款或代收凭证" }, 403);
+    const orderNo = decodeURIComponent(url.pathname.split("/")[3]),
+      row = await env.DB.prepare(
+        "SELECT payload FROM business_state WHERE id=1",
+      ).first();
+    if (!row) return json({ error: "数据库尚未初始化" }, 409);
+    const state = normalizeState(JSON.parse(row.payload)),
+      customer = (state.customers || []).find((c) => c.id === u.distributorId),
+      order = (state.orders || []).find(
+        (o) => o.orderNo === orderNo && o.distributor === customer?.name,
+      );
+    if (!order) return json({ error: "订单不存在或无权访问" }, 404);
+    if (!canSubmitOrderProof(order, true))
+      return json({ error: "当前订单状态不能提交凭证" }, 409);
+    const form = await req.formData(),
+      file = form.get("file");
+    if (!(file instanceof File) || !file.size)
+      return json({ error: "请选择凭证文件" }, 422);
+    if (!proofTypes.has(file.type))
+      return json({ error: "仅支持 JPG、PNG、WEBP 图片或 PDF 文件" }, 415);
+    if (file.size > 10 * 1024 * 1024)
+      return json({ error: "凭证文件不能超过 10MB" }, 413);
+    const name = safeFileName(file.name),
+      key = `payment-proofs/${u.distributorId}/${orderNo}/${crypto.randomUUID()}-${name}`;
+    await env.FILES.put(key, file.stream(), {
+      httpMetadata: { contentType: file.type },
+      customMetadata: { orderNo, owner: u.distributorId, originalName: name },
+    });
+    await audit(
+      env,
+      u,
+      order.cod ? "上传代收凭证" : "上传付款凭证",
+      orderNo,
+      `${name} ${file.size} bytes`,
+    );
+    return json({ key, name, type: file.type, size: file.size }, 201);
+  }
+  if (url.pathname.startsWith("/api/payment-proofs/") && req.method === "GET") {
+    const key = decodeURIComponent(
+        url.pathname.slice("/api/payment-proofs/".length),
+      ),
+      row = await env.DB.prepare(
+        "SELECT payload FROM business_state WHERE id=1",
+      ).first();
+    if (!row) return json({ error: "凭证不存在" }, 404);
+    const state = normalizeState(JSON.parse(row.payload)),
+      order = (state.orders || []).find(
+        (o) => o.paymentProofKey === key || o.supplementProofKey === key || (o.paymentProofs || []).some(p=>p.key===key),
+      );
+    if (!order) return json({ error: "凭证不存在" }, 404);
+    const customer = (state.customers || []).find(
+        (c) => c.id === u.distributorId,
+      ),
+      allowedRole = ["operations", "finance", "admin"].includes(u.role),
+      own = u.role === "distributor" && order.distributor === customer?.name;
+    if (!allowedRole && !own) return json({ error: "无权查看该凭证" }, 403);
+    const object = await env.FILES.get(key);
+    if (!object) return json({ error: "凭证文件不存在" }, 404);
+    const name = safeFileName(
+        (order.supplementProofKey === key
+          ? order.supplementProof
+          : order.paymentProof) ||
+          object.customMetadata?.originalName ||
+          "proof",
+      ),
+      download = url.searchParams.get("download") === "1";
+    return new Response(object.body, {
+      headers: {
+        "content-type":
+          (order.supplementProofKey === key ? order.supplementProofType : order.paymentProofType) ||
+          object.httpMetadata?.contentType ||
+          "application/octet-stream",
+        "content-length": String(object.size),
+        "content-disposition": `${download ? "attachment" : "inline"}; filename="${name}"`,
+        "cache-control": "private,no-store",
+        "x-content-type-options": "nosniff",
+      },
+    });
+  }
+  if (url.pathname === "/api/customers" && req.method === "POST") {
+    if (!["operations", "admin"].includes(u.role))
+      return json({ error: "当前角色无权创建分销商账号" }, 403);
+    const body = await req.json(),
+      name = String(body.name || "").trim(),
+      account = String(body.account || "")
+        .trim()
+        .toLowerCase(),
+      contact = String(body.contact || "").trim(),
+      password = String(body.password || "");
+    if (!name || !account || !password)
+      return json({ error: "请填写分销商名称、登录账号和初始密码" }, 422);
+    if (!/^[a-z0-9._-]{4,50}$/.test(account))
+      return json(
+        { error: "登录账号需为 4–50 位小写字母、数字、点、下划线或连字符" },
+        422,
+      );
+    if (
+      password.length < 10 ||
+      !/[a-z]/.test(password) ||
+      !/[A-Z]/.test(password) ||
+      !/[0-9]/.test(password) ||
+      !/[\W_]/.test(password)
+    )
+      return json(
+        {
+          error: "初始密码至少 10 位，并包含大写字母、小写字母、数字和特殊字符",
+        },
+        422,
+      );
+    const row = await env.DB.prepare(
+      "SELECT payload,version FROM business_state WHERE id=1",
+    ).first();
+    if (!row) return json({ error: "数据库尚未初始化" }, 409);
+    const state = normalizeState(JSON.parse(row.payload));
+    if (
+      (state.customers || []).some(
+        (c) => String(c.account).toLowerCase() === account,
+      ) ||
+      (state.systemUsers || []).some(
+        (x) => String(x.username).toLowerCase() === account,
+      )
+    )
+      return json({ error: "该登录账号已存在" }, 409);
+    if (
+      (state.customers || []).some(
+        (c) => String(c.name).trim().toLowerCase() === name.toLowerCase(),
+      )
+    )
+      return json({ error: "该分销商名称已存在" }, 409);
+    const nextId =
+        Math.max(
+          0,
+          ...(state.customers || []).map((c) =>
+            Number(String(c.id || "").match(/\d+/)?.[0] || 0),
+          ),
+        ) + 1,
+      customer = {
+        id: `CUS-${String(nextId).padStart(3, "0")}`,
+        name,
+        company: name,
+        account,
+        passwordHash: await strongHash(password, 60000),
+        contact,
+        phone: "—",
+        visibleCategories: [...(state.assignedCategories || [])],
+        defaultPayment: "PayPal",
+        defaultShipping: "Company Direct",
+        allowCod: false,
+        codLimit: 0,
+        codOutstandingLimit: 0,
+        allowedCollectionMethods: [],
+        riskLevel: "待审核",
+        codEffectiveDate: "",
+        codApprovalReason: "",
+        riskNote: "待审核",
+        status: "正常",
+        createdAt: new Date().toISOString().slice(0, 10),
+      };
+    state.customers.push(customer);
+    const errors = validate(state, JSON.parse(row.payload));
+    if (errors.length) return json({ error: "数据验证失败", errors }, 422);
+    const now = new Date().toISOString(),
+      result = await env.DB.prepare(
+        "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?",
+      )
+        .bind(JSON.stringify(state), now, u.username, row.version)
+        .run();
+    if (!result.meta.changes)
+      return json(
+        { error: "数据已被其他用户更新，请重试", code: "VERSION_CONFLICT" },
+        409,
+      );
+    await audit(env, u, "创建分销商账号", customer.id, account);
+    const safe = structuredClone(customer);
+    delete safe.passwordHash;
+    return json({ ok: true, customer: safe, version: row.version + 1 }, 201);
+  }
+  if (
+    /^\/api\/system-users\/[^/]+\/reset-password$/.test(url.pathname) &&
+    req.method === "POST"
+  ) {
+    if (u.role !== "admin")
+      return json({ error: "仅管理员可重置内部账号密码" }, 403);
+    const userId = decodeURIComponent(url.pathname.split("/")[3]),
+      body = await req.json(),
+      newPassword = body.newPassword,
+      reason = String(body.reason || "").trim();
+    if (
+      typeof newPassword !== "string" ||
+      newPassword.length < 10 ||
+      !/[a-z]/.test(newPassword) ||
+      !/[A-Z]/.test(newPassword) ||
+      !/[0-9]/.test(newPassword) ||
+      !/[\W_]/.test(newPassword)
+    )
+      return json(
+        { error: "新密码至少 10 位，并包含大写字母、小写字母、数字和特殊字符" },
+        422,
+      );
+    if (!reason) return json({ error: "请填写重置原因" }, 422);
+    const row = await env.DB.prepare(
+      "SELECT payload,version FROM business_state WHERE id=1",
+    ).first();
+    if (!row) return json({ error: "数据库尚未初始化" }, 409);
+    if (Number(body.version) !== Number(row.version))
+      return json(
+        {
+          error: "数据已被其他用户更新，请刷新后重试",
+          code: "VERSION_CONFLICT",
+        },
+        409,
+      );
+    const state = normalizeState(JSON.parse(row.payload)),
+      target = (state.systemUsers || []).find((x) => x.id === userId);
+    if (!target) return json({ error: "内部账号不存在" }, 404);
+    target.passwordHash = await strongHash(newPassword);
+    delete target.password;
+    const now = new Date().toISOString(),
+      result = await env.DB.prepare(
+        "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?",
+      )
+        .bind(JSON.stringify(state), now, u.username, row.version)
+        .run();
+    if (!result.meta.changes)
+      return json(
+        { error: "数据已被其他用户更新，请重试", code: "VERSION_CONFLICT" },
+        409,
+      );
+    await env.DB.prepare("DELETE FROM sessions WHERE username=?")
+      .bind(target.username)
+      .run();
+    await audit(env, u, "重置内部账号密码", target.id, reason);
+    return json({ ok: true, version: row.version + 1 });
+  }
+  if (
+    /^\/api\/customers\/[^/]+\/reset-password$/.test(url.pathname) &&
+    req.method === "POST"
+  ) {
+    if (!["operations", "admin"].includes(u.role))
+      return json({ error: "当前角色无权重置分销商密码" }, 403);
+    const customerId = decodeURIComponent(url.pathname.split("/")[3]),
+      body = await req.json(),
+      newPassword = body.newPassword,
+      reason = String(body.reason || "").trim();
+    if (
+      typeof newPassword !== "string" ||
+      newPassword.length < 10 ||
+      !/[a-z]/.test(newPassword) ||
+      !/[A-Z]/.test(newPassword) ||
+      !/[0-9]/.test(newPassword) ||
+      !/[\W_]/.test(newPassword)
+    )
+      return json(
+        { error: "新密码至少 10 位，并包含大写字母、小写字母、数字和特殊字符" },
+        422,
+      );
+    if (!reason) return json({ error: "请填写重置原因" }, 422);
+    const row = await env.DB.prepare(
+      "SELECT payload,version FROM business_state WHERE id=1",
+    ).first();
+    if (!row) return json({ error: "数据库尚未初始化" }, 409);
+    if (Number(body.version) !== Number(row.version))
+      return json(
+        {
+          error: "数据已被其他用户更新，请刷新后重试",
+          code: "VERSION_CONFLICT",
+        },
+        409,
+      );
+    const state = normalizeState(JSON.parse(row.payload)),
+      customer = (state.customers || []).find((c) => c.id === customerId);
+    if (!customer) return json({ error: "分销商不存在" }, 404);
+    customer.passwordHash = await strongHash(newPassword);
+    delete customer.password;
+    const now = new Date().toISOString(),
+      result = await env.DB.prepare(
+        "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?",
+      )
+        .bind(JSON.stringify(state), now, u.username, row.version)
+        .run();
+    if (!result.meta.changes)
+      return json(
+        { error: "数据已被其他用户更新，请重试", code: "VERSION_CONFLICT" },
+        409,
+      );
+    await env.DB.prepare("DELETE FROM sessions WHERE username=?")
+      .bind(customer.account)
+      .run();
+    await audit(env, u, "重置分销商密码", customer.id, reason);
+    return json({ ok: true, version: row.version + 1 });
+  }
+  if (url.pathname === "/api/change-password" && req.method === "POST") {
+    const { currentPassword, newPassword } = await req.json();
+    if (
+      typeof newPassword !== "string" ||
+      newPassword.length < 10 ||
+      !/[a-z]/.test(newPassword) ||
+      !/[A-Z]/.test(newPassword) ||
+      !/\d/.test(newPassword) ||
+      !/[\W_]/.test(newPassword)
+    )
+      return json(
+        { error: "新密码至少 10 位，并包含大写字母、小写字母、数字和特殊字符" },
+        422,
+      );
+    const row = await env.DB.prepare(
+      "SELECT payload,version FROM business_state WHERE id=1",
+    ).first();
+    if (!row) return json({ error: "数据库尚未初始化" }, 409);
+    const state = normalizeState(JSON.parse(row.payload)),
+      account = stateUser(state, u.username);
+    if (!account || !(await verifyPassword(currentPassword, account.hash)))
+      return json({ error: "当前密码不正确" }, 401);
+    const target =
+      u.role === "distributor"
+        ? (state.customers || []).find((x) => x.account === u.username)
+        : (state.systemUsers || []).find((x) => x.username === u.username);
+    if (!target) return json({ error: "账号不存在" }, 404);
+    target.passwordHash = await strongHash(newPassword);
+    delete target.password;
+    const now = new Date().toISOString(),
+      result = await env.DB.prepare(
+        "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?",
+      )
+        .bind(JSON.stringify(state), now, u.username, row.version)
+        .run();
+    if (!result.meta.changes)
+      return json(
+        { error: "数据已更新，请重试", code: "VERSION_CONFLICT" },
+        409,
+      );
+    const activeToken = await hash(cookie(req).pf_session);
+    await env.DB.prepare(
+      "DELETE FROM sessions WHERE username=? AND token_hash<>?",
+    )
+      .bind(u.username, activeToken)
+      .run();
+    await audit(env, u, "修改登录密码", u.username, "用户主动修改密码");
+    return json({ ok: true, version: row.version + 1 });
+  }
+  if (url.pathname === "/api/finance/records" && req.method === "GET") {
+    if (!["admin","finance","operations"].includes(u.role)) return json({error:"无财务报表访问权限"},403);
+    const row=await env.DB.prepare("SELECT payload,version FROM business_state WHERE id=1").first();
+    const records=await syncFinancialRecords(env,row);
+    const state=row?JSON.parse(row.payload):{};
+    const allowed=new Set((state.skus||[]).filter(s=>u.role!=="operations" || (u.categories||state.assignedCategories||[]).includes(s.category)).map(s=>s.sku));
+    const visible=records.filter(r=>u.role!=="operations" || r.sources.every(x=>allowed.has(x.sku)));
+    return json({sourceVersion:row?.version||0,ruleVersion:FinancialReporting.ruleVersion,records:visible,totals:FinancialReporting.totals(visible)});
+  }
+  if (url.pathname === "/api/reports/attribution" && req.method === "GET") {
+    if (!["admin","finance","operations"].includes(u.role)) return json({error:"无归因报表访问权限"},403);
+    const row=await env.DB.prepare("SELECT payload,version FROM business_state WHERE id=1").first();
+    const state=row?JSON.parse(row.payload):{};
+    const allowedSkus=u.role==="operations"
+      ? new Set((state.skus||[]).filter(s=>(u.categories||state.assignedCategories||[]).includes(s.category)).map(s=>s.sku))
+      : null;
+    const headers=await env.DB.prepare("SELECT order_no,channel,channel_campaign,end_client_key,lines_snapshot FROM order_headers").all();
+    const recs=await env.DB.prepare("SELECT order_no,receivable_cents,profit_cents,eligible FROM financial_order_records").all();
+    return json({sourceVersion:row?.version||0,ruleVersion:FinancialReporting.ruleVersion,
+      ...aggregateAttribution(headers.results||[],recs.results||[],allowedSkus)});
+  }
+  if (url.pathname === "/api/state" && req.method === "GET") {
+    let row = await env.DB.prepare(
+      "SELECT payload,version,updated_at AS updatedAt,updated_by AS updatedBy FROM business_state WHERE id=1",
+    ).first();
+    if(row&&['operations','admin'].includes(u.role)){
+      const current=JSON.parse(row.payload),updated=reconcileRestockedOrders(current);
+      if(updated.length){
+        const now=new Date().toISOString(),writer='system:restock:'+crypto.randomUUID();
+        await env.DB.batch([env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?').bind(JSON.stringify(current),now,writer,row.version),
+          env.DB.prepare("INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM app_state WHERE id=1 AND updated_by=?)").bind(now,u.username,u.role,'补库存后复核', 'orders',updated.join(', '),writer)]);
+        row=await env.DB.prepare('SELECT payload,version,updated_at AS updatedAt,updated_by AS updatedBy FROM business_state WHERE id=1').first();
+      }
+    }
+    if (row && u.role !== "distributor") await syncFinancialRecords(env,row);
+    return json(
+      row
+        ? {
+            state: publicState(JSON.parse(row.payload), u),
+            version: row.version,
+            updatedAt: row.updatedAt,
+            updatedBy: row.updatedBy,
+          }
+        : { state: null, version: 0, user: u },
+    );
+  }
+  if ((url.pathname === "/api/state" && req.method === "PUT") || (url.pathname === "/api/state/changes" && req.method === "POST")) {
+    const body = await req.json();
+    if (JSON.stringify(body).length > 5000000)
+      return json({ error: "数据体积超过限制" }, 413);
+    const scoped=url.pathname==='/api/state/changes';
+    for(let saveAttempt=0;saveAttempt<5;saveAttempt++){
+    const row = await env.DB.prepare("SELECT payload,version FROM business_state WHERE id=1").first(),
+      oldState = row ? normalizeState(JSON.parse(row.payload)) : null;
+    if(row&&!scoped)return json({error:'页面版本已更新，请刷新页面后重试；当前输入请先保留',code:'CLIENT_UPGRADE_REQUIRED'},409);
+    if(scoped){
+      if(u.role==='distributor'&&body.changes?.some(c=>c.field!=='orders'))return json({error:'分销商仅可修改自己的订单'},403);
+      if(!row)return json({error:'数据库尚未初始化'},409);
+      let merged;try{merged=StatePatch.apply(oldState,publicState(oldState,u),body);}catch(e){return json({error:e.message},422);}
+      if(merged.conflicts.length)return json({error:'以下记录已被其他用户修改，当前输入已保留',code:'ENTITY_CONFLICT',conflicts:merged.conflicts},409);
+      body.state=merged.state;body.state.auditLogs=u.role==='distributor'?body.auditLogs:[...body.auditLogs,...(oldState.auditLogs||[])].slice(0,1000);body.version=row.version;
+    }
+    if (!row && u.role !== "admin")
+      return json({ error: "请先由管理员初始化数据库" }, 403);
+    if (row && Number(body.version) !== Number(row.version))
+      return json(
+        {
+          error: "数据已被其他用户更新，请刷新后重试",
+          code: "VERSION_CONFLICT",
+          serverVersion: row.version,
+        },
+        409,
+      );
+    let next = body.state,
+      submittedAudit = next?.auditLogs;
+    if (row && u.role === "distributor") {
+      const name = (oldState.customers || []).find(
+          (c) => c.id === u.distributorId,
+        )?.name,
+        own = (next.orders || []).filter((o) => o.distributor === name);
+      next = {
+        ...oldState,
+        orders: [
+          ...(oldState.orders || []).filter((o) => o.distributor !== name),
+          ...own,
+        ],
+        auditLogs: submittedAudit,
+      };
+    }
+    for(const o of next.orders||[]){const old=(oldState?.orders||[]).find(x=>x.orderNo===o.orderNo&&x.sku===o.sku);if(!old)continue;
+      for(const key of ['sourceCurrency','sourceUnitPrice','settlementCurrency','fxQuote','fxLockedAt','purchaseCostLocked','sourceHistoryId','creationRequestId']){if(old[key]!==undefined)o[key]=old[key];else delete o[key];}
+      if(old.fxLockedAt)for(const key of ['salePrice','distributorPrice','priceSnapshot','purchasePriceSnapshot','purchasePriceSource','supplierPurchaseSnapshot','supplierShippingCostSnapshot'])o[key]=old[key];
+    }
+    next.categoryFees=structuredClone(oldState?.categoryFees||{});
+    // Legacy operations import still receives authoritative fees for NEW orders only.
+    if(oldState){
+      const existing=new Set((oldState.orders||[]).map(o=>o.orderNo)),groups=new Map();
+      for(const o of next.orders||[])if(!existing.has(o.orderNo)){if(!groups.has(o.orderNo))groups.set(o.orderNo,[]);groups.get(o.orderNo).push(o);}
+      for(const lines of groups.values()){
+        const customer=(oldState.customers||[]).find(c=>c.name===lines[0].distributor),f=orderCategoryFees(oldState,customer,lines);
+        for(const o of lines){for(const key of ['sourceCurrency','sourceUnitPrice','fxQuote','fxLockedAt','purchaseCostLocked'])delete o[key];}
+        try{await applyOrderFx(env,oldState,lines);}catch(error){return json({error:error.message},503);}
+        lines.forEach((o,i)=>Object.assign(o,{operationFeeSnapshot:i?0:f.operation,warehouseProfitSnapshot:i?0:f.operation,logisticsFeeSnapshot:i?0:f.logistics,shipping:i?0:f.operation+f.logistics,categoryFeeSnapshot:i?null:f}));
+      }
+    }
+
+    // Product image associations are owned by the dedicated upload endpoint.
+    for(const sku of next.skus||[]){
+      const old=(oldState?.skus||[]).find(s=>s.sku===sku.sku);
+      for(const key of ['imageKey','imageName','imageType','imageUpdatedAt','specType','classifications']){if(old?.[key]!==undefined)sku[key]=old[key];else delete sku[key];}
+    }
+    if(oldState && (next.customers||[]).some(c=>{const old=oldState.customers.find(x=>x.id===c.id);return old && JSON.stringify(codSettings(c))!==JSON.stringify(codSettings(old));})) return json({error:'请通过代收权限独立接口修改额度，刷新页面后重试'},409);
+    if(oldState?.dataCorrections?.cus006ExternalV119) next.dataCorrections={...(next.dataCorrections||{}),cus006ExternalV119:oldState.dataCorrections.cus006ExternalV119};
+    if (oldState?.dataCorrections?.seedCustomersPurgeV108) {
+      next.dataCorrections = {
+        ...(next.dataCorrections || {}),
+        seedCustomersPurgeV108:
+          oldState.dataCorrections.seedCustomersPurgeV108,
+      };
+    }
+    if (oldState?.dataCorrections?.seedSkusPurgeV109) {
+      next.dataCorrections = {
+        ...(next.dataCorrections || {}),
+        seedSkusPurgeV109: oldState.dataCorrections.seedSkusPurgeV109,
+      };
+    }
+    if (oldState && (next.orders || []).some(n => {
+      const old=(oldState.orders || []).find(o=>o.orderNo===n.orderNo && o.sku===n.sku);
+      return (n.fulfillmentSource || "warehouse") !== (old?.fulfillmentSource || "warehouse");
+    })) return json({error:"请通过订单发货来源操作保存，不能通过整份数据修改"},403);
+    if(oldState){
+      const supplierOrders=new Set(((await env.DB.prepare("SELECT DISTINCT order_no FROM supplier_tasks WHERE status!='已撤回'").all()).results||[]).map(t=>t.order_no));
+      if((next.orders||[]).some(n=>{const old=(oldState.orders||[]).find(o=>o.orderNo===n.orderNo&&o.sku===n.sku);return old&&supplierOrders.has(n.orderNo)&&['carrier','trackingNo','fulfillmentStatus','deliveredAt'].some(k=>String(n[k]||'')!==String(old[k]||''));}))return json({error:'供应商订单的物流与完成状态请通过独立订单操作保存'},403);
+    }
+    if (row && !secureAuditLogs(oldState, next, u))
+      return json({ error: "审计记录只能由系统追加，不能修改或删除" }, 403);
+    await credentials(oldState, next);
+    const errors = validate(next, oldState);
+    if (errors.length) return json({ error: "数据验证失败", errors }, 422);
+    if (row && !allowed(oldState, next, u))
+      return json({ error: "当前角色无权修改这些数据" }, 403);
+    if(oldState&&['operations','admin'].includes(u.role)&&JSON.stringify(oldState.purchases)!==JSON.stringify(next.purchases))reconcileRestockedOrders(next);
+    const now = new Date().toISOString(),
+      payload = JSON.stringify(next);
+    if (row) {
+      const result = await env.DB.prepare(
+        "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?",
+      )
+        .bind(payload, now, u.username, row.version)
+        .run();
+      if (!result.meta.changes){if(scoped)continue;return json({ error: "并发更新冲突", code: "VERSION_CONFLICT" }, 409);}
+    } else
+      await env.DB.prepare(
+        "INSERT INTO app_state(id,payload,version,updated_at,updated_by) VALUES(1,?,1,?,?)",
+      )
+        .bind(payload, now, u.username)
+        .run();
+    await audit(
+      env,
+      u,
+      "保存业务数据",
+      "app_state",
+      `客户端版本 ${body.version}`,
+    );
+    return json({ ok: true, version: (row?.version || 0) + 1, updatedAt: now,state:publicState(next,u) });
+    }
+    return json({error:"当前写入较繁忙，输入已保留，请稍后重试",code:"VERSION_CONFLICT"},409);
+  }
+  if (
+    url.pathname.match(/^\/api\/customers\/[^/]+\/orders$/) &&
+    req.method === "DELETE"
+  ) {
+    if (!["operations", "admin"].includes(u.role))
+      return json({ error: "当前角色无权清理分销商订单" }, 403);
+    const customerId = decodeURIComponent(url.pathname.split("/")[3]),
+      row = await env.DB.prepare(
+        "SELECT payload,version FROM business_state WHERE id=1",
+      ).first();
+    if (!row) return json({ error: "数据库尚未初始化" }, 409);
+    const state = normalizeState(JSON.parse(row.payload)),
+      customer = (state.customers || []).find((c) => c.id === customerId);
+    if (!customer) return json({ error: "分销商不存在" }, 404);
+    const removed = (state.orders || []).filter(
+        (o) => o.distributor === customer.name,
+      ),
+      orderCount = new Set(removed.map((o) => o.orderNo)).size,
+      proofKeys = [
+        ...new Set(removed.map((o) => o.paymentProofKey).filter(Boolean)),
+      ];
+    state.orders = (state.orders || []).filter(
+      (o) => o.distributor !== customer.name,
+    );
+    const now = new Date().toISOString(),
+      result = await env.DB.prepare(
+        "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?",
+      )
+        .bind(JSON.stringify(state), now, u.username, row.version)
+        .run();
+    if (!result.meta.changes)
+      return json(
+        { error: "数据已被其他用户更新，请重试", code: "VERSION_CONFLICT" },
+        409,
+      );
+    const cleanup = await Promise.allSettled(
+        proofKeys.map((key) => env.FILES.delete(key)),
+      ),
+      failedFiles = cleanup.filter((x) => x.status === "rejected").length;
+    await audit(
+      env,
+      u,
+      "清空测试分销商订单",
+      customerId,
+      `${customer.name}：${orderCount} 个订单，${removed.length} 条 SKU 明细，${proofKeys.length - failedFiles} 个凭证文件已删除`,
+    );
+    return json({
+      ok: true,
+      customerId,
+      customerName: customer.name,
+      orderCount,
+      lineCount: removed.length,
+      proofCount: proofKeys.length,
+      failedFiles,
+      version: row.version + 1,
+    });
+  }
+  return json({ error: "接口不存在" }, 404);
+}
+async function repairCus005ImportedOrderDefaults(env) {
+  const row = await env.DB.prepare(
+    "SELECT payload,version FROM business_state WHERE id=1",
+  ).first();
+  if (!row) return;
+  const state = JSON.parse(row.payload),
+    key = "cus005ImportedDefaultsV79";
+  if (state.dataCorrections?.[key]) return;
+  const customer = (state.customers || []).find((c) => c.id === "CUS-005"),
+    operation = Number(customer?.warehouseProfit || 0),
+    logistics = Number(customer?.logisticsFee || 0);
+  const groups = new Map();
+  for (const line of state.orders || []) {
+    if (line.distributor !== customer?.name || !line.importGroup) continue;
+    if (!groups.has(line.orderNo)) groups.set(line.orderNo, []);
+    groups.get(line.orderNo).push(line);
+  }
+  let corrected = 0,
+    skipped = 0;
+  const correctedOrderNos = [];
+  for (const [orderNo, lines] of groups) {
+    const head = lines[0],
+      pending =
+        ["待运营审核", "审核驳回"].includes(
+          head.orderReviewStatus || head.orderStatus,
+        ) &&
+        head.paymentStatus === "待付款" &&
+        !head.orderReviewedAt &&
+        !head.paymentReviewedAt;
+    const untouched = lines.every(
+      (x) =>
+        !Number(
+          x.operationFeeSnapshot ||
+            x.warehouseProfitSnapshot ||
+            x.logisticsFeeSnapshot ||
+            x.shipping ||
+            0,
+        ),
+    );
+    if (
+      !pending ||
+      !untouched ||
+      !Number.isFinite(operation) ||
+      !Number.isFinite(logistics) ||
+      operation < 0 ||
+      logistics < 0
+    ) {
+      skipped++;
+      continue;
+    }
+    if (!operation && !logistics) continue;
+    lines.forEach((x, i) => {
+      x.operationFeeSnapshot = i === 0 ? operation : 0;
+      x.warehouseProfitSnapshot = i === 0 ? operation : 0;
+      x.logisticsFeeSnapshot = i === 0 ? logistics : 0;
+      x.shipping =
+        i === 0 ? Math.round((operation + logistics) * 100) / 100 : 0;
+    });
+    corrected++;
+    correctedOrderNos.push(orderNo);
+  }
+  const now = new Date().toISOString();
+  state.dataCorrections = {
+    ...(state.dataCorrections || {}),
+    [key]: {
+      customerId: "CUS-005",
+      checked: groups.size,
+      corrected,
+      skipped,
+      operation,
+      logistics,
+      orderNos: correctedOrderNos,
+      at: now,
+    },
+  };
+  const result = await env.DB.prepare(
+    "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?",
+  )
+    .bind(
+      JSON.stringify(state),
+      now,
+      "system:cus005-default-fees-v79",
+      row.version,
+    )
+    .run();
+  if (result.meta.changes)
+    await audit(
+      env,
+      { username: "system", role: "system" },
+      "校正CUS005导入订单默认费用",
+      "CUS-005",
+      `检查 ${groups.size} 单；更新 ${corrected} 单；跳过 ${skipped} 单；操作费 ${operation}；物流费 ${logistics}；订单 ${correctedOrderNos.join(",")}`,
+    );
+}
+async function purgeInitialTestCustomers(env) {
+  if (seedPurgeChecked) return;
+  const ids = ["CUS-001", "CUS-002", "CUS-003", "CUS-004"],
+    key = "seedCustomersPurgeV108",
+    row = await env.DB.prepare(
+      "SELECT payload,version FROM business_state WHERE id=1",
+    ).first();
+  if (!row) return;
+  const state = JSON.parse(row.payload);
+  let job = state.dataCorrections?.[key];
+  if (job?.phase === "done") {
+    seedPurgeChecked = true;
+    return;
+  }
+  if (!job) {
+    const customers = (state.customers || []).filter((c) => ids.includes(c.id)),
+      names = customers.map((c) => c.name),
+      accounts = customers.map((c) => c.account);
+    if (
+      customers.length !== ids.length ||
+      new Set(customers.map((c) => c.id)).size !== ids.length ||
+      new Set(names).size !== ids.length ||
+      (state.customers || []).some(
+        (c) => !ids.includes(c.id) && names.includes(c.name),
+      )
+    ) {
+      console.warn("测试账号清理已暂停：目标编号缺失或名称归属不唯一");
+      return;
+    }
+    const removed = (state.orders || []).filter((o) =>
+        names.includes(o.distributor),
+      ),
+      orderNos = [...new Set(removed.map((o) => o.orderNo))],
+      proofKeys = [
+        ...new Set(
+          removed
+            .flatMap((o) => [o.paymentProofKey, o.supplementProofKey])
+            .filter(
+              (proofKey) =>
+                typeof proofKey === "string" &&
+                customers.some((c) =>
+                  proofKey.startsWith(`payment-proofs/${c.id}/`),
+                ),
+            ),
+        ),
+      ],
+      related = new Set([...ids, ...names, ...accounts, ...orderNos]);
+    state.customers = state.customers.filter((c) => !ids.includes(c.id));
+    state.orders = state.orders.filter((o) => !names.includes(o.distributor));
+    for (const name of names) {
+      delete state.priceOverrides?.[name];
+      delete state.categoryMarkups?.[name];
+    }
+    state.auditLogs = (state.auditLogs || []).filter(
+      (x) => !related.has(x.orderNo) && !related.has(x.user),
+    );
+    job = {
+      phase: "pending",
+      ids,
+      names,
+      accounts,
+      orderNos,
+      proofKeys,
+      orderCount: orderNos.length,
+      lineCount: removed.length,
+      proofCount: proofKeys.length,
+    };
+    state.dataCorrections = { ...(state.dataCorrections || {}), [key]: job };
+    const result = await env.DB.prepare(
+      "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?",
+    )
+      .bind(
+        JSON.stringify(state),
+        new Date().toISOString(),
+        "system:purge-initial-test-customers",
+        row.version,
+      )
+      .run();
+    if (!result.meta.changes) return;
+  }
+  const refs = JSON.stringify([...job.ids, ...job.names, ...job.orderNos]);
+  await env.DB.batch([
+    env.DB.prepare(
+      "DELETE FROM order_events WHERE order_no IN (SELECT value FROM json_each(?))",
+    ).bind(JSON.stringify(job.orderNos)),
+    env.DB.prepare(
+      "DELETE FROM order_guarantee_events WHERE order_no IN (SELECT value FROM json_each(?)) OR distributor IN (SELECT value FROM json_each(?))",
+    ).bind(JSON.stringify(job.orderNos), JSON.stringify(job.names)),
+    env.DB.prepare(
+      "DELETE FROM sessions WHERE distributor_id IN (SELECT value FROM json_each(?)) OR username IN (SELECT value FROM json_each(?))",
+    ).bind(JSON.stringify(job.ids), JSON.stringify(job.accounts)),
+    env.DB.prepare(
+      "DELETE FROM audit_events WHERE object_id IN (SELECT value FROM json_each(?)) OR username IN (SELECT value FROM json_each(?))",
+    ).bind(refs, JSON.stringify(job.accounts)),
+  ]);
+  const cleanup = await Promise.allSettled(
+      job.proofKeys.map((proofKey) => env.FILES.delete(proofKey)),
+    ),
+    failedKeys = job.proofKeys.filter((_, i) => cleanup[i].status === "rejected"),
+    latest = await env.DB.prepare(
+      "SELECT payload,version FROM business_state WHERE id=1",
+    ).first();
+  if (!latest) return;
+  const next = JSON.parse(latest.payload),
+    pending = next.dataCorrections?.[key];
+  if (pending?.phase !== "pending") return;
+  next.dataCorrections[key] = failedKeys.length
+    ? { ...pending, proofKeys: failedKeys }
+    : {
+        phase: "done",
+        ids,
+        orderCount: job.orderCount,
+        lineCount: job.lineCount,
+        proofCount: job.proofCount,
+        completedAt: new Date().toISOString(),
+      };
+  const result = await env.DB.prepare(
+    "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?",
+  )
+    .bind(
+      JSON.stringify(next),
+      new Date().toISOString(),
+      "system:purge-initial-test-customers",
+      latest.version,
+    )
+    .run();
+  if (!result.meta.changes) return;
+  if (failedKeys.length) {
+    console.warn(`测试账号清理仍有 ${failedKeys.length} 个凭证待删除`);
+    return;
+  }
+  seedPurgeChecked = true;
+  await audit(
+    env,
+    { username: "system", role: "system" },
+    "删除初始测试分销商及关联数据",
+    ids.join(","),
+    `${job.orderCount} 个订单、${job.lineCount} 条明细、${job.proofCount} 个凭证文件`,
+  );
+}
+async function purgeInitialTestSkus(env) {
+  if (seedSkuPurgeChecked) return;
+  const key = "seedSkusPurgeV109",
+    codes = ["GB-PX25", "GB-SV25", "ST-USF24"],
+    batches = [
+      { poNo: "PO-0918-A", sku: "GB-PX25", date: "2026-09-18", qty: 40, price: 14.8 },
+      { poNo: "PO-0920-B", sku: "GB-PX25", date: "2026-09-20", qty: 20, price: 15.6 },
+      { poNo: "PO-0919-S", sku: "ST-USF24", date: "2026-09-19", qty: 80, price: 9.4 },
+      { poNo: "PO-0921-V", sku: "GB-SV25", date: "2026-09-21", qty: 30, price: 16.1 },
+    ],
+    row = await env.DB.prepare("SELECT payload,version FROM business_state WHERE id=1").first();
+  if (!row) return;
+  const state = JSON.parse(row.payload);
+  if (state.dataCorrections?.[key]?.phase === "done") {
+    seedSkuPurgeChecked = true;
+    return;
+  }
+  if (state.dataCorrections?.seedCustomersPurgeV108?.phase !== "done") return;
+  const target = new Set(codes),
+    skus = (state.skus || []).filter((s) => target.has(s.sku)),
+    purchases = (state.purchases || []).filter((p) => target.has(p.sku)),
+    orders = (state.orders || []).filter((o) => target.has(o.sku)),
+    matchesSeed = (p) => batches.some((b) =>
+      (p.poNo || p.batch) === b.poNo &&
+      p.sku === b.sku && p.date === b.date &&
+      Number(p.qty) === b.qty && Number(p.price) === b.price &&
+      Number(p.receivedQty ?? p.qty) === b.qty &&
+      Number(p.damagedQty || 0) === 0
+    );
+  if (
+    skus.length !== codes.length ||
+    orders.length ||
+    purchases.some((p) => !matchesSeed(p)) ||
+    purchases.some((p) =>
+      (state.purchases || []).filter((x) =>
+        (x.poNo || x.batch) === (p.poNo || p.batch) && x.sku === p.sku
+      ).length !== 1
+    )
+  ) {
+    console.warn(`演示 SKU 清理已暂停：商品 ${skus.length}/${codes.length}，订单 ${orders.length}，采购 ${purchases.length}（含非演示记录时不会删除）`);
+    return;
+  }
+  state.skus = state.skus.filter((s) => !target.has(s.sku));
+  state.purchases = state.purchases.filter((p) => !target.has(p.sku));
+  for (const prices of Object.values(state.priceOverrides || {}))
+    for (const code of codes) delete prices[code];
+  state.dataCorrections = {
+    ...(state.dataCorrections || {}),
+    [key]: { phase: "done", codes, purchaseCount: purchases.length, completedAt: new Date().toISOString() },
+  };
+  const result = await env.DB.prepare(
+    "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?",
+  ).bind(JSON.stringify(state), new Date().toISOString(), "system:purge-initial-test-skus", row.version).run();
+  if (!result.meta.changes) return;
+  seedSkuPurgeChecked = true;
+  await audit(env, { username: "system", role: "system" },
+    "删除初始测试 SKU 及演示采购", codes.join(","),
+    `${skus.length} 个 SKU、${purchases.length} 条演示采购记录`);
+}
+let externalCorrectionChecked = false;
+async function repairCus006ExternalShipment(env) {
+  if(externalCorrectionChecked) return;
+  const job='cus006-external-v119', target='SO-261012-0004', comparison='SO-261016-0006';
+  const done=await env.DB.prepare('SELECT record_key FROM inventory_source_records WHERE record_key=?').bind(job+':complete').first();
+  if(done) {externalCorrectionChecked=true;return;}
+  for(let attempt=0;attempt<3;attempt++) {
+    const row=await env.DB.prepare('SELECT payload,version FROM business_state WHERE id=1').first();
+    if(!row) return;
+    const state=JSON.parse(row.payload), customer=(state.customers||[]).find(c=>c.id==='CUS-006');
+    const lines=(state.orders||[]).filter(o=>o.orderNo===target && o.distributor===customer?.name);
+    if(!customer || !lines.length || !lines.some(o=>o.sku==='BA10')) return;
+    if(lines.some(isVoidedOrder)) return;
+    const stamp=new Date().toISOString(), actor='system:external-source-v119:'+crypto.randomUUID(), before=orderEventSnapshot(lines[0]);
+    const inventoryBefore=serverInventory(state), entries=[];
+    const add=(key,order,type,time,detail)=>entries.push({key:job+':'+key,order,type,time:time||stamp,detail:JSON.stringify(detail)});
+    for(const orderNo of [target,comparison]) {
+      const group=(state.orders||[]).filter(o=>o.orderNo===orderNo && o.distributor===customer.name), h=group[0];
+      if(!h) {add('missing:'+orderNo,orderNo,'missing',stamp,{found:false});continue;}
+      add('current:'+orderNo,orderNo,'before_correction',stamp,{sourceVersion:row.version,items:group.map(o=>({sku:o.sku,qty:o.qty,source:o.fulfillmentSource||'warehouse',fulfillment:o.fulfillmentStatus})),review:h.orderReviewStatus,payment:h.paymentStatus,submittedAt:h.submittedAt,reviewedAt:h.reviewedAt,orderReviewedAt:h.orderReviewedAt,shippedAt:h.shippedAt,shippingNote:h.shippingNote});
+      const history=await env.DB.prepare('SELECT id,action,occurred_at,before_state,after_state,detail FROM order_events WHERE order_no=? ORDER BY id').bind(orderNo).all();
+      const projection=value=>{try{const o=JSON.parse(value);return {review:o.orderReviewStatus,payment:o.paymentStatus,fulfillment:o.fulfillmentStatus,source:o.fulfillmentSource,guarantee:o.guaranteeStatus};}catch{return {};}};
+      for(const e of history.results||[]) add('event:'+e.id,orderNo,e.action,e.occurred_at,{before:projection(e.before_state),after:projection(e.after_state),detail:String(e.detail||'').slice(0,600)});
+    }
+    const affected=(state.orders||[]).filter(o=>o.sku==='BA10' && !isVoidedOrder(o));
+    for(let i=0;i<affected.length;i++){const o=affected[i];add('ba10:'+i,o.orderNo,'BA10_ledger',stamp,{qty:o.qty,fulfillment:o.fulfillmentStatus,source:o.fulfillmentSource||'warehouse',date:o.date,shippedAt:o.shippedAt,distributor:o.distributor});}
+    for(const [i,p] of (state.purchases||[]).filter(p=>p.sku==='BA10').entries()) add('purchase:'+i,p.poNo||p.batch||'BA10','BA10_purchase',p.date,{qty:p.qty,receivedQty:p.receivedQty,damagedQty:p.damagedQty,status:p.status});
+    // Legacy edits may precede independent order events; retain matching business audit evidence only.
+    const auditRows=await env.DB.prepare('SELECT id,occurred_at,action,object_id,detail FROM audit_events WHERE object_id LIKE ? OR object_id LIKE ? ORDER BY id').bind('%'+target+'%','%'+comparison+'%').all();
+    for(const e of auditRows.results||[]) add('audit:'+e.id,e.object_id.includes(target)?target:comparison,'audit',e.occurred_at,{action:e.action,detail:String(e.detail||'').slice(0,600)});
+    const reason='用户确认该订单由其他渠道发货，校正为不扣本仓库存';
+    applyFulfillmentSource(lines,'external',reason,actor,stamp);
+    const inventoryAfter=serverInventory(state), impacts=[...new Set(lines.map(o=>o.sku))].map(sku=>({sku,before:inventoryBefore[sku]?.available||0,after:inventoryAfter[sku]?.available||0}));
+    state.dataCorrections={...(state.dataCorrections||{}),cus006ExternalV119:stamp};
+    state.auditLogs=[{time:stamp,user:actor,role:'system',action:'校正其他渠道发货库存',orderNo:target,detail:reason},...(state.auditLogs||[])].slice(0,1000);
+    const guard='EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)';
+    const writes=[env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?').bind(JSON.stringify(state),stamp,actor,row.version)];
+    // The guard ties every audit record to this successful compare-and-swap, in the same transaction.
+    writes.push(env.DB.prepare('INSERT INTO order_events(order_no,action,username,role,occurred_at,before_state,after_state,detail) SELECT ?,?,?,?,?,?,?,? WHERE '+guard).bind(target,'set_fulfillment_source',actor,'system',stamp,before,orderEventSnapshot(lines[0]),reason,row.version+1,actor));
+    writes.push(env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE '+guard).bind(stamp,actor,'system','校正其他渠道发货库存',target,JSON.stringify(impacts),row.version+1,actor));
+    // Save compact source evidence first; completion is inserted in the same atomic batch.
+    for(const e of entries) writes.push(env.DB.prepare('INSERT OR IGNORE INTO inventory_source_records(record_key,order_no,record_type,occurred_at,detail) SELECT ?,?,?,?,? WHERE '+guard).bind(e.key,e.order,e.type,e.time,e.detail,row.version+1,actor));
+    writes.push(env.DB.prepare('INSERT OR IGNORE INTO inventory_source_records(record_key,order_no,record_type,occurred_at,detail) SELECT ?,?,?,?,? WHERE '+guard).bind(job+':complete',target,'correction_complete',stamp,JSON.stringify({sourceVersion:row.version,newVersion:row.version+1,customerId:customer.id,reason,impacts}),row.version+1,actor));
+    const result=await env.DB.batch(writes);
+    if(result[0]?.meta?.changes) {externalCorrectionChecked=true;return;}
+  }
+  throw new Error('外部发货校正遇到并发更新，将重试');
+}
+
+// User-confirmed order-specific procurement cost; never creates inventory receipts.
+let ba10CostCorrectionChecked=false;
+async function repairBa10PurchaseCost(env) {
+  if(ba10CostCorrectionChecked) return;
+  const job='cus006-ba10-cost-v120', target='SO-261012-0004';
+  const done=await env.DB.prepare('SELECT record_key FROM inventory_source_records WHERE record_key=?').bind(job+':complete').first();
+  if(done){ba10CostCorrectionChecked=true;return;}
+  for(let attempt=0;attempt<3;attempt++) {
+    const row=await env.DB.prepare('SELECT payload,version FROM business_state WHERE id=1').first();
+    if(!row)return;
+    const state=JSON.parse(row.payload),customer=(state.customers||[]).find(c=>c.id==='CUS-006');
+    const lines=(state.orders||[]).filter(o=>o.orderNo===target && o.distributor===customer?.name);
+    const items=lines.filter(o=>o.sku==='BA10');
+    if(!customer || !items.length || lines.some(isVoidedOrder))return;
+    const cutoff=String(lines[0].orderReviewedAt||lines[0].date||'').slice(0,10);
+    const batches=(state.purchases||[]).filter(p=>p.sku==='WA10' && p.status==='已入库' && p.price!==null && p.price!=='' && Number.isFinite(Number(p.price)) && Number(p.qty)>0 && String(p.date||'').slice(0,10)<=cutoff);
+    const qty=batches.reduce((s,p)=>s+Number(p.qty),0);
+    if(!qty)throw new Error('WA10采购价来源缺失，未修改BA10成本');
+    const cost=batches.reduce((s,p)=>s+Number(p.qty)*Number(p.price),0)/qty;
+    // Preserve a cost entered by an operator after this correction was prepared.
+    if(items.some(o=>o.purchasePriceSnapshot!==undefined && o.purchasePriceSnapshot!==null && o.purchasePriceSnapshot!==''))return;
+    const stamp=new Date().toISOString(),actor='system:ba10-cost-v120:'+crypto.randomUUID();
+    const before=JSON.stringify(items.map(o=>({sku:o.sku,qty:o.qty,purchasePriceSnapshot:o.purchasePriceSnapshot??null})));
+    const reason='用户确认本订单BA10采购成本与WA10一致，按订单审核日前WA10加权采购价补齐';
+    for(const o of items){o.purchasePriceSnapshot=cost;o.purchasePriceSource='user_confirmed_WA10';o.purchasePriceCorrectedAt=stamp;}
+    const detail=JSON.stringify({reason,referenceSku:'WA10',unitPurchaseCost:cost,cutoff,sourceVersion:row.version,newVersion:row.version+1});
+    const guard='EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)';
+    const writes=[env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?').bind(JSON.stringify(state),stamp,actor,row.version),
+      env.DB.prepare('INSERT INTO order_events(order_no,action,username,role,occurred_at,before_state,after_state,detail) SELECT ?,?,?,?,?,?,?,? WHERE '+guard).bind(target,'correct_purchase_cost',actor,'system',stamp,before,JSON.stringify(items.map(o=>({sku:o.sku,qty:o.qty,purchasePriceSnapshot:o.purchasePriceSnapshot}))),detail,row.version+1,actor),
+      env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE '+guard).bind(stamp,actor,'system','补齐订单采购成本',target,detail,row.version+1,actor),
+      env.DB.prepare('INSERT OR IGNORE INTO inventory_source_records(record_key,order_no,record_type,occurred_at,detail) SELECT ?,?,?,?,? WHERE '+guard).bind(job+':complete',target,'purchase_cost_correction',stamp,detail,row.version+1,actor)];
+    const result=await env.DB.batch(writes);
+    if(result[0]?.meta?.changes){ba10CostCorrectionChecked=true;return;}
+  }
+  throw new Error('BA10成本校正遇到并发更新，将重试');
+}
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    try {
+      try { await repairHugoCodLimit(env); }
+      catch(error) { console.error("Hugo代收额度核查待重试",error); }
+      try { await repairBa10PurchaseCost(env); }
+      catch(error) { console.error("BA10成本校正待重试",error); }
+      try { await repairCus006ExternalShipment(env); }
+      catch(error) { console.error("其他渠道发货校正待重试",error); }
+      if (!legacyRepairsChecked) {
+        await repairCodSettlementHistory(env);
+        await repairBalancePaidHistory(env);
+        await repairCus006Order0008(env);
+        await repairCus006Order0019(env);
+        await reconcileCus006Ledger(env);
+        await repairCus005ImportedOrderDefaults(env);
+        legacyRepairsChecked = true;
+      }
+      try {
+        await purgeInitialTestCustomers(env);
+        await purgeInitialTestSkus(env);
+      } catch (error) {
+        console.error("初始测试数据清理待重试", error);
+      }
+      if (url.pathname === "/" || url.pathname === "/index.html") {
+        try {
+          const row=await env.DB.prepare("SELECT payload,version FROM business_state WHERE id=1").first();
+          await syncFinancialRecords(env,row);
+        } catch(error) { console.error("财务记录重算失败，下一次访问重试",error); }
+      }
+      if (url.pathname.startsWith("/api/")) {
+        const response = renewSessionCookie(req,env,await api(req, env, url),url);
+        if(["POST","PUT","DELETE","PATCH"].includes(req.method)&&response.status<400){try{await releaseSupplierTasks(env);}catch(e){console.error('供应商任务放行将在下次读取时重试',e);}}
+        if (["POST","PUT","DELETE","PATCH"].includes(req.method) && response.status < 400 && !["/api/login","/api/logout"].includes(url.pathname)) {
+          try {
+            const row=await env.DB.prepare("SELECT payload,version FROM business_state WHERE id=1").first();
+            await syncFinancialRecords(env,row);
+          } catch(error) { console.error("财务记录同步失败，报表访问时重试",error); }
+        }
+        return response;
+      }
+      if (url.pathname === "/styles.css")
+        return new Response(CSS, {
+          headers: {
+            "content-type": "text/css; charset=utf-8",
+            "cache-control": "public,max-age=300",
+          },
+        });
+      if (url.pathname === "/app.js")
+        return new Response(APP, {
+          headers: {
+            "content-type": "text/javascript; charset=utf-8",
+            "cache-control": "no-store",
+          },
+        });
+      if (url.pathname === "/" || url.pathname === "/index.html")
+        return new Response(HTML, {
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+            "x-frame-options": "DENY",
+            "referrer-policy": "same-origin",
+            "permissions-policy": "camera=(), microphone=(), geolocation=()",
+            "content-security-policy":
+              "default-src 'self'; script-src 'self' https://cdn.sheetjs.com; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+          },
+        });
+      return new Response("Not found", { status: 404 });
+    } catch (e) {
+      console.error(e);
+      return json({ error: "服务器暂时无法处理请求" }, 500);
+    }
+  },
+};

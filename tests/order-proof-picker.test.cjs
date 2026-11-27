@@ -1,0 +1,12 @@
+const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
+const source=fs.readFileSync('src/app.js','utf8'),handlers={},host={innerHTML:''},messages=[];
+const c={console,Date,File,navigator:{},singleOrderContext:{},paymentProofTypes:['image/png','application/pdf'],esc:s=>String(s).replaceAll('<','&lt;'),toast:s=>messages.push(s),byId:id=>id==='action-drawer'?{addEventListener:(event,fn)=>handlers[event]=fn}:id==='single-proof-list'?host:null};
+vm.createContext(c);vm.runInContext(source.slice(source.indexOf('let singleOrderProofFiles=[];'),source.indexOf('async function submitSingleOrder()')),c);
+const image=new File(['image'],'image.png',{type:'image/png'}),pdf=new File(['pdf'],'proof.pdf',{type:'application/pdf'});
+handlers.change({target:{id:'single-proof',files:[image,pdf],value:'files'}});assert(host.innerHTML.includes('proof.pdf'));let prevented=false;
+handlers.paste({clipboardData:{items:[{kind:'file',getAsFile:()=>new File(['screen'],'screen.png',{type:'image/png'})}]},preventDefault(){prevented=true;}});assert(prevented);assert(host.innerHTML.includes('screen.png'));
+prevented=false;handlers.paste({clipboardData:{items:[{kind:'string'}]},preventDefault(){prevented=true;}});assert.equal(prevented,false,'Normal text paste must still work');
+handlers.click({target:{closest:selector=>selector==='[data-remove-single-proof]'?{dataset:{removeSingleProof:'1'}}:null}});assert(!host.innerHTML.includes('proof.pdf'));
+c.addSingleOrderProofFiles([new File(['x'],'bad.exe',{type:'application/octet-stream'})]);assert(messages.length);
+c.addSingleOrderProofFiles(Array.from({length:12},(_,i)=>new File(['x'],`image${i}.png`,{type:'image/png'})));assert.equal(vm.runInContext('singleOrderProofFiles.length',c),10);
+assert(c.singleOrderProofPicker().includes('multiple'));console.log('PASS file multi-select, repeated image paste, removal, normal text paste, type/count validation');
