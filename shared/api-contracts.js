@@ -16,7 +16,7 @@ export const WRITE_CONTRACTS = {
   '/api/supplier-tasks/*':       { method:'*', roles:['admin','operations','supplier'], effect:'supplier' },
 };
 
-// 21 个订单 action（源码提取清单，已核实）
+// 订单 action 清单
 export const ORDER_ACTIONS = {
   create:                   { roles:['distributor'], effect:'order' },
   import:                   { roles:['distributor'], effect:'order' },
@@ -24,10 +24,11 @@ export const ORDER_ACTIONS = {
   set_fulfillment_source:   { roles:['operations'], effect:'order' },
   review_order:             { roles:['operations'], effect:'order' },
   guarantee_shipping:       { roles:['operations'], effect:'order' },
-  payment_review:           { roles:['operations','finance'], effect:'order' },
-  apply_cod_shortfall_balance:{ roles:['operations','finance'], effect:'order' },
-  submit_payment:           { roles:['operations'], effect:'order' },
-  submit_supplement:        { roles:['operations'], effect:'order' },
+  release_verified_credit_hold:{ roles:['operations','admin'], effect:'order' },
+  payment_review:           { roles:['operations'], effect:'order' },
+  apply_cod_shortfall_balance:{ roles:['operations'], effect:'order' },
+  submit_payment:           { roles:['distributor'], effect:'order' },
+  submit_supplement:        { roles:['distributor'], effect:'order' },
   report_refund_issue:      { roles:['operations','distributor'], effect:'order' },
   request_cancel:           { roles:['distributor','operations'], effect:'order' },
   decide_cancel:            { roles:['operations','admin'], effect:'order' },

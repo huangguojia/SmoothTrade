@@ -14,7 +14,10 @@ const no=await plain('00001');let head=get().orders.find(x=>x.orderNo===no);asse
 assert.equal((await c.performOrderAction(env,ops,no,'shipment',{carrier:'UPS',tracking:'UNPAID'})).status,409);assert.equal((await c.performOrderAction(env,ops,no,'delivery',{})).status,409);assert.equal((await c.performOrderAction(env,ops,no,'payment_review',{approved:true,paid:25})).status,409);
 let state=get();state.orders.push({...state.orders[0],orderNo:'BALANCE',cod:true,collectionMethod:'PayPal',collectionAmount:30,paidAmount:30,paymentStatus:'已付款',settlementStatus:'待返款',refundStatus:'待返款',refundAmount:5,feeRate:0,fixedFee:0,balanceAppliedOut:0,creditDebt:0,paymentReview:'approved'});db.prepare('UPDATE app_state SET payload=?,version=version+1').run(JSON.stringify(state));
 const partial=await plain('00002');head=get().orders.find(x=>x.orderNo===partial);assert.equal(head.refundBalanceUsed,5);assert.equal(head.paymentDue,20);assert.equal(head.creditDebt,0);assert.equal(head.paymentStatus,'待付款');assert.equal(head.fulfillmentStatus,'待锁库');
-state=get();state.orders.find(x=>x.orderNo==='BALANCE').collectionAmount=200;db.prepare('UPDATE app_state SET payload=?,version=version+1').run(JSON.stringify(state));
+state=get();const consumed=state.orders.find(x=>x.orderNo==='BALANCE');
+assert.equal(consumed.settlementStatus,'无需返款');
+state.orders.push({...consumed,orderNo:'NEW-BALANCE',collectionAmount:200,paidAmount:200,refundAmount:175,balanceAppliedOut:0,refundSettledByBalance:false,settlementStatus:'待返款',refundStatus:'待返款'});
+db.prepare('UPDATE app_state SET payload=?,version=version+1').run(JSON.stringify(state));
 const full=await plain('00003');head=get().orders.find(x=>x.orderNo===full);assert.equal(head.refundBalanceUsed,25);assert.equal(head.paymentDue,0);assert.equal(head.creditDebt,0);assert.equal(head.paymentStatus,'已付款');assert.equal(head.fulfillmentStatus,'已锁库');
 console.log('PASS no proof/zero balance waits for payment; partial balance leaves exact unpaid amount; funded full balance allowed; unpaid shipment/delivery/payment-review rejected');
 })().catch(e=>{console.error(e);process.exitCode=1});

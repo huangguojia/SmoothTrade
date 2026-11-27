@@ -39,6 +39,34 @@ summary({settlementStatus:'返款异常',actualRefundAmount:20.99},'返款异常
 summary({settlementStatus:'分销商已确认',refundConfirmedAmount:21},'已确认到账 $21.00');
 summary({cancellationStatus:'待退款',cancellationRefundAmount:20,cancellationRefundedAmount:7},'待退余额 $13.00');
 summary({cancellationStatus:'已退款',cancellationRefundedAmount:20},'已退款 $20.00');
+summary({guaranteeStatus:'已担保',guaranteeAmount:15},'待核实代收 $60.00');
+summary({settlementStatus:'无需返款',creditDebt:3.5},'待冲抵授信 $3.50');
+summary({settlementStatus:'待补差额',paymentDue:2.4},'待补差额 $2.40');
+use('orderGroups','generateOrderNo');
+use('outstandingCredit','reconcileCreditDebt');
+browser.db.orders=[
+  {...sku,orderNo:'HELD',distributor:'Buyer',orderReviewStatus:'已确认',creditDebt:15,guaranteeStatus:'已担保'},
+  {...sku,orderNo:'DEBT',distributor:'Buyer',orderReviewStatus:'已确认',creditDebt:3.5,guaranteeStatus:'已释放'},
+];
+assert.equal(browser.outstandingCredit('Buyer'),18.5);
+assert.equal(browser.outstandingCredit('Buyer',{includeShippingGuarantees:false}),3.5);
+browser.db.orders=[sku];
+const funded={...sku,orderNo:'BENEFICIARY',codShortfallBalanceSources:[{orderNo:'WH',amount:6.5}]};
+const sourceHtml=browser.codFundingDetail({...sku,balanceAppliedOut:6.5},[funded]);
+assert(sourceHtml.includes('data-funding-order="BENEFICIARY"'));
+assert(browser.codFundingDetail(funded,[sku]).includes('data-funding-order="WH"'));
+use('financeReceiptPanel','financeReceiptsPage');
+browser.financeGroups=()=>[[{...sku,financeReconciled:true,guaranteeStatus:'已担保'}]];
+browser.financialRows=()=>[{orderNo:'WH',receivable:16.5,settled:0,remaining:16.5,receiptsComplete:false}];
+browser.table=(_headers,rows)=>rows.flat().join(' ');
+browser.panel=(_title,_desc,html)=>html;
+browser.proofActions=()=>'';
+const notYetPaid=browser.financeReceiptPanel();
+assert(notYetPaid.includes('待核实代收') && !notYetPaid.includes('data-reconcile='));
+browser.financeGroups=()=>[[{...sku,supplementReference:'TOP-UP'}]];
+browser.financialRows=()=>[{orderNo:'WH',receivable:16.4,cashReceived:10.4,balanceSettled:6,settled:16.4,remaining:0,receiptsComplete:true}];
+const ready=browser.financeReceiptPanel();
+for(const part of ['$10.40','$6.00','TOP-UP','data-reconcile="WH"'])assert(ready.includes(part));
 const history=browser.cancellationRefundDetail({cancellationRefundAmount:20,cancellationRefundedAmount:7,
   cancellationRefunds:[{amount:7,reference:'REF-1',voucher:'voucher.pdf',method:'PayPal',note:'First payment'}]});
 for(const expected of ['累计已退</span><strong>$7.00','待退余额</span><strong>$13.00','REF-1','voucher.pdf'])assert(history.includes(expected));

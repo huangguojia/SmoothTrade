@@ -76,7 +76,7 @@ async function runLocalSite(trade) {
     let diagnostics = '';
     server.stderr.setEncoding('utf8').on('data', chunk => { diagnostics = (diagnostics + chunk).slice(-2400); });
     const origin = await waitForServer(server).catch(error => { throw Error(error.message + '\n' + diagnostics); });
-    await trade(origin, password);
+    await trade(origin, password, root);
   } finally {
     if (server) { server.kill(); await stopped; }
     fs.rmSync(root, {recursive:true,force:true,maxRetries:4,retryDelay:100});

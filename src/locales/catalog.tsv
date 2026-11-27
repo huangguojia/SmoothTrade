@@ -1180,3 +1180,19 @@ SKU / 名称 / 规格 / 分类	SKU / name / specification / classification	SKU /
 请说明未到账或金额差异	Describe the missing payment or amount difference	Describa el pago no recibido o la diferencia de importe
 提交问题	Submit issue	Enviar incidencia
 退回的担保余额	Released guarantee balance	Saldo de garantía liberado
+余额抵扣	Balance applied	Saldo aplicado
+待核实代收	Awaiting collection verification	Cobro pendiente de verificar
+待冲抵授信	Outstanding credit debt	Crédito pendiente de compensar
+核实补款金额	Verified top-up amount	Importe verificado del pago adicional
+核实代收金额	Verified collection amount	Importe del cobro verificado
+补款流水号	Top-up reference	Referencia del pago adicional
+发货担保	Shipping guarantee	Garantía de envío
+担保释放时间	Guarantee released at	Fecha de liberación de la garantía
+抵扣来源	Source order	Pedido de origen
+抵扣订单	Offset applied to order	Pedido compensado
+授信担保	Credit guarantee	Garantía de crédito
+余额担保	Balance guarantee	Garantía con saldo
+分销商补付剩余差额	Distributor pays the remaining amount	El distribuidor paga el importe restante
+对剩余差额使用授信	Use credit for the remaining amount	Usar crédito para el importe restante
+代收差额已处理	Collection shortfall processed	Diferencia de cobro procesada
+补款审核通过后计入已结算金额。	The top-up counts toward the settled amount after approval.	El pago adicional se incluye en el importe liquidado tras su aprobación.

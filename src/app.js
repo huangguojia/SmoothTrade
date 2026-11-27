@@ -1008,7 +1008,8 @@ function codCalc(o) {
     refund:
       head.settlementStatus === "无需返款"
         ? 0
-        : roundMoney(grossRefund - applied + Number(head.guaranteeRefundCredit || 0) + (grossRefund < 0 ? Number(head.codShortfallCovered || 0) : 0)),
+        : roundMoney(grossRefund - applied + Number(head.guaranteeRefundCredit || 0) +
+            (grossRefund < 0 ? Number(head.codShortfallCovered || 0) + Number(head.codShortfallPaid || 0) : 0)),
   };
 }
 function refundableBalance(customerName, excludeOrderNo = "") {
@@ -1054,13 +1055,14 @@ function applyRefundBalance(customerName, targetOrderNo, amount) {
   }
   return used;
 }
-function outstandingCredit(customerName) {
+function outstandingCredit(customerName, {includeShippingGuarantees = true} = {}) {
   return orderGroups(
     db.orders.filter(
       (o) =>
         o.distributor === customerName &&
         !isVoidedOrder(o) &&
-        o.orderReviewStatus === "已确认",
+        o.orderReviewStatus === "已确认" &&
+        (includeShippingGuarantees || o.guaranteeStatus !== "已担保"),
     ),
   ).reduce((sum, g) => sum + Math.max(0, Number(g[0].creditDebt || 0)), 0);
 }
@@ -1071,6 +1073,7 @@ function reconcileCreditDebt(customerName) {
         o.distributor === customerName &&
         !isVoidedOrder(o) &&
         o.orderReviewStatus === "已确认" &&
+        o.guaranteeStatus !== "已担保" && o.cancellationStatus !== "待运营审核" &&
         Number(o.creditDebt || 0) > 0.001,
     ),
   ).sort((a, b) =>
@@ -1165,6 +1168,10 @@ function paymentBadge(v) {
             ? "amber"
             : "gray",
   );
+}
+function orderPaymentBadge(o) {
+  return o.guaranteeStatus === "已担保" && o.paymentStatus === "已付款"
+    ? status("待核实代收","amber") : paymentBadge(o.paymentStatus);
 }
 function orderFulfillmentRoute(o) {
   if (o.fulfillmentMode === "supplier") return "supplier";
@@ -1409,7 +1416,11 @@ function distributorRefundTotals(groups) {
 function codSettlementAmount(o,calc) {
   if (o.cancellationStatus === '待退款') return ['待退余额',roundMoney(Number(o.cancellationRefundAmount || 0)-Number(o.cancellationRefundedAmount || 0))];
   if (o.cancellationStatus === '已退款') return ['已退款',Number(o.cancellationRefundedAmount || 0)];
-  if (isVoidedOrder(o) || o.settlementStatus === '无需返款') return ['无需返款',0];
+  if (isVoidedOrder(o)) return ['无需返款',0];
+  if (o.guaranteeStatus === '已担保') return ['待核实代收',Number(o.collectionAmount || 0)];
+  if (Number(o.creditDebt)>0) return ['待冲抵授信',o.creditDebt];
+  if (o.settlementStatus === '待补差额') return ['待补差额',o.paymentDue ?? Math.max(0,-calc.refund)];
+  if (o.settlementStatus === '无需返款') return ['无需返款',0];
   if (o.settlementStatus === '分销商已确认') return ['已确认到账',o.refundConfirmedAmount ?? o.actualRefundAmount ?? calc.refund];
   if (o.settlementStatus === '运营已返款') return ['已返待确认',o.actualRefundAmount ?? calc.refund];
   if (o.settlementStatus === '返款异常') return ['返款异常',o.actualRefundAmount ?? calc.refund];
@@ -1543,7 +1554,7 @@ function paymentPanel(compact = false) {
           c = o.cod ? codCalc(g) : null,
           record = financialRows([g])[0],
           due = record?.receivable || 0,
-          paid = Number(o.paidAmount ?? due);
+          paid = Number(record?.cashReceived || 0);
         return [
           o.orderNo,
           o.date,
@@ -1555,7 +1566,7 @@ function paymentPanel(compact = false) {
             : status("非代收", "green"),
           o.cod ? money(c.fee) : "—",
           o.cod
-            ? `<strong class="refund-amount">${money(c.refund)}</strong>`
+            ? `<strong class="refund-amount">${codSettlementText(o,c)}</strong>`
             : "—",
           o.guaranteeStatus === "已担保"
             ? status("担保发货", "purple")
@@ -2166,6 +2177,8 @@ function operationsOrderNextStep(o) {
     return { label: "待上传物流", tone: "amber", flow: "fulfillment" };
   if (o.fulfillmentStatus !== "已签收")
     return { label: "待确认签收", tone: "blue", flow: "shipped" };
+  if (o.guaranteeStatus === "已担保") return { label:"待核实代收", tone:"amber", flow:"payment_review" };
+  if (Number(o.creditDebt)>0) return { label:"待冲抵授信", tone:"amber", flow:"refund" };
   if (o.cod && o.settlementStatus === "待返款")
     return { label: "待运营返款", tone: "amber", flow: "refund" };
   if (o.cod && o.settlementStatus === "运营已返款")
@@ -2265,7 +2278,7 @@ function operationsOrdersTable(groups) {
                   ? `<button class="action-button" data-review-order-open="${esc(o.orderNo)}">审核订单</button>`
                   : review === "审核驳回"
                     ? ""
-                    : o.cod && o.paymentStatus === "待补差额" && o.paymentReview === "cod_verified" && !o.supplementProofKey && o.guaranteeStatus !== "已担保"
+                    : o.cod && o.paymentStatus === "待补差额" && o.paymentReview === "cod_verified" && (!o.supplementProofKey || o.supplementReview === "rejected") && o.guaranteeStatus !== "已担保"
                       ? `<button class="action-button" data-retry-cod-balance="${esc(o.orderNo)}">抵扣待返余额</button>`
                       : ["审核中", "付款异常"].includes(o.paymentStatus)
                       ? `<button class="action-button" data-review="${esc(o.orderNo)}">审核付款</button>`
@@ -2290,7 +2303,7 @@ function operationsOrdersTable(groups) {
         `<strong>${esc(o.distributor)}</strong><small>${esc(o.recipientName || "—")}</small>${o.cod ? status("代收", "blue") : status("非代收", "green")}`,
         orderSkuPreview(g),
         fees,
-        `<div class="ops-review-payment"><span>审核</span>${reviewBadge(review)}<span>付款</span>${paymentBadge(o.paymentStatus)}</div>`,
+        `<div class="ops-review-payment"><span>审核</span>${reviewBadge(review)}<span>付款</span>${orderPaymentBadge(o)}</div>`,
         `<div class="order-state-stack">${fulfillmentBadge(o)}${logisticsBadge(o)}</div><small>${tracking}</small>${orderFulfillmentRoute(o) !== "warehouse" ? status(fulfillmentSourceLabel(o),"blue") : ""}`,
         `${refund}${refundNotePreview(o)}`,
         `<div class="order-next-step">${status(next.label, next.tone)}<div class="inline-actions"><button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看明细</button><button class="action-button secondary" data-view-payment-proofs="${esc(o.orderNo)}">付款凭证</button><button class="action-button secondary" data-edit-operations-order="${esc(o.orderNo)}">修改订单</button>${!isVoidedOrder(o) ? `<button class="action-button secondary" data-fulfillment-source="${esc(o.orderNo)}">发货来源</button>` : ""}${action}</div></div>`,
@@ -2424,6 +2437,7 @@ function distributorHome() {
     financial = FinancialReporting.totals(FinancialReporting.records({orders:groups.flat()})),
     confirmedGroups = groups.filter(g=>g[0].orderReviewStatus === "已确认" && !g.some(isVoidedOrder)),
     distributorCost = financial.distributorCost,
+    creditDebt = outstandingCredit(distributorProfile().name, {includeShippingGuarantees:false}),
     payable = groups
       .filter((g) => !g[0].fxPending && g[0].paymentStatus === "待付款")
       .reduce(
@@ -2445,7 +2459,7 @@ function distributorHome() {
           g[0].settlementStatus === "待返款",
       )
       .reduce((n, g) => n + Math.max(0, codCalc(g).refund), 0);
-  return `${distributorHeader("我的业务中心", `${distributorProfile().company} · ${periodLabel()}`, `<button class="primary-button" data-page="2">＋ 导入新订单</button>`)}<div class="distributor-identity"><div><span>分销商编号</span><strong>${distributorProfile().id}</strong></div><div><span>可经营品类</span><strong>${(distributorProfile().visibleCategories || []).join(" / ")}</strong></div><div><span>未结算代收总额度</span><strong>${distributorProfile().allowCod ? money(distributorProfile().codOutstandingLimit) : "未开通"}</strong></div><div><span>账户状态</span>${status(distributorProfile().status, "green")}</div></div><div class="metric-grid distributor-financial-overview">${collectionTotalMetric(confirmedGroups, financial.codCollected)}${metric("商品与物流成本", money(distributorCost), `商品采购 ${money(financial.paidProducts)} · 操作费 ${money(financial.paidOperation)} · 物流 ${money(financial.paidLogisticsCharge)} · 手续费 ${money(financial.fees)}`, "−")}${metric("订单数量", groups.length, "当前筛选周期", "⇄")}${metric("待支付采购款", money(payable), "提交付款凭证后由运营审核", "$")}${metric("付款审核中", review, "等待运营确认", "…", review ? "warn" : "up")}${metric("待结算代收款", money(refund), "运营付款审核通过后计入", "↩", refund ? "warn" : "up")}</div><div class="metric-grid distributor-workflow-overview">${metric("待冲抵负余额", money(outstandingCredit(distributorProfile().name)), "后续代收待返款自动冲抵", "−", outstandingCredit(distributorProfile().name) ? "warn" : "up")}${metric("待履约订单", shipping, "已付款、待采购或待发货", "⇢")}${metric("已发货", groups.filter((g) => ["已发货", "已签收"].includes(g[0].fulfillmentStatus)).length, "可查看物流跟踪号", "✓", "up")}${metric("可购 SKU", db.skus.filter((s) => (distributorProfile().visibleCategories || []).includes(s.category)).length, "显示专属分销价格", "▤")}${metric("返款待确认", groups.filter((g) => g[0].settlementStatus === "运营已返款").length, "确认到账后交易完成", "!", "warn")}</div>${panel("近期订单", "订单、付款、履约与代收结算分别跟踪", distributorOrdersTable(sortedDistributorOrders().slice(0, 5)))}`;
+  return `${distributorHeader("我的业务中心", `${distributorProfile().company} · ${periodLabel()}`, `<button class="primary-button" data-page="2">＋ 导入新订单</button>`)}<div class="distributor-identity"><div><span>分销商编号</span><strong>${distributorProfile().id}</strong></div><div><span>可经营品类</span><strong>${(distributorProfile().visibleCategories || []).join(" / ")}</strong></div><div><span>未结算代收总额度</span><strong>${distributorProfile().allowCod ? money(distributorProfile().codOutstandingLimit) : "未开通"}</strong></div><div><span>账户状态</span>${status(distributorProfile().status, "green")}</div></div><div class="metric-grid distributor-financial-overview">${collectionTotalMetric(confirmedGroups, financial.codCollected)}${metric("商品与物流成本", money(distributorCost), `商品采购 ${money(financial.paidProducts)} · 操作费 ${money(financial.paidOperation)} · 物流 ${money(financial.paidLogisticsCharge)} · 手续费 ${money(financial.fees)}`, "−")}${metric("订单数量", groups.length, "当前筛选周期", "⇄")}${metric("待支付采购款", money(payable), "提交付款凭证后由运营审核", "$")}${metric("付款审核中", review, "等待运营确认", "…", review ? "warn" : "up")}${metric("待结算代收款", money(refund), "运营付款审核通过后计入", "↩", refund ? "warn" : "up")}</div><div class="metric-grid distributor-workflow-overview">${metric("待冲抵负余额", money(creditDebt), "后续代收待返款自动冲抵", "−", creditDebt ? "warn" : "up")}${metric("待履约订单", shipping, "已付款、待采购或待发货", "⇢")}${metric("已发货", groups.filter((g) => ["已发货", "已签收"].includes(g[0].fulfillmentStatus)).length, "可查看物流跟踪号", "✓", "up")}${metric("可购 SKU", db.skus.filter((s) => (distributorProfile().visibleCategories || []).includes(s.category)).length, "显示专属分销价格", "▤")}${metric("返款待确认", groups.filter((g) => g[0].settlementStatus === "运营已返款").length, "确认到账后交易完成", "!", "warn")}</div>${panel("近期订单", "订单、付款、履约与代收结算分别跟踪", distributorOrdersTable(sortedDistributorOrders().slice(0, 5)))}`;
 }
 function distributorProductClassifications() {
   if(currentDistCategory==='ALL')return [];
@@ -2851,6 +2865,8 @@ function distributorOrderNextStep(o) {
     return { label: "需修改订单", tone: "red", flow: "mine" };
   if (review === "待运营审核")
     return { label: "待运营审核", tone: "blue", flow: "review" };
+  if (o.guaranteeStatus === "已担保" && o.settlementStatus === "代收待到账")
+    return {label:"提交代收资料",tone:"amber",flow:"mine"};
   if (o.paymentStatus === "待补差额")
     return { label: "补付代收差额", tone: "amber", flow: "mine" };
   if (o.paymentStatus === "付款异常")
@@ -2869,6 +2885,8 @@ function distributorOrderNextStep(o) {
     return { label: "确认返款到账", tone: "amber", flow: "mine" };
   if (o.cod && o.settlementStatus === "分销商已确认")
     return { label: "已完成", tone: "green", flow: "complete" };
+  if (o.fulfillmentStatus === "已签收" && Number(o.creditDebt)>0)
+    return {label:"待冲抵授信",tone:"amber",flow:"refund"};
   if (o.fulfillmentStatus === "待采购")
     return { label: "待采购", tone: "amber", flow: "fulfillment" };
   if (["已锁库", "待发货", "待锁库"].includes(o.fulfillmentStatus))
@@ -2982,9 +3000,10 @@ function distributorOrdersTable(groups) {
           review === "审核驳回" && o.paymentStatus === "待付款"
             ? `<div class="inline-actions"><button class="action-button" data-edit-rejected-order="${esc(o.orderNo)}">修改</button><button class="action-button danger" data-delete-rejected-order="${esc(o.orderNo)}">删除</button></div>`
             : review === "已确认" &&
-                ["待付款", "待补差额", "付款异常"].includes(o.paymentStatus) &&
+                (["待付款", "待补差额", "付款异常"].includes(o.paymentStatus) ||
+                  (o.guaranteeStatus === "已担保" && o.settlementStatus === "代收待到账")) &&
                 (!o.cancellationStatus || o.cancellationStatus === "已驳回")
-              ? `<button class="action-button" data-distributor-pay="${esc(o.orderNo)}">${o.cod ? "提交代收资料" : "提交付款凭证"}</button>`
+              ? `<button class="action-button" data-distributor-pay="${esc(o.orderNo)}">${o.paymentStatus==="待补差额" ? "补付代收差额" : o.cod ? "提交代收资料" : "提交付款凭证"}</button>`
               : o.cod && o.settlementStatus === "运营已返款"
                 ? `<button class="action-button" data-confirm-refund="${esc(o.orderNo)}">确认到账</button>`
                 : "",
@@ -3008,7 +3027,7 @@ function distributorOrdersTable(groups) {
         items,
         fees,
         reviewBadge(review),
-        paymentBadge(o.paymentStatus),
+        orderPaymentBadge(o),
         fulfillmentBadge(o),
         `${logisticsBadge(o)}${tracking}`,
         `<div class="order-next-step">${status(next.label, next.tone)}<div class="inline-actions"><button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看明细</button>${action}${cancelAction}</div></div>`,
@@ -3198,7 +3217,7 @@ function distributorPaymentPage() {
   const groups = sortedDistributorOrders().filter(
     (g) =>
       !isVoidedOrder(g[0]) &&
-      ["待付款", "审核中", "付款异常", "已付款"].includes(
+      ["待付款", "审核中", "付款异常", "待补差额", "已付款"].includes(
         g[0].paymentStatus,
       ),
   );
@@ -3222,11 +3241,11 @@ function distributorPaymentPage() {
           record = financialRows([g])[0],
           due = record?.receivable || 0,
           action =
-            ["待付款", "付款异常"].includes(o.paymentStatus) ||
+            ["待付款", "付款异常", "待补差额"].includes(o.paymentStatus) ||
             (o.cod &&
               o.guaranteeStatus === "已担保" &&
               o.settlementStatus === "代收待到账")
-            ? `<button class="action-button" data-distributor-pay="${esc(o.orderNo)}">提交付款</button>`
+            ? `<button class="action-button" data-distributor-pay="${esc(o.orderNo)}">${o.paymentStatus==="待补差额" ? "补付代收差额" : o.cod ? "提交代收资料" : "提交付款"}</button>`
             : `<button class="action-button secondary" disabled>${o.paymentStatus === "审核中" ? "等待审核" : "已确认"}</button>`;
         return [
           o.orderNo,
@@ -3235,7 +3254,7 @@ function distributorPaymentPage() {
           money(due),
           o.paidAmount ? money(o.paidAmount) : "—",
           o.paymentMethod || "—",
-          paymentBadge(o.paymentStatus),
+          orderPaymentBadge(o),
           o.reviewNote || "—",
           action,
         ];
@@ -3308,8 +3327,9 @@ function financeGroups(filter = () => true) {
   return orderGroups(db.orders).filter(g=>(currentCustomer === "ALL" || g[0].distributor === currentCustomer) && !g.some(isVoidedOrder) && g[0].orderReviewStatus === "已确认" && g.some(o=>allowed.has(o.sku)) && inPeriod(g[0].date) && filter(g[0]));
 }
 function financeNumbers() {
-  const groups=financeGroups(), f=FinancialReporting.totals(financialRows(groups));
-  return {...f,groups,paid:groups.filter(g=>g[0].paymentStatus === "已付款"),revenue:f.receivable,shippingIncome:f.operation+f.logisticsCharge,shippingCost:f.logistics,
+  const groups=financeGroups(), records=financialRows(groups), f=FinancialReporting.totals(records);
+  const ready=new Set(records.filter(r=>r.receiptsComplete).map(r=>r.orderNo));
+  return {...f,groups,unreconciled:groups.filter(g=>ready.has(g[0].orderNo) && !g[0].financeReconciled).length,revenue:f.receivable,shippingIncome:f.operation+f.logisticsCharge,shippingCost:f.logistics,
     refundLiability:groups.filter(g=>g[0].cod && ["待返款","运营已返款","返款异常"].includes(g[0].settlementStatus)).reduce((n,g)=>n+Math.max(0,codCalc(g).refund),0)};
 }
 function canFinanceReviewRefund(o) {
@@ -3322,12 +3342,13 @@ function financeHome() {
         g[0].paymentStatus === "付款异常" ||
         g[0].settlementStatus === "返款异常",
     ).length,
-    unreconciled = f.paid.filter((g) => !g[0].financeReconciled).length,
+    unreconciled = f.unreconciled,
     refundReview = f.groups.filter(g => canFinanceReviewRefund(g[0])).length;
   return `${financeHeader("财务控制中心", `${periodLabel()} · 财务负责复核、对账和报表，不替代运营付款审核。`, `<button class="primary-button" data-export-finance="summary">⇩ 导出财务明细</button>`)}${financeFxPanel()}<div class="finance-principle"><strong>资金口径</strong><span>代收货款不计入公司营业收入</span><span>应返分销商金额计入代收负债</span><span>成本＝采购价＋物流＋手续费；取消订单不计入</span></div><div class="metric-grid finance-metrics">${metric("订单总应收", money(f.revenue), `剩余应收 ${money(f.remaining)}`, "$")}${metric("商品与物流成本", f.incomplete ? "待核对" : money(f.totalCost), `采购 ${money(f.productCost)} · 物流 ${money(f.shippingCost)} · 手续费 ${money(f.fees)}`, "−")}${metric("预计公司利润", f.incomplete ? "待核对" : money(f.profit), financeProfitBreakdown(f), "↗", f.profit >= 0 ? "up" : "warn")}${collectionTotalMetric(f.groups, f.codCollected)}</div><div class="metric-grid">${metric("待返代收负债", money(f.refundLiability), "尚未由分销商确认", "↩", "warn")}${metric("待完成对账", unreconciled, "运营已确认、财务未对账", "✓", unreconciled ? "warn" : "up")}${metric("待复核返款", refundReview, "运营已返款、等待财务复核", "…", refundReview ? "warn" : "up")}${metric("异常事项", exceptions, "付款或返款差异", "!", exceptions ? "warn" : "up")}</div><div class="content-grid">${financeReceiptPanel(true)}${panel("财务待办", "所有金额状态保留独立审计轨迹", `<div class="quick-grid"><button data-page="1"><strong>收款对账</strong><span>${unreconciled} 笔待财务确认</span></button><button data-page="2"><strong>代收资金</strong><span>查看代收资产与负债</span></button><button data-page="3"><strong>返款复核</strong><span>${refundReview} 笔待复核</span></button><button data-page="6"><strong>异常与审计</strong><span>${exceptions} 个异常事项</span></button></div>`)}</div>`;
 }
 function financeReceiptPanel(compact = false) {
-  const groups = financeGroups((o) => o.paymentStatus === "已付款");
+  const groups = financeGroups(o => o.paymentStatus === "已付款" || o.guaranteeStatus === "已担保" || o.paymentReview === "cod_verified");
+  const receipts = new Map(financialRows(groups).map(r=>[r.orderNo,r]));
   return panel(
     compact ? "近期收款对账" : "收款对账",
     compact
@@ -3339,7 +3360,10 @@ function financeReceiptPanel(compact = false) {
         "日期",
         "分销商",
         "应收金额",
+        "已核实收款",
+        "余额抵扣",
         "已结算金额",
+        "剩余应收",
         "付款方式",
         "流水号",
         "付款/代收凭证",
@@ -3349,24 +3373,26 @@ function financeReceiptPanel(compact = false) {
       ],
       groups.map((g) => {
         const o = g[0],
-          record = financialRows([g])[0],
+          record = receipts.get(o.orderNo),
           due = record?.receivable || 0,
-          action = o.financeReconciled
-            ? `<button class="action-button secondary" disabled>已对账</button>`
-            : `<button class="action-button" data-reconcile="${esc(o.orderNo)}">确认对账</button>`;
+          label = record?.receiptsComplete ? (o.financeReconciled ? "已对账" : "待对账") :
+            o.guaranteeStatus === "已担保" ? "待核实代收" : o.creditDebt ? "待冲抵授信" : "待补差额",
+          action = label === "待对账" ? `<button class="action-button" data-reconcile="${esc(o.orderNo)}">确认对账</button>` :
+            `<button class="action-button secondary" disabled>${label}</button>`;
         return [
           o.orderNo,
           o.date,
           o.distributor,
           money(due),
+          money(record?.cashReceived || 0),
+          money(record?.balanceSettled || 0),
           money(record?.settled || 0),
+          money(record?.remaining || 0),
           o.paymentMethod || "—",
-          o.paymentReference || "—",
-          proofActions(o),
+          [o.paymentReference || o.settlementRecordId,o.supplementReference].filter(Boolean).map(esc).join("<br>") || "—",
+          proofActions(o) + (o.supplementProofKey ? `<small>补差额凭证</small>${proofActions({paymentProofKey:o.supplementProofKey,paymentProof:o.supplementProof})}` : ""),
           `${o.reviewedBy || "运营"}<br><small>${o.reviewedAt || "—"}</small>`,
-          o.financeReconciled
-            ? status("已对账", "green")
-            : status("待对账", "amber"),
+          status(label,label==="已对账" ? "green" : "amber"),
           action,
         ];
       }),
@@ -6002,7 +6028,7 @@ function openPaymentDrawerV44(orderNo) {
       )
       .join(""),
     codBlock = o.cod
-      ? `<div class="cod-card"><div class="cod-title"><strong>代收货款返款计算</strong>${status("需要返款", "amber")}</div><label>代收方式<select id="collection-method" data-order="${esc(orderNo)}">${Object.entries(
+      ? `<div class="cod-card"><div class="cod-title"><strong>代收货款返款计算</strong>${status(c.grossRefund<0 ? "需补差额" : "预计应返", "amber")}</div><label>代收方式<select id="collection-method" data-order="${esc(orderNo)}">${Object.entries(
           collectionMethods,
         )
           .map(
@@ -6016,7 +6042,7 @@ function openPaymentDrawerV44(orderNo) {
   showDrawer(
     "PAYMENT REVIEW",
     `付款审核 · ${o.orderNo}`,
-    `<div class="drawer-section"><h4>分销商与收件人</h4><div class="detail-row"><span>分销商</span><strong>${esc(o.distributor)}</strong></div><div class="detail-row"><span>收件人</span><strong>${esc(o.recipientName || "—")}</strong></div><div class="address-block">${esc(o.address1 || "")}${o.address2 ? `<br>${esc(o.address2)}` : ""}<br>${esc(o.city || "")}, ${esc(o.state || "")} ${esc(o.postalCode || "")}<br>${esc(o.country || "")}</div></div><div class="drawer-section"><h4>SKU 明细与分销金额</h4>${itemRows}</div><div class="payment-amounts"><label>订单应核销<input value="${due.toFixed(2)}" disabled></label><label>${o.cod ? "代收抵扣" : "实际付款"}<input id="paid-amount" type="number" step="0.01" value="${(o.cod ? Number(o.supplementProofKey ? o.supplementAmount : due) : Number(o.paidAmount ?? due)).toFixed(2)}"></label></div><div class="payment-amounts"><label>${o.cod ? "结算方式" : "采购付款方式"}<select id="payment-method"><option ${o.paymentMethod === "代收货款抵扣" ? "selected" : ""}>代收货款抵扣</option><option ${o.paymentMethod === "PayPal" ? "selected" : ""}>PayPal</option><option ${o.paymentMethod === "Zelle" ? "selected" : ""}>Zelle</option><option ${o.paymentMethod === "Bank Transfer" ? "selected" : ""}>Bank Transfer</option></select></label><label>${o.cod ? "代收流水号" : "交易流水号"}<input id="payment-reference" value="${esc(o.supplementProofKey ? o.supplementReference : o.paymentReference || "")}" readonly></label></div><input id="payment-proof" type="hidden" value="${esc(o.paymentProof || "")}">${orderPaymentProofs(o)}${codBlock}${o.cod && c.refund < 0 && !o.supplementProofKey && o.paymentStatus !== "待补差额" ? `<div class="validation-alert">代收差额 ${money(Math.abs(c.refund))}。审核时优先使用同一分销商的可用待返余额。仅对抵扣后的剩余差额执行补付或授信。</div><label>差额处理<select id="cod-shortfall-mode"><option value="topup">分销商补付剩余差额后发货</option><option value="credit">剩余差额授信后进入履约</option></select></label><small>该分销商差额授信额度 ${money(db.customers.find((x) => x.name === o.distributor)?.codShortfallCreditLimit || 0)}；授信需填写审核备注。</small>` : ""}<label>运营审核备注<textarea id="review-note" placeholder="付款差异、手续费调整或驳回原因必须填写"></textarea></label><div class="drawer-actions"><button class="reject" data-payment="reject" data-key="${esc(orderNo)}">驳回付款</button><button class="approve" data-payment="approve" data-key="${esc(orderNo)}">确认已付款</button></div>`,
+    `<div class="drawer-section"><h4>分销商与收件人</h4><div class="detail-row"><span>分销商</span><strong>${esc(o.distributor)}</strong></div><div class="detail-row"><span>收件人</span><strong>${esc(o.recipientName || "—")}</strong></div><div class="address-block">${esc(o.address1 || "")}${o.address2 ? `<br>${esc(o.address2)}` : ""}<br>${esc(o.city || "")}, ${esc(o.state || "")} ${esc(o.postalCode || "")}<br>${esc(o.country || "")}</div></div><div class="drawer-section"><h4>SKU 明细与分销金额</h4>${itemRows}</div><div class="payment-amounts"><label>订单应核销<input value="${due.toFixed(2)}" disabled></label><label>${o.supplementProofKey ? "核实补款金额" : o.cod ? "核实代收金额" : "实际付款"}<input id="paid-amount" type="number" step="0.01" value="${(o.cod ? Number(o.supplementProofKey ? o.supplementAmount : due) : Number(o.paidAmount ?? due)).toFixed(2)}"></label></div><div class="payment-amounts"><label>${o.cod ? "结算方式" : "采购付款方式"}<select id="payment-method"><option ${(o.supplementProofKey ? o.supplementMethod : o.paymentMethod) === "代收货款抵扣" ? "selected" : ""}>代收货款抵扣</option><option ${(o.supplementProofKey ? o.supplementMethod : o.paymentMethod) === "PayPal" ? "selected" : ""}>PayPal</option><option ${(o.supplementProofKey ? o.supplementMethod : o.paymentMethod) === "Zelle" ? "selected" : ""}>Zelle</option><option ${(o.supplementProofKey ? o.supplementMethod : o.paymentMethod) === "Bank Transfer" ? "selected" : ""}>Bank Transfer</option></select></label><label>${o.supplementProofKey ? "补款流水号" : o.cod ? "代收流水号" : "交易流水号"}<input id="payment-reference" value="${esc(o.supplementProofKey ? o.supplementReference : o.paymentReference || "")}" readonly></label></div><input id="payment-proof" type="hidden" value="${esc(o.paymentProof || "")}">${orderPaymentProofs(o)}${codBlock}${o.cod && c.refund < 0 && !o.supplementProofKey && o.paymentStatus !== "待补差额" ? `<div class="validation-alert">代收差额 ${money(Math.abs(c.refund))}。审核时优先使用同一分销商的可用待返余额。仅对抵扣后的剩余差额执行补付或授信。</div><label>差额处理<select id="cod-shortfall-mode"><option value="topup">分销商补付剩余差额</option><option value="credit">对剩余差额使用授信</option></select></label><small>该分销商差额授信额度 ${money(db.customers.find((x) => x.name === o.distributor)?.codShortfallCreditLimit || 0)}；授信需填写审核备注。</small>` : ""}<label>运营审核备注<textarea id="review-note" placeholder="付款差异、手续费调整或驳回原因必须填写"></textarea></label><div class="drawer-actions"><button class="reject" data-payment="reject" data-key="${esc(orderNo)}">驳回付款</button><button class="approve" data-payment="approve" data-key="${esc(orderNo)}">确认已付款</button></div>`,
   );
   if (o.cod && !o.supplementProofKey) {
     const referenceInput = byId("payment-reference"),
@@ -6347,6 +6373,10 @@ byId("action-drawer").addEventListener("change", (e) => {
       fixed = +byId("fixed-fee").value || 0;
     return updateCollectionFee(orderNo, method, rate, fixed);
   }
+});
+byId("action-drawer").addEventListener("click", (e) => {
+  const order = e.target.closest("[data-funding-order]");
+  if (order) openOrderDetail(order.dataset.fundingOrder);
 });
 byId("action-drawer").addEventListener("input", (e) => {
   if (e.target.classList.contains("single-sku")) updateSingleSkuHint(e.target);
@@ -6820,6 +6850,28 @@ function refundRecordDetail(o) {
   if (!o.refundNote && !o.refundReference && o.actualRefundAmount === undefined) return "";
   return `<div class="drawer-section"><h4>返款记录</h4><div class="purchase-summary-grid"><div><span>返款方式</span><strong>${esc(o.refundMethod || "—")}</strong></div><div><span>返款流水号</span><strong data-i18n-raw>${esc(o.refundReference || "—")}</strong></div><div><span>办理人</span><strong data-i18n-raw>${esc(o.refundedBy || "—")}</strong></div><div><span>办理时间</span><strong>${esc(o.refundedAt || "—")}</strong></div></div><h4>返款说明</h4><div class="refund-note-full" data-i18n-raw>${esc(o.refundNote || "未填写返款说明")}</div>${o.refundIssue ? `<h4>问题说明</h4><div class="refund-note-full" data-i18n-raw>${esc(o.refundIssue)}</div>` : ""}</div>`;
 }
+function codFundingDetail(o,orders) {
+  const rows=[];
+  const row=(label,value)=>`<div class="detail-row"><span>${label}</span><strong>${value}</strong></div>`;
+  if (o.guaranteeStatus) {
+    rows.push(row("发货担保",`${esc(o.guaranteeMode==="credit" ? "授信担保" : "余额担保")} · ${esc(o.guaranteeStatus)} · ${money(o.guaranteeAmount)}`));
+    if(o.guaranteeReleasedAt) rows.push(row("担保释放时间",esc(o.guaranteeReleasedAt)));
+  }
+  const link=(no,amount)=>`<button class="action-button secondary" data-funding-order="${esc(no)}">${esc(no)}</button> ${money(amount)}`;
+  for (const entry of o.codShortfallBalanceSources || []) rows.push(row("抵扣来源",link(entry.orderNo,entry.amount)));
+  if (Number(o.balanceAppliedOut)>0) {
+    const seen=new Set();
+    for (const target of orders) {
+      if(target.distributor!==o.distributor || seen.has(target.orderNo) || isVoidedOrder(target)) continue;
+      seen.add(target.orderNo);
+      const applied=[...(target.codShortfallBalanceSources || []),...(target.refundBalanceSources || [])]
+        .filter(entry=>entry.orderNo===o.orderNo).reduce((sum,entry)=>sum+Number(entry.amount),0);
+      if (applied) rows.push(row("抵扣订单",link(target.orderNo,applied)));
+    }
+  }
+  if(o.supplementReference) rows.push(row("补款流水号",esc(o.supplementReference)));
+  return rows.join("");
+}
 function codOrderDetail(lines) {
   const o = lines[0],
     c = codCalc(lines),
@@ -6830,7 +6882,7 @@ function codOrderDetail(lines) {
       o.actualRefundAmount !== undefined
         ? `<div class="formula-row"><span>运营实际返款</span><strong>${money(o.actualRefundAmount)}</strong></div>`
         : "";
-  return `<div class="drawer-section"><h4>代收结算明细</h4><div class="purchase-summary-grid"><div><span>代收方式</span><strong>${esc(o.collectionMethod || "—")}</strong></div><div><span>手续费规则</span><strong>${rule}</strong></div><div><span>结算状态</span><strong>${esc(o.settlementStatus || "—")}</strong></div><div><span>代收流水号</span><strong>${esc(o.paymentReference || "—")}</strong></div></div><div class="cod-card purchase-cost-summary"><div class="formula-row"><span>代收金额</span><strong>${money(c.collected)}</strong></div><div class="formula-row"><span>扣除订单费用</span><strong>− ${money(charges.total)}</strong></div><div class="formula-row"><span>代收手续费</span><strong>− ${money(c.fee)}</strong></div><div class="formula-row"><span>${c.grossRefund < 0 ? "代收资金缺口" : "抵扣前应返金额"}</span><strong>${money(Math.abs(c.grossRefund))}</strong></div><div class="formula-row"><span>已用于其他订单抵扣</span><strong>− ${money(c.applied)}</strong></div>${c.returnedCollateral ? `<div class="formula-row"><span>退回的担保余额</span><strong>+ ${money(c.returnedCollateral)}</strong></div>` : ""}${o.codShortfall ? `<div class="formula-row"><span>补付金额</span><strong>${money(o.codShortfallPaid || 0)}</strong></div><div class="formula-row"><span>已由其他待返抵扣</span><strong>${money(o.codShortfallCovered || 0)}</strong></div><div class="formula-row"><span>待冲抵负余额</span><strong>${money(o.creditDebt || 0)}</strong></div>` : ""}${actual}<div class="formula-total"><span>${summary[0]}</span><strong>${money(summary[1])}</strong></div></div></div>`;
+  return `<div class="drawer-section"><h4>代收结算明细</h4><div class="purchase-summary-grid"><div><span>代收方式</span><strong>${esc(o.collectionMethod || "—")}</strong></div><div><span>手续费规则</span><strong>${rule}</strong></div><div><span>结算状态</span><strong>${esc(o.settlementStatus || "—")}</strong></div><div><span>代收流水号</span><strong>${esc(o.paymentReference || "—")}</strong></div></div><div class="cod-card purchase-cost-summary"><div class="formula-row"><span>代收金额</span><strong>${money(c.collected)}</strong></div><div class="formula-row"><span>扣除订单费用</span><strong>− ${money(charges.total)}</strong></div><div class="formula-row"><span>代收手续费</span><strong>− ${money(c.fee)}</strong></div><div class="formula-row"><span>${c.grossRefund < 0 ? "代收资金缺口" : "抵扣前应返金额"}</span><strong>${money(Math.abs(c.grossRefund))}</strong></div><div class="formula-row"><span>已用于其他订单抵扣</span><strong>− ${money(c.applied)}</strong></div>${c.returnedCollateral ? `<div class="formula-row"><span>退回的担保余额</span><strong>+ ${money(c.returnedCollateral)}</strong></div>` : ""}${o.codShortfall ? `<div class="formula-row"><span>补付金额</span><strong>${money(o.codShortfallPaid || 0)}</strong></div><div class="formula-row"><span>已由其他待返抵扣</span><strong>${money(o.codShortfallCovered || 0)}</strong></div><div class="formula-row"><span>待冲抵负余额</span><strong>${money(o.creditDebt || 0)}</strong></div>` : ""}${codFundingDetail(o,db.orders)}${actual}<div class="formula-total"><span>${summary[0]}</span><strong>${money(summary[1])}</strong></div></div></div>`;
 }
 function openOrderDetail(orderNo) {
   const lines = db.orders.filter((o) => o.orderNo === orderNo),
@@ -7215,7 +7267,7 @@ decidePayment = async function (orderNo, approved) {
   else if (o?.paymentStatus === "待补差额")
     toast(`代收已核实，待分销商补付 ${money(o.paymentDue ?? o.codShortfall ?? 0)}`);
   else if (o?.cod && o.settlementStatus === "无需返款")
-    toast("代收差额已处理，订单进入履约");
+    toast("代收差额已处理");
   else
     toast(
       o?.cod
@@ -7260,7 +7312,7 @@ openDistributorPayment = function (orderNo) {
   showDrawer(
     "COD TOP UP",
     `补付代收差额 · ${orderNo}`,
-    `<div class="drawer-section"><div class="detail-row"><span>代收款已核实</span><strong>${money(o.collectionAmount)}</strong></div><div class="formula-total"><span>需补付差额</span><strong>${money(remaining)}</strong></div><p class="drawer-help">补付审核通过后才能进入履约。</p></div><div class="payment-amounts"><label>补付金额<input id="dist-paid-amount" type="number" min="0" step="0.01" value="${remaining.toFixed(2)}"></label><label>补付方式<select id="dist-payment-method"><option>PayPal</option><option>Zelle</option><option>Bank Transfer</option></select></label></div><label>补付流水号<input id="dist-payment-reference" placeholder="必填"></label>${paymentProofPicker("补付凭证")}<label>备注<textarea id="dist-payment-note"></textarea></label><div class="drawer-actions one"><button class="approve" data-submit-distributor-payment="${esc(orderNo)}">提交补付凭证</button></div>`,
+    `<div class="drawer-section"><div class="detail-row"><span>代收款已核实</span><strong>${money(o.collectionAmount)}</strong></div><div class="formula-total"><span>需补付差额</span><strong>${money(remaining)}</strong></div><p class="drawer-help">补款审核通过后计入已结算金额。</p></div><div class="payment-amounts"><label>补付金额<input id="dist-paid-amount" type="number" min="0" step="0.01" value="${remaining.toFixed(2)}"></label><label>补付方式<select id="dist-payment-method"><option>PayPal</option><option>Zelle</option><option>Bank Transfer</option></select></label></div><label>补付流水号<input id="dist-payment-reference" placeholder="必填"></label>${paymentProofPicker("补付凭证")}<label>备注<textarea id="dist-payment-note"></textarea></label><div class="drawer-actions one"><button class="approve" data-submit-distributor-payment="${esc(orderNo)}">提交补付凭证</button></div>`,
   );
 };
 const normalSubmitDistributorPayment = submitDistributorPayment;

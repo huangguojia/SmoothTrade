@@ -1,6 +1,6 @@
 // Shared reporting rules. Source orders and payment/refund transactions are never rewritten.
 const FinancialReporting = (() => {
-  const ruleVersion = 160;
+  const ruleVersion = 161;
   const n = v => Number.isFinite(Number(v)) ? Number(v) : 0;
   const money = v => Math.round((n(v) + Number.EPSILON) * 100) / 100;
   const present = v => v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v));
@@ -13,7 +13,8 @@ const FinancialReporting = (() => {
     for (const [sources, shortfall] of [[h.codShortfallBalanceSources,true],[h.refundBalanceSources,false]]) {
       for (const entry of sources || []) {
         const source = orders.find(x => x.orderNo === entry.orderNo && x.distributor === h.distributor);
-        if (!source || source.orderNo === h.orderNo || voided(source) || source.settlementStatus !== '待返款') continue;
+        if (!source || source.orderNo === h.orderNo || voided(source)) continue;
+        if (source.settlementStatus !== '待返款' && !(source.refundSettledByBalance && source.settlementStatus === '无需返款')) continue;
         const key = JSON.stringify([source.orderNo,shortfall]);
         const held = available.get(key) ?? (shortfall ? n(source.codShortfallBalanceAppliedOut) : money(n(source.balanceAppliedOut)-n(source.codShortfallBalanceAppliedOut)));
         const amount = money(Math.min(held,n(entry.amount),unresolved));
@@ -55,13 +56,15 @@ const FinancialReporting = (() => {
       const fee = h.cod ? money(present(h.collectionFee) && codVerified ? h.collectionFee : n(h.collectionAmount)*n(h.feeRate)/100+n(h.fixedFee)) : 0;
       // Existing COD rules charge the collection fee to the distributor. Show both sides.
       const baseReceivable=money(products+operation+logisticsCharge), receivable=money(baseReceivable+fee);
-      const offsets=Math.max(0,n(h.refundBalanceUsed));
+      const heldBalance=h.guaranteeStatus==='已担保' ? n(h.guaranteeBalanceUsed) : 0;
+      const offsets=Math.max(0,money(n(h.refundBalanceUsed)-heldBalance));
       let cash=0;
       if(h.cod && codVerified) cash=n(h.collectionAmount)+n(h.codShortfallPaid);
       else if(!h.cod && (h.paymentReview==='approved' || (h.paymentStatus==='已付款' && h.reviewedAt))) cash=n(h.paidAmount);
       const settled=money(Math.min(receivable,Math.max(0,cash+offsets)));
       const remaining=money(Math.max(0,receivable-settled));
-      const costRecognized=eligible && h.paymentStatus==='已付款' && remaining===0 && (!h.cod || codVerified);
+      const receiptsComplete=eligible && h.paymentStatus==='已付款' && remaining===0 && (!h.cod || (codVerified && h.guaranteeStatus!=='已担保'));
+      const costRecognized=receiptsComplete;
       const productCost = costRecognized ? money(lines.reduce((sum,o)=> {
         let unit, source;
         if(['sku_purchase_price_locked','supplier_purchase_price_locked'].includes(o.purchasePriceSource) && present(o.purchasePriceSnapshot)) {
@@ -78,7 +81,8 @@ const FinancialReporting = (() => {
       },0)) : 0;
       const incomplete=costRecognized && issues.some(x=>/^(缺少采购价|缺少采购汇率|不支持采购币种)/.test(x));
       if(!costRecognized){issues.length=0;issues.push('未付款，不计成本及利润');}
-      return {orderNo:h.orderNo,distributor:h.distributor,date:h.date,eligible,costRecognized,ruleVersion,
+      return {orderNo:h.orderNo,distributor:h.distributor,date:h.date,eligible,costRecognized,receiptsComplete,ruleVersion,
+        cashReceived:money(cash),balanceSettled:offsets,
         products,operation,logisticsCharge,feeIncome:fee,receivable,settled,remaining,
         productCost,logistics:costRecognized?logistics:0,fees:costRecognized?fee:0,totalCost:costRecognized?money(productCost+logistics+fee):0,
         profit:!costRecognized||incomplete?null:money(receivable-productCost-logistics-fee),incomplete,
