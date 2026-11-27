@@ -1,0 +1,20 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const worker=fs.readFileSync('worker/index.js','utf8'),app=fs.readFileSync('src/app.js','utf8');
+assert.equal(worker.slice(0,worker.indexOf('async function updateCategoryFees')),app.slice(0,app.indexOf('function orderCategoryFees')+worker.indexOf('async function updateCategoryFees')));
+const c=vm.createContext({console,Date,crypto:require('crypto').webcrypto,structuredClone,Request,Response,Headers,Uint8Array,TextEncoder});vm.runInContext(worker.split('export default {')[0].replace('__HTML__','""').replace('__CSS__','""').replace('__APP__','""'),c);
+let state={skus:[{sku:'S',category:'Stamps'},{sku:'V',category:'Other'}],categories:['Stamps','Other'],customers:[],orders:[{orderNo:'OLD',operationFeeSnapshot:3,logisticsFeeSnapshot:20}],purchases:[]},version=1,writes=0;const customer={warehouseProfit:3,logisticsFee:20};
+const env={DB:{prepare(sql){return {sql,bind(...p){this.p=p;return this},async first(){return {payload:JSON.stringify(state),version}}}},async batch(s){assert.equal(s.length,4);assert.equal(s[0].p[3],version);state=JSON.parse(s[0].p[0]);version++;writes++;return [{meta:{changes:1}}]}}};
+(async()=>{
+assert.equal(c.orderCategoryFees(state,customer,['S']).logistics,20);
+const body={category:'Stamps',expected:null,settings:{operation:1,logistics:5},reason:'Configured'};
+assert.equal((await c.updateCategoryFees(env,{role:'operations'},body)).status,403);
+assert.equal((await c.updateCategoryFees(env,{role:'admin'},{...body,settings:{operation:-1,logistics:5}})).status,422);
+assert.equal((await c.updateCategoryFees(env,{role:'admin',username:'admin'},body)).ok,true);assert.equal(writes,1);
+assert.equal(state.orders[0].logisticsFeeSnapshot,20);
+assert.equal(c.orderCategoryFees(state,customer,[{sku:'S',qty:100},{sku:'S',qty:2}]).operation,1);
+assert.equal(c.orderCategoryFees(state,customer,['S','V']).logistics,20);
+assert.equal((await c.updateCategoryFees(env,{role:'admin'},body)).status,409);assert.equal(writes,1);
+state.categoryFees.Other={operation:8,logistics:2,currency:'USD'};const mixed=c.orderCategoryFees(state,customer,['S','V']);assert.equal(mixed.operation,8);assert.equal(mixed.logistics,5);
+state.categoryFees.Stamps={operation:0,logistics:0,currency:'USD'};assert.equal(c.orderCategoryFees(state,customer,['S']).logistics,0);
+console.log('PASS category override, fallback, zero fees, mixed categories maximum, no quantity multiplication, admin-only settings, validation, concurrent conflict and unchanged historical fees');
+})().catch(e=>{console.error(e);process.exitCode=1});

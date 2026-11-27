@@ -1,0 +1,27 @@
+import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+const root=new URL("../",import.meta.url),output=new URL("../dist/",import.meta.url);
+await rm(output,{recursive:true,force:true});await mkdir(new URL("server/",output),{recursive:true});
+const [html,css,app,worker]=await Promise.all(["src/index.html","src/styles.css","src/app.js","worker/index.js"].map(x=>readFile(new URL(x,root),"utf8")));
+const template=await readFile(new URL("src/order-template.js",root),"utf8");
+const localeRows=(await readFile(new URL("src/locales/catalog.tsv",root),"utf8")).trim().split("\n").map(line=>line.split("\t"));
+const catalogs={en:{},es:{},"zh-TW":JSON.parse(await readFile(new URL("src/locales/zh-TW.json",root),"utf8"))};
+for(const [source,en,es] of localeRows){if(!source||!en||!es)throw new Error(`Incomplete locale: ${source}`);catalogs.en[source]=en;catalogs.es[source]=es;}
+const i18n=(await readFile(new URL("src/i18n.js",root),"utf8")).replace("__LOCALE_CATALOGS__",()=>JSON.stringify(catalogs));
+const quoteHistoryWorker=await readFile(new URL("worker/quote-history.js",root),"utf8");
+const historyUi=await readFile(new URL("src/quote-history.js",root),"utf8");
+const customerQuote=await readFile(new URL("src/customer-quote.js",root),"utf8");
+const skuImport=await readFile(new URL('src/sku-import.js',root),'utf8');
+const finance=await readFile(new URL("shared/finance.js",root),"utf8");
+const quotation=await readFile(new URL("shared/quotation.js",root),"utf8");
+const settlementWorker=await readFile(new URL('worker/supplier-settlements.js',root),'utf8');
+const settlementUi=await readFile(new URL('src/supplier-settlements.js',root),'utf8');
+const supplierPricesWorker=await readFile(new URL("worker/supplier-prices.js",root),"utf8");
+const supplierFinanceWorker=await readFile(new URL("worker/supplier-finance.js",root),"utf8");
+const supplierWorker=await readFile(new URL('worker/suppliers.js',root),'utf8');
+const supplierUi=await readFile(new URL('src/suppliers.js',root),'utf8');
+const statePatch=await readFile(new URL("shared/state-patch.js",root),"utf8");
+const bundled=(statePatch+"\n"+settlementWorker+"\n"+supplierPricesWorker+"\n"+supplierFinanceWorker+"\n"+supplierWorker+"\n"+quotation+"\n"+finance+"\n"+quoteHistoryWorker+"\n"+worker).replace("__HTML__",()=>JSON.stringify(html)).replace("__CSS__",()=>JSON.stringify(css)).replace("__APP__",()=>JSON.stringify(statePatch+"\n"+quotation+"\n"+i18n+"\n"+finance+"\n"+app+"\n"+template+"\n"+skuImport+"\n"+customerQuote+"\n"+historyUi+"\n"+supplierUi+"\n"+settlementUi));
+await writeFile(new URL("server/index.js",output),bundled);
+await mkdir(new URL(".openai/",output),{recursive:true});await cp(new URL(".openai/hosting.json",root),new URL(".openai/hosting.json",output));
+await cp(new URL("drizzle/",root),new URL("drizzle/",output),{recursive:true});
+console.log("Built ProfitFlow Sites backend with D1 migrations");

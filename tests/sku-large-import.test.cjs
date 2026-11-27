@@ -1,0 +1,21 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const c=vm.createContext({console,Date,crypto:require('crypto').webcrypto,Request,Response,Headers,Blob,File,Uint8Array,DataView,TextDecoder,TextEncoder,DecompressionStream,structuredClone,normalizedHeader:s=>String(s||'').toLowerCase()});
+vm.runInContext(fs.readFileSync('worker/index.js','utf8').split('export default {')[0].replace('__HTML__','""').replace('__CSS__','""').replace('__APP__','""'),c);
+vm.runInContext(fs.readFileSync('src/sku-import.js','utf8'),c);
+const GB=1024**3,MB=1024**2;let writes=0;
+const rows=Array.from({length:205},(_,i)=>({sku:'LARGE'+i,name:'Large image',category:'C',currency:'CNY',channel1:18,customerPrice:30,expected:null,imageField:'image'+i,imageKey:'sku-images/staged-'+String(i).padStart(36,'0')}));
+let over=false;
+const env={FILES:{async head(key){const i=Number(key.split('staged-')[1]);return {size:i===204?4*MB+(over?1:0):5*MB,httpMetadata:{contentType:'image/png'},customMetadata:{owner:'ops',stagedAt:String(Date.now()),originalName:'a.png'}}}},DB:{prepare(){return {bind(...p){this.p=p;return this},async first(){return {payload:JSON.stringify({skus:[],categories:['C'],assignedCategories:['C'],customers:[],orders:[],purchases:[]}),version:1}}}},async batch(){writes++;return [{meta:{changes:1}}]}}};
+const req=()=>new Request('https://test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rows})});
+(async()=>{
+ over=true;let r=await c.importSkuApi(req(),env,{role:'operations',username:'ops',categories:['C']});assert.equal(r.status,422);assert.match((await r.json()).error,/1GB/);assert.equal(writes,0);
+ over=false;r=await c.importSkuApi(req(),env,{role:'operations',username:'ops',categories:['C']});assert.equal(r.status,200);assert.equal((await r.json()).images,205);assert.equal(writes,1);
+ await assert.rejects(c.importSkuWorkbook({size:GB+1}),/1GB/);
+ const source=new Blob([fs.readFileSync('tests/fixtures/sku-incell-wps.xlsx')]);source.arrayBuffer=()=>{throw Error('Full workbook read forbidden');};
+ const zip=await c.skuZipEntries(source),matrix=[['SKU','','','','','','','产品图片'],[],['A','','','','','','','#VALUE!'],['B','','','','','','','#VALUE!']];
+ let mediaReads=0;const read=zip.read;zip.read=async name=>{if(name.includes('/media/'))mediaReads++;return read(name);};
+ const lazy=await c.extractSkuImages(zip,matrix,true);assert.equal(lazy.size,2);assert.equal(mediaReads,0);assert.equal((await lazy.get('A').load()).size,8);assert.equal(mediaReads,1);
+ const light=await c.skuZipEntries(await c.skuWorkbookData(zip));assert(!light.names.some(n=>n.includes('/media/')));assert(light.names.includes('xl/workbook.xml'));
+ for(const name of light.names)assert.deepEqual(Array.from(await light.read(name)),Array.from(await zip.read(name)));
+ console.log('PASS 1GB staged image total accepted; 1GB+1 rejected before writes; oversized workbook rejected; file sliced, media lazy-loaded, XML-only workbook preserved');
+})().catch(e=>{console.error(e);process.exitCode=1});

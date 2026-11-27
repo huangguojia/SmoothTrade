@@ -1,0 +1,34 @@
+# 依赖
+node_modules/
+
+# 构建产物
+dist/
+*.tar.gz
+*.tsbuildinfo
+
+# 本地备份 / 临时文件
+*.bak
+*.orig
+*.log
+.DS_Store
+
+# 环境与密钥
+.env
+.env.*
+!.env.example
+.dev.vars
+.wrangler/
+
+# 本地数据库与业务数据
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+data/
+uploads/
+files/
+
+# 编辑器
+.idea/
+.vscode/
