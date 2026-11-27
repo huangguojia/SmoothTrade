@@ -1163,14 +1163,33 @@ function paymentBadge(v) {
             : "gray",
   );
 }
-function fulfillmentBadge(v) {
+function orderFulfillmentRoute(o) {
+  if (o.fulfillmentMode === "supplier") return "supplier";
+  if (o.fulfillmentSource !== "external") return "warehouse";
+  if (!o.fulfillmentMode && ["品类绑定供应商直发", "供应商直接发货"].includes(o.fulfillmentSourceReason)) return "supplier";
+  return "external";
+}
+function fulfillmentSourceLabel(o) {
+  return { warehouse:"本仓发货", supplier:"供应商直发", external:"其他渠道发货" }[orderFulfillmentRoute(o)];
+}
+function fulfillmentDisplayStatus(o) {
+  const route = orderFulfillmentRoute(o);
+  if (route !== "warehouse") {
+    if (o.fulfillmentStatus === "待锁库") return "待放行";
+    if (["已锁库", "待发货"].includes(o.fulfillmentStatus))
+      return route === "supplier" ? "待供应商发货" : "待外部发货";
+  }
+  return o.fulfillmentStatus;
+}
+function fulfillmentBadge(o) {
+  const v = fulfillmentDisplayStatus(o);
   return status(
     v,
     v === "已签收"
       ? "green"
       : v === "已发货"
         ? "purple"
-        : ["已锁库", "待发货"].includes(v)
+        : ["已锁库", "待发货", "待供应商发货", "待外部发货"].includes(v)
           ? "blue"
           : v === "待采购"
             ? "amber"
@@ -2122,6 +2141,8 @@ function operationsOrderNextStep(o) {
     return { label: "返款异常待处理", tone: "red", flow: "exception" };
   if (o.fulfillmentStatus === "待采购")
     return { label: "待采购入库", tone: "amber", flow: "fulfillment" };
+  if (orderFulfillmentRoute(o) === "supplier" && !["已发货", "已签收"].includes(o.fulfillmentStatus))
+    return { label: "待供应商发货", tone: "amber", flow: "fulfillment" };
   if (!o.trackingNo)
     return { label: "待上传物流", tone: "amber", flow: "fulfillment" };
   if (o.fulfillmentStatus !== "已签收")
@@ -2130,7 +2151,7 @@ function operationsOrderNextStep(o) {
     return { label: "待运营返款", tone: "amber", flow: "refund" };
   if (o.cod && o.settlementStatus === "运营已返款")
     return { label: "待分销商确认返款", tone: "blue", flow: "refund" };
-  return { label: "交易完成", tone: "green", flow: "complete" };
+  return { label: orderFulfillmentRoute(o) === "supplier" ? "履约完成" : "交易完成", tone: "green", flow: "complete" };
 }
 function sortedOperationsOrders() {
   const allowed = new Set(visibleSkus().map((s) => s.sku));
@@ -2233,10 +2254,10 @@ function operationsOrdersTable(groups) {
                         ? ""
                         : o.fulfillmentStatus === "待采购"
                           ? ""
+                          : orderFulfillmentRoute(o) === "supplier" && !["已发货", "已签收"].includes(o.fulfillmentStatus)
+                            ? `<button class="action-button" data-upload-tracking="${esc(o.orderNo)}">跟进直发物流</button>`
                           : !o.trackingNo
                             ? `<button class="action-button" data-upload-tracking="${esc(o.orderNo)}">上传物流</button>`
-                            : o.fulfillmentMode==='supplier'&&o.fulfillmentStatus!=='已发货'&&o.fulfillmentStatus!=='已签收'
-                              ? `<button class="action-button" data-upload-tracking="${esc(o.orderNo)}">核实物流</button>`
                             : o.fulfillmentStatus !== "已签收"
                               ? `<button class="action-button" data-confirm-delivery="${esc(o.orderNo)}">确认签收</button>`
                               : o.cod &&
@@ -2251,7 +2272,7 @@ function operationsOrdersTable(groups) {
         orderSkuPreview(g),
         fees,
         `<div class="ops-review-payment"><span>审核</span>${reviewBadge(review)}<span>付款</span>${paymentBadge(o.paymentStatus)}</div>`,
-        `<div class="order-state-stack">${fulfillmentBadge(o.fulfillmentStatus)}${logisticsBadge(o)}</div><small>${tracking}</small>${o.fulfillmentSource === "external" ? status(o.fulfillmentMode==='supplier'?"供应商直发":"其他渠道发货","blue") : ""}`,
+        `<div class="order-state-stack">${fulfillmentBadge(o)}${logisticsBadge(o)}</div><small>${tracking}</small>${orderFulfillmentRoute(o) !== "warehouse" ? status(fulfillmentSourceLabel(o),"blue") : ""}`,
         `${refund}${refundNotePreview(o)}`,
         `<div class="order-next-step">${status(next.label, next.tone)}<div class="inline-actions"><button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看明细</button><button class="action-button secondary" data-view-payment-proofs="${esc(o.orderNo)}">付款凭证</button><button class="action-button secondary" data-edit-operations-order="${esc(o.orderNo)}">修改订单</button>${!isVoidedOrder(o) ? `<button class="action-button secondary" data-fulfillment-source="${esc(o.orderNo)}">发货来源</button>` : ""}${action}</div></div>`,
       ];
@@ -2441,7 +2462,7 @@ function distributorProductResults() {
       const available = inv[s.sku]?.available || 0,
         label =
           available <= 0
-            ? status("需采购", "amber")
+            ? status("本仓无现货，可下单", "amber")
             : available <= s.lowStock
               ? status("库存紧张", "amber")
               : status("可下单", "green");
@@ -2483,7 +2504,7 @@ function distributorProfitCalculator() {
         return `<div class="profit-line"><div><strong>${esc(sku)}</strong><small>${esc(product?.name || "")}</small></div><span>${money(price, product?.currency)}</span><input type="text" inputmode="numeric" pattern="[0-9]{1,4}" maxlength="4" value="${Number(qty)}" data-profit-qty="${esc(sku)}" aria-label="${esc(sku)} 数量"><b>${money(price * Number(qty), product?.currency)}</b><button data-profit-remove="${esc(sku)}" aria-label="移除 ${esc(sku)}">×</button></div>`;
       })
       .join("");
-  return `<section class="panel profit-trial-panel"><div class="panel-head"><div><span class="eyebrow">PROFIT CALCULATOR</span><h3>订单利润试算</h3><div class="history-quick-actions"><button class="action-button secondary" data-save-trial-history="1">保存试算</button><button class="action-button secondary" data-history-open="1">历史试算与报价</button></div><p>收入、操作费和收款手续费以 USD 计算；商品单价按 SKU 币种显示</p></div></div><div class="profit-trial-body">${fxCompactBar()}<div class="profit-editor"><div class="profit-lines">${lines || '<div class="profit-empty">从左侧选择 SKU 加入试算</div>'}</div><div class="profit-input-grid"><label>向客户收取货款（USD）<input id="profit-goods-income" type="number" min="0" step="0.01" value="${Number(profitTrial.goodsIncome || 0)}"></label><label>向客户收取运费（USD）<input id="profit-shipping-income" type="number" min="0" step="0.01" value="${Number(profitTrial.shippingIncome || 0)}"></label><label>操作费用（含物流）<input id="profit-operation-fee" type="number" min="0" step="0.01" value="${n.operation.toFixed(2)}"><small>默认带入当前分销商操作费</small></label><label>收款手续费率（%）<input id="profit-fee-rate" type="number" min="0" max="100" step="0.01" value="${Number(profitTrial.feeRate || 0)}"><small>输入对应代收方式的手续费比例</small></label></div></div><div class="profit-summary"><div><span>订单总收入</span><strong id="profit-total-income">${money(n.income)}</strong></div><div><span>商品采购成本</span><strong id="profit-product-cost">${n.needsFx ? "等待有效汇率" : money(n.productCost)}</strong></div><div><span>操作费用</span><strong id="profit-operation-display">${money(n.operation)}</strong></div><div><span>收款手续费</span><strong id="profit-fee-display">${money(n.fee)}</strong></div><div class="profit-result"><span>预计订单利润</span><strong id="profit-result">${n.needsFx ? "等待有效汇率" : money(n.profit)}</strong><small id="profit-margin">${n.needsFx ? "人民币商品须获取有效汇率后计算" : `利润率 ${n.margin.toFixed(1)}%`}</small></div></div><div class="profit-output-actions"><button class="primary-button secondary-primary" data-customer-quote="1" ${Object.keys(profitTrial.items).length ? "" : "disabled"}>生成英文报价单</button><button class="primary-button profit-create-order" data-create-from-trial="1" ${Object.keys(profitTrial.items).length ? "" : "disabled"}>按试算商品创建订单</button></div><p class="profit-formula">预计利润 = 订单总收入 − 商品采购成本 − 操作费用 − 收款手续费</p></div></section>`;
+  return `<section class="panel profit-trial-panel"><div class="panel-head"><div><span class="eyebrow">PROFIT CALCULATOR</span><h3>订单利润试算</h3><div class="history-quick-actions"><button class="action-button secondary" data-save-trial-history="1">保存试算</button><button class="action-button secondary" data-history-open="1">历史试算与报价</button></div><p>收入、操作费和收款手续费以 USD 计算；商品单价按 SKU 币种显示</p></div></div><div class="profit-trial-body">${fxCompactBar()}<div class="profit-editor"><div class="profit-lines">${lines || '<div class="profit-empty">在商品列表中点击“试算”添加 SKU</div>'}</div><div class="profit-input-grid"><label>向客户收取货款（USD）<input id="profit-goods-income" type="number" min="0" step="0.01" value="${Number(profitTrial.goodsIncome || 0)}"></label><label>向客户收取运费（USD）<input id="profit-shipping-income" type="number" min="0" step="0.01" value="${Number(profitTrial.shippingIncome || 0)}"></label><label>操作费用（含物流）<input id="profit-operation-fee" type="number" min="0" step="0.01" value="${n.operation.toFixed(2)}"><small>默认带入当前分销商操作费</small></label><label>收款手续费率（%）<input id="profit-fee-rate" type="number" min="0" max="100" step="0.01" value="${Number(profitTrial.feeRate || 0)}"><small>输入对应代收方式的手续费比例</small></label></div></div><div class="profit-summary"><div><span>订单总收入</span><strong id="profit-total-income">${money(n.income)}</strong></div><div><span>商品采购成本</span><strong id="profit-product-cost">${n.needsFx ? "等待有效汇率" : money(n.productCost)}</strong></div><div><span>操作费用</span><strong id="profit-operation-display">${money(n.operation)}</strong></div><div><span>收款手续费</span><strong id="profit-fee-display">${money(n.fee)}</strong></div><div class="profit-result"><span>预计订单利润</span><strong id="profit-result">${n.needsFx ? "等待有效汇率" : money(n.profit)}</strong><small id="profit-margin">${n.needsFx ? "人民币商品须获取有效汇率后计算" : `利润率 ${n.margin.toFixed(1)}%`}</small></div></div><div class="profit-output-actions"><button class="primary-button secondary-primary" data-customer-quote="1" ${Object.keys(profitTrial.items).length ? "" : "disabled"}>生成英文报价单</button><button class="primary-button profit-create-order" data-create-from-trial="1" ${Object.keys(profitTrial.items).length ? "" : "disabled"}>按试算商品创建订单</button></div><p class="profit-formula">预计利润 = 订单总收入 − 商品采购成本 − 操作费用 − 收款手续费</p></div></section>`;
 }
 function distributorProducts() {
   const p = distributorProfile(),
@@ -2491,7 +2512,7 @@ function distributorProducts() {
     labels = distributorProductClassifications();
   if(!labels.includes(distProductClass))distProductClass='';
   const actions = `<label class="sku-price-filter">筛选 SKU<input id="dist-product-search" type="search" value="${esc(distProductSearch)}" placeholder="输入 SKU 或产品名称"></label><label class="category-price-filter">商品品类<select id="dist-category-filter">${categories.map((c) => `<option value="${esc(c)}" ${c === currentDistCategory ? "selected" : ""}>${c === "ALL" ? "全部授权品类" : esc(c)}</option>`).join("")}</select></label><label class="classification-price-filter">商品分类<select id="dist-class-filter" ${labels.length?'':'disabled'}><option value="">${labels.length?'全部分类':''}</option>${labels.map(c=>`<option value="${esc(c)}" ${c===distProductClass?'selected':''}>${esc(c)}</option>`).join('')}</select></label><button class="action-button secondary" data-clear-product-filters="1" ${distProductSearch||distProductClass||currentDistCategory!=='ALL'?'':'disabled'}>重置</button><button class="action-button secondary" data-export-price-list="1">⇩ 下载筛选结果</button>`;
-  return `${distributorHeader("商品与专属价格", "按 SKU、品类或分类筛选，点击“试算”加入右侧利润计算。", actions, false)}<div id="dist-product-results">${distributorProductResults()}</div>`;
+  return `${distributorHeader("商品与专属价格", "按 SKU、品类或分类筛选，点击“试算”计算利润。", actions, false)}<div id="dist-product-results">${distributorProductResults()}</div>`;
 }
 function exportDistributorPriceList() {
   const p = distributorProfile(),
@@ -2513,7 +2534,7 @@ function exportDistributorPriceList() {
     const available = inv[s.sku]?.available || 0,
       supply =
         available <= 0
-          ? "需采购"
+          ? "本仓无现货，可下单"
           : available <= s.lowStock
             ? "库存紧张"
             : "可下单";
@@ -2834,7 +2855,7 @@ function distributorOrderNextStep(o) {
   if (o.fulfillmentStatus === "待采购")
     return { label: "待采购", tone: "amber", flow: "fulfillment" };
   if (["已锁库", "待发货", "待锁库"].includes(o.fulfillmentStatus))
-    return { label: "待运营发货", tone: "blue", flow: "fulfillment" };
+    return { label: orderFulfillmentRoute(o) === "warehouse" ? "待运营发货" : fulfillmentDisplayStatus(o), tone: "blue", flow: "fulfillment" };
   if (o.cod && o.settlementStatus === "待返款")
     return { label: "待运营返款", tone: "amber", flow: "refund" };
   if (o.fulfillmentStatus === "已发货")
@@ -2971,7 +2992,7 @@ function distributorOrdersTable(groups) {
         fees,
         reviewBadge(review),
         paymentBadge(o.paymentStatus),
-        fulfillmentBadge(o.fulfillmentStatus),
+        fulfillmentBadge(o),
         `${logisticsBadge(o)}${tracking}`,
         `<div class="order-next-step">${status(next.label, next.tone)}<div class="inline-actions"><button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看明细</button>${action}${cancelAction}</div></div>`,
       ];
@@ -5175,7 +5196,7 @@ function exportOrders(scope) {
       o.cod ? Number(o.collectionAmount || 0).toFixed(2) : "",
       o.orderStatus,
       o.paymentStatus,
-      o.fulfillmentStatus,
+      fulfillmentDisplayStatus(o),
       o.settlementStatus,
       o.carrier || "",
       o.trackingNo || "",
@@ -5975,7 +5996,7 @@ function openPaymentDrawerV44(orderNo) {
   showDrawer(
     "PAYMENT REVIEW",
     `付款审核 · ${o.orderNo}`,
-    `<div class="drawer-section"><h4>分销商与收件人</h4><div class="detail-row"><span>分销商</span><strong>${esc(o.distributor)}</strong></div><div class="detail-row"><span>收件人</span><strong>${esc(o.recipientName || "—")}</strong></div><div class="address-block">${esc(o.address1 || "")}${o.address2 ? `<br>${esc(o.address2)}` : ""}<br>${esc(o.city || "")}, ${esc(o.state || "")} ${esc(o.postalCode || "")}<br>${esc(o.country || "")}</div></div><div class="drawer-section"><h4>SKU 明细与分销金额</h4>${itemRows}</div><div class="payment-amounts"><label>订单应核销<input value="${due.toFixed(2)}" disabled></label><label>${o.cod ? "代收抵扣" : "实际付款"}<input id="paid-amount" type="number" step="0.01" value="${(o.cod ? Number(o.supplementProofKey ? o.supplementAmount : due) : Number(o.paidAmount ?? due)).toFixed(2)}"></label></div><div class="payment-amounts"><label>${o.cod ? "结算方式" : "采购付款方式"}<select id="payment-method"><option ${o.paymentMethod === "代收货款抵扣" ? "selected" : ""}>代收货款抵扣</option><option ${o.paymentMethod === "PayPal" ? "selected" : ""}>PayPal</option><option ${o.paymentMethod === "Zelle" ? "selected" : ""}>Zelle</option><option ${o.paymentMethod === "Bank Transfer" ? "selected" : ""}>Bank Transfer</option></select></label><label>${o.cod ? "代收流水号" : "交易流水号"}<input id="payment-reference" value="${esc(o.supplementProofKey ? o.supplementReference : o.paymentReference || "")}" readonly></label></div><div class="drawer-section"><h4>${o.cod ? "代收凭证" : "付款凭证"}</h4><input id="payment-proof" type="hidden" value="${esc(o.paymentProof || "")}">${orderPaymentProofs(o)}</div>${codBlock}${o.cod && c.refund < 0 && !o.supplementProofKey && o.paymentStatus !== "待补差额" ? `<div class="validation-alert">代收差额 ${money(Math.abs(c.refund))}。审核时优先使用同一分销商的可用待返余额。仅对抵扣后的剩余差额执行补付或授信。</div><label>差额处理<select id="cod-shortfall-mode"><option value="topup">分销商补付剩余差额后发货</option><option value="credit">剩余差额授信后进入履约</option></select></label><small>该分销商差额授信额度 ${money(db.customers.find((x) => x.name === o.distributor)?.codShortfallCreditLimit || 0)}；授信需填写审核备注。</small>` : ""}<label>运营审核备注<textarea id="review-note" placeholder="付款差异、手续费调整或驳回原因必须填写"></textarea></label><div class="drawer-actions"><button class="reject" data-payment="reject" data-key="${esc(orderNo)}">驳回付款</button><button class="approve" data-payment="approve" data-key="${esc(orderNo)}">确认已付款</button></div>`,
+    `<div class="drawer-section"><h4>分销商与收件人</h4><div class="detail-row"><span>分销商</span><strong>${esc(o.distributor)}</strong></div><div class="detail-row"><span>收件人</span><strong>${esc(o.recipientName || "—")}</strong></div><div class="address-block">${esc(o.address1 || "")}${o.address2 ? `<br>${esc(o.address2)}` : ""}<br>${esc(o.city || "")}, ${esc(o.state || "")} ${esc(o.postalCode || "")}<br>${esc(o.country || "")}</div></div><div class="drawer-section"><h4>SKU 明细与分销金额</h4>${itemRows}</div><div class="payment-amounts"><label>订单应核销<input value="${due.toFixed(2)}" disabled></label><label>${o.cod ? "代收抵扣" : "实际付款"}<input id="paid-amount" type="number" step="0.01" value="${(o.cod ? Number(o.supplementProofKey ? o.supplementAmount : due) : Number(o.paidAmount ?? due)).toFixed(2)}"></label></div><div class="payment-amounts"><label>${o.cod ? "结算方式" : "采购付款方式"}<select id="payment-method"><option ${o.paymentMethod === "代收货款抵扣" ? "selected" : ""}>代收货款抵扣</option><option ${o.paymentMethod === "PayPal" ? "selected" : ""}>PayPal</option><option ${o.paymentMethod === "Zelle" ? "selected" : ""}>Zelle</option><option ${o.paymentMethod === "Bank Transfer" ? "selected" : ""}>Bank Transfer</option></select></label><label>${o.cod ? "代收流水号" : "交易流水号"}<input id="payment-reference" value="${esc(o.supplementProofKey ? o.supplementReference : o.paymentReference || "")}" readonly></label></div><input id="payment-proof" type="hidden" value="${esc(o.paymentProof || "")}">${orderPaymentProofs(o)}${codBlock}${o.cod && c.refund < 0 && !o.supplementProofKey && o.paymentStatus !== "待补差额" ? `<div class="validation-alert">代收差额 ${money(Math.abs(c.refund))}。审核时优先使用同一分销商的可用待返余额。仅对抵扣后的剩余差额执行补付或授信。</div><label>差额处理<select id="cod-shortfall-mode"><option value="topup">分销商补付剩余差额后发货</option><option value="credit">剩余差额授信后进入履约</option></select></label><small>该分销商差额授信额度 ${money(db.customers.find((x) => x.name === o.distributor)?.codShortfallCreditLimit || 0)}；授信需填写审核备注。</small>` : ""}<label>运营审核备注<textarea id="review-note" placeholder="付款差异、手续费调整或驳回原因必须填写"></textarea></label><div class="drawer-actions"><button class="reject" data-payment="reject" data-key="${esc(orderNo)}">驳回付款</button><button class="approve" data-payment="approve" data-key="${esc(orderNo)}">确认已付款</button></div>`,
   );
   if (o.cod && !o.supplementProofKey) {
     const referenceInput = byId("payment-reference"),
@@ -6816,7 +6837,7 @@ function openOrderDetail(orderNo) {
       })
       .join(
         "",
-      )}<div class="purchase-detail-empty hidden" id="order-detail-empty">没有匹配的 SKU</div></div></div></div><div class="cod-card purchase-cost-summary"><div class="formula-row"><span>商品金额</span><strong>${o.fxPending?"待核算":money(products)}</strong></div><div class="formula-row"><span>操作费</span><strong>${money(charges.operation)}</strong></div><div class="formula-row"><span>物流费</span><strong>${money(charges.logistics)}</strong></div><div class="formula-total"><span>订单费用合计</span><strong>${o.fxPending?"待核算":money(charges.total)}</strong></div></div>${o.cod && !o.fxPending ? codOrderDetail(lines) : ""}${orderFxDetail(lines)}${orderPaymentProofs(o)}${refundRecordDetail(o)}${cancellation}<div class="drawer-section"><h4>流程状态</h4><div class="purchase-summary-grid"><div><span>发货来源</span><strong>${o.fulfillmentMode==='supplier'?"供应商直发":o.fulfillmentSource === "external" ? "其他渠道发货" : "本仓发货"}</strong><small data-i18n-raw>${esc(o.fulfillmentSourceReason || "")}</small></div><div><span>订单审核</span><strong>${esc(orderReviewState(o))}</strong></div><div><span>付款</span><strong>${esc(o.paymentStatus || "—")}</strong></div><div><span>履约</span><strong>${esc(o.fulfillmentStatus || "—")}</strong></div><div><span>物流单号</span><strong>${esc(o.trackingNo || "—")}</strong></div></div></div>`,
+      )}<div class="purchase-detail-empty hidden" id="order-detail-empty">没有匹配的 SKU</div></div></div></div><div class="cod-card purchase-cost-summary"><div class="formula-row"><span>商品金额</span><strong>${o.fxPending?"待核算":money(products)}</strong></div><div class="formula-row"><span>操作费</span><strong>${money(charges.operation)}</strong></div><div class="formula-row"><span>物流费</span><strong>${money(charges.logistics)}</strong></div><div class="formula-total"><span>订单费用合计</span><strong>${o.fxPending?"待核算":money(charges.total)}</strong></div></div>${o.cod && !o.fxPending ? codOrderDetail(lines) : ""}${orderFxDetail(lines)}${orderPaymentProofs(o)}${refundRecordDetail(o)}${cancellation}<div class="drawer-section"><h4>流程状态</h4><div class="purchase-summary-grid"><div><span>发货来源</span><strong>${fulfillmentSourceLabel(o)}</strong><small data-i18n-raw>${esc(o.fulfillmentSourceReason || "")}</small></div><div><span>订单审核</span><strong>${esc(orderReviewState(o))}</strong></div><div><span>付款</span><strong>${esc(o.paymentStatus || "—")}</strong></div><div><span>履约</span><strong>${esc(fulfillmentDisplayStatus(o) || "—")}</strong></div><div><span>物流单号</span><strong>${esc(o.trackingNo || "—")}</strong></div></div></div>`,
   );
 }
 byId("workspace-content").addEventListener("click", (e) => {

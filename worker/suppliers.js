@@ -62,7 +62,7 @@ async function suppliersApi(req,env,u,url){
   if(await env.DB.prepare("SELECT id FROM supplier_tasks WHERE order_no=? AND status!='已撤回' LIMIT 1").bind(lines[0].orderNo).first())return json({error:'该订单已分配，请勿重复派单'},409);
   const bindings=await supplierCatalog(env,state),groups=new Map();
   for(const x of lines){const category=state.skus.find(s=>s.sku===x.sku)?.category,id=bindings.find(c=>c.sku===x.sku&&c.supplierStatus==='正常')?.supplierId;if(!id)return json({error:`品类 ${category||x.sku} 尚未绑定正常供应商`},422);if(!groups.has(id))groups.set(id,[]);groups.get(id).push(x);}
-  applyFulfillmentSource(lines,'external','供应商直接发货',u.username,stamp);
+  applyFulfillmentSource(lines,'external','供应商直接发货',u.username,stamp,'supplier');
   const writer=u.username+':supplier:'+crypto.randomUUID(),guard='EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)',args=[row.version+1,writer];
   const changes=[env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?').bind(JSON.stringify(state),stamp,writer,row.version)];
   for(const [id,items] of groups){const taskId=crypto.randomUUID();changes.push(env.DB.prepare('INSERT INTO supplier_tasks(id,order_no,supplier_id,payload,created_at,updated_at) SELECT ?,?,?,?,?,? WHERE '+guard).bind(taskId,lines[0].orderNo,id,JSON.stringify(supplierPublicPayload(state,items)),stamp,stamp,...args),supplierEvent(env,u,taskId,'分配直发任务','按品类分配；不扣本仓库存',stamp,guard,args));}

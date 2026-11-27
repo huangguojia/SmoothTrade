@@ -599,7 +599,7 @@ SKU 覆盖价	SKU price override	Precio personalizado por SKU
 下单与结算	Orders & settlements	Pedidos y liquidaciones
 主单、收件人和多 SKU 明细	Orders, recipients and multiple SKU lines	Pedidos, destinatarios y líneas de varios SKU
 也可以直接粘贴凭证	You can also paste proof directly	También puedes pegar el comprobante
-从左侧选择 SKU 加入试算	Select SKUs on the left to calculate profit	Selecciona SKU a la izquierda para calcular el beneficio
+在商品列表中点击“试算”添加 SKU	Select Calculate in the product list to add a SKU	Pulsa Calcular en la lista de productos para añadir un SKU
 代收不足授信额度	Collection shortfall credit limit	Límite de crédito para déficit de cobro
 代收信息	Collection details	Datos de cobro
 代收应返	Collection remittance due	Cobro pendiente de liquidar
@@ -1131,12 +1131,20 @@ SKU / 名称 / 规格 / 分类	SKU / name / specification / classification	SKU /
 例如：节日、纪念	e.g. holiday, commemorative	p. ej. festivo, conmemorativo
 试算	Calculate	Calcular
 商品分类	Product classification	Clasificación del producto
-按 SKU、品类或分类筛选，点击“试算”加入右侧利润计算。	Filter by SKU, category or classification, then select Calculate to add a product to the profit calculator.	Filtra por SKU, categoría o clasificación y pulsa Calcular para añadir el producto al cálculo de beneficios.
+按 SKU、品类或分类筛选，点击“试算”计算利润。	Filter by SKU, category or classification, then select Calculate to estimate profit.	Filtra por SKU, categoría o clasificación y pulsa Calcular para estimar el beneficio.
 五种工作台。	Five workspaces.	Cinco espacios de trabajo.
 分销、供应商、运营、财务和管理各自登录，只看到需要处理的数据和动作。	Dedicated workspaces for distributors, suppliers, operations, finance and administrators.	Espacios de trabajo para distribuidores, proveedores, operaciones, finanzas y administradores.
 供应商工作台	Supplier workspace	Portal del proveedor
 供应商管理	Supplier management	Gestión de proveedores
 供应商直发	Supplier direct shipping	Envío directo del proveedor
+本仓无现货，可下单	No warehouse stock, orders accepted	Sin existencias en almacén, se admiten pedidos
+待放行	Awaiting release	Pendiente de autorización
+待供应商发货	Awaiting supplier shipment	Pendiente de envío del proveedor
+待外部发货	Awaiting external shipment	Pendiente de envío externo
+跟进直发物流	Track supplier shipment	Consultar envío del proveedor
+履约完成	Fulfillment complete	Entrega completada
+结算单已更新。重新载入详情会清除未提交的内容。	The settlement has changed. Reloading the details will clear unsaved entries.	La liquidación ha cambiado. Al recargar los detalles se borrarán los datos sin guardar.
+重新载入详情	Reload details	Recargar detalles
 直发任务	Direct shipping tasks	Tareas de envío directo
 本仓可用库存	Available warehouse stock	Existencias disponibles en almacén
 待锁库需求	Awaiting reservation	Pendiente de reserva

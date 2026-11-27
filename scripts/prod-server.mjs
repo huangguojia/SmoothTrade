@@ -263,7 +263,7 @@ server.headersTimeout = 70_000;
 server.requestTimeout = 0;
 
 server.listen(PORT, HOST, () => {
-  log(`[boot] ProfitFlow 已监听 http://${HOST}:${PORT}  (启动耗时 ${Date.now() - t0}ms)`);
+  log(`[boot] ProfitFlow 已监听 http://${HOST}:${server.address().port}  (启动耗时 ${Date.now() - t0}ms)`);
 });
 
 const shutdown = (sig) => {

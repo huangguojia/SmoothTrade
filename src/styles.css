@@ -384,10 +384,13 @@ html:not([lang="zh-CN"]):not([lang="zh-TW"]) .drawer label{line-height:1.5}
 #workspace-content .profit-line{grid-template-columns:minmax(60px,1fr) 56px 48px 62px 26px;gap:5px;padding:7px}
 @media(min-width:901px){#workspace-content .product-profit-layout{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
 @media(min-width:721px) and (max-width:900px){
- #workspace-content .product-profit-layout{grid-template-columns:1fr;grid-template-rows:minmax(110px,.8fr) minmax(440px,1.2fr);gap:8px;overflow-y:auto}
- #workspace-content .product-catalog-panel,#workspace-content .profit-trial-panel{height:auto;min-height:0}
+ body.distributor-products-mode #workspace-content{display:block;overflow-y:auto}
+ #workspace-content #dist-product-results{height:auto;overflow:visible}
+ #workspace-content .product-profit-layout{display:flex;flex-direction:column;height:auto;gap:8px;overflow:visible}
+ #workspace-content .product-catalog-panel,#workspace-content .profit-trial-panel{flex:none;height:auto;min-height:0}
+ #dist-product-results .panel.product-catalog-panel>.scroll.product-catalog-scroll{flex:none;max-height:45vh;overflow-y:auto}
+ #workspace-content .profit-editor{flex:none;max-height:45vh;overflow-y:auto}
  #workspace-content .profit-trial-panel>.panel-head p{display:none}
- #workspace-content .product-catalog-scroll{max-height:none}
 }
 @media(max-height:700px){#workspace-content .profit-formula{display:none}#workspace-content .profit-input-grid{gap:6px;margin-top:7px}#workspace-content .profit-input-grid input{min-height:30px}#workspace-content .profit-trial-panel>.panel-head p{display:none}}
 @media(max-width:720px){.profit-editor{flex:1 1 0;max-height:none}.profit-trial-panel{height:560px;min-height:560px}.fx-compact{flex-wrap:wrap}.product-profit-layout{grid-template-columns:1fr}.profit-trial-panel{order:-1}}

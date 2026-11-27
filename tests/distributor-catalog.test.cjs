@@ -53,6 +53,24 @@ assert.equal(browser.effectivePrice('甲','加价'),12.5);
 assert.equal(browser.effectivePrice('甲','覆盖'),9);
 assert.equal(browser.effectivePrice('甲','默认'),22);
 
+vm.runInContext(block('orderFulfillmentRoute','logisticsBadge') + block('orderReviewState','openOrderReview') +
+  block('operationsOrderNextStep','sortedOperationsOrders') + block('distributorOrderNextStep','distributorOrderDate'), browser);
+const ready = {orderReviewStatus:'已确认', paymentStatus:'已付款', fulfillmentStatus:'已锁库'};
+const direct = {...ready, fulfillmentSource:'external', fulfillmentMode:'supplier'};
+const historical = {...ready, fulfillmentSource:'external', fulfillmentSourceReason:'品类绑定供应商直发'};
+const external = {...ready, fulfillmentSource:'external', fulfillmentMode:'external'};
+assert.equal(browser.fulfillmentDisplayStatus(ready),'已锁库');
+for (const o of [direct,historical]) {
+  assert.equal(browser.fulfillmentSourceLabel(o),'供应商直发');
+  assert.equal(browser.fulfillmentDisplayStatus(o),'待供应商发货');
+  assert.equal(browser.fulfillmentDisplayStatus({...o,fulfillmentStatus:'待锁库'}),'待放行');
+  assert.equal(browser.distributorOrderNextStep(o).label,'待供应商发货');
+  assert.equal(browser.operationsOrderNextStep({...o,trackingNo:'first-parcel'}).label,'待供应商发货');
+  assert.equal(browser.operationsOrderNextStep({...o,trackingNo:'all-parcels',fulfillmentStatus:'已签收'}).label,'履约完成');
+}
+assert.equal(browser.fulfillmentSourceLabel(external),'其他渠道发货');
+assert.equal(browser.fulfillmentDisplayStatus(external),'待外部发货');
+
 // Existing lines keep their original entitlement. New purchases need current authorization.
 const previous = structuredClone(state);
 previous.customers[0].visibleCategories.push('其他');

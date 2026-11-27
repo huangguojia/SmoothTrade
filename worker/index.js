@@ -1037,16 +1037,16 @@ function validateStockChange(state, previous = null) {
   }
   return errors;
 }
-function applyFulfillmentSource(lines, source, reason, username, stamp) {
+function applyFulfillmentSource(lines, source, reason, username, stamp, mode = source) {
   if (!["warehouse","external"].includes(source)) return "请选择有效发货来源";
   if (!String(reason || "").trim()) return "变更发货来源必须填写原因";
   for (const x of lines) Object.assign(x, {
-    fulfillmentSource: source, fulfillmentSourceReason: String(reason).trim(),
+    fulfillmentSource: source, fulfillmentMode: mode, fulfillmentSourceReason: String(reason).trim(),
     fulfillmentSourceUpdatedBy: username, fulfillmentSourceUpdatedAt: stamp,
   });
   // External fulfilment is still subject to payment/guarantee approval.
   if(source === "external") for(const x of lines)
-    if(x.fulfillmentStatus === "待采购" && x.paymentStatus === "已付款") x.fulfillmentStatus = "待发货";
+    if(["待采购","已锁库"].includes(x.fulfillmentStatus) && x.paymentStatus === "已付款") x.fulfillmentStatus = "待发货";
   return null;
 }
 function validate(state, previous = null) {
@@ -1469,6 +1469,7 @@ const orderEventSnapshot = (o) =>
     financeReconciled: !!o.financeReconciled,
     financeRefundReviewed: !!o.financeRefundReviewed,
     fulfillmentSource: o.fulfillmentSource || "warehouse",
+    fulfillmentMode: o.fulfillmentMode || "",
     fulfillmentSourceReason: o.fulfillmentSourceReason || "",
     guaranteeStatus: o.guaranteeStatus || "",
     guaranteeMode: o.guaranteeMode || "",
@@ -2254,9 +2255,18 @@ async function performOrderCollectionAction(env, u, action, body) {
       created.push({ orderNo, items: order.items.length });
     }
     try{for(const entry of created)await applyOrderFx(env,state,state.orders.filter(x=>x.orderNo===entry.orderNo));}catch(error){return {error:error.message,status:503};}
-    const supplierBindings=(await env.DB.prepare('SELECT category FROM supplier_categories').all()).results||[];
-    const supplierSkuBindings=(await env.DB.prepare('SELECT sku FROM supplier_sku_bindings').all()).results||[];
-    for(const entry of created)for(const x of state.orders.filter(x=>x.orderNo===entry.orderNo))if(supplierSkuBindings.some(b=>b.sku===x.sku)||supplierBindings.some(b=>b.category===state.skus.find(s=>s.sku===x.sku)?.category))applyFulfillmentSource([x],'external','品类绑定供应商直发',u.username,stamp);
+    const supplierBindings=(await env.DB.prepare("SELECT c.category FROM supplier_categories c JOIN supplier_accounts a ON a.id=c.supplier_id WHERE a.status='正常'").all()).results||[];
+    const supplierSkuBindings=(await env.DB.prepare("SELECT b.sku,a.status FROM supplier_sku_bindings b JOIN supplier_accounts a ON a.id=b.supplier_id").all()).results||[];
+    const directSkus = new Map(supplierSkuBindings.map(b => [b.sku,b.status === '正常']));
+    const directCategories = new Set(supplierBindings.map(b => b.category));
+    for (const entry of created) {
+      for (const line of state.orders.filter(x => x.orderNo === entry.orderNo)) {
+        const category = state.skus.find(s => s.sku === line.sku)?.category;
+        if (directSkus.get(line.sku) ?? directCategories.has(category)) {
+          applyFulfillmentSource([line], 'external', '品类绑定供应商直发', u.username, stamp, 'supplier');
+        }
+      }
+    }
     const errors = [...validate(state, JSON.parse(row.payload)), ...validateOrderStateMachine(state)];
     if (errors.length) return { error: errors[0], status: 422 };
     const label =
@@ -2595,8 +2605,7 @@ async function performOrderAction(env, u, orderNo, action, body) {
       if(u.role!=='operations')return {error:'仅运营可修改发货来源',status:403};
       if(!String(body.reason||'').trim())return {error:'请填写修改原因',status:422};
       try{supplierPlan=await prepareSupplierRouting(env,state,lines,u,body.source,body.assignments);}catch(e){return {error:e.message,status:409};}
-      const error=applyFulfillmentSource(lines,body.source==='supplier'?'external':body.source,body.reason,u.username,stamp);if(error)return {error,status:422};
-      for(const x of lines)x.fulfillmentMode=body.source;
+      const error=applyFulfillmentSource(lines,body.source==='supplier'?'external':body.source,body.reason,u.username,stamp,body.source);if(error)return {error,status:422};
       if(body.source==='supplier'){try{await applySupplierPurchaseCosts(env,lines);}catch(e){return {error:e.message,status:503};}}
       detail=body.source+'；'+body.reason;
     } else if (action === "review_order") {
@@ -2624,10 +2633,18 @@ async function performOrderAction(env, u, orderNo, action, body) {
         return { error: "操作费和物流费不能为负数", status: 422 };
       if (approved && expedited && !shippingFeeNote)
         return { error: "加急物流需要填写渠道或费用说明", status: 422 };
-      if(approved&&body.source){
-        try{supplierPlan=await prepareSupplierRouting(env,state,lines,u,body.source,body.assignments);}catch(e){return {error:e.message,status:409};}
-        applyFulfillmentSource(lines,body.source==='supplier'?'external':body.source,'运营审核确定发货安排',u.username,stamp);
-        for(const x of lines)x.fulfillmentMode=body.source;
+      const defaultDirect = lines.some(x => x.fulfillmentMode === 'supplier' || (!x.fulfillmentMode && x.fulfillmentSourceReason === '品类绑定供应商直发'));
+      const source = body.source || (defaultDirect ? 'supplier' : null);
+      if(approved && source){
+        try {
+          let assignments = body.assignments;
+          if (!body.source && !assignments) {
+            const catalog = await supplierCatalog(env,state);
+            assignments = lines.map(x => ({sku:x.sku, supplierId:catalog.find(p => p.sku === x.sku)?.supplierId, origin:x.supplierPurchaseSnapshot?.origin || '国内发货'}));
+          }
+          supplierPlan = await prepareSupplierRouting(env,state,lines,u,source,assignments);
+        } catch(e) { return {error:e.message,status:409}; }
+        applyFulfillmentSource(lines,source==='supplier'?'external':source,'运营审核确定发货安排',u.username,stamp,source);
       }
       if(approved){try{await applyOrderFx(env,state,lines,true,body.expectedFx);if(supplierPlan?.mode==='supplier')await applySupplierPurchaseCosts(env,lines);}catch(error){return {error:error.message,code:error.code,status:error.status||503};}}
       const inv = serverInventory(state),
@@ -3231,6 +3248,10 @@ async function performOrderAction(env, u, orderNo, action, body) {
       );
       detail = "返款金额、流水和凭证一致";
     } else return { error: "不支持的订单操作", status: 404 };
+    for (const line of lines) {
+      if (line.fulfillmentSource === 'external' && line.fulfillmentStatus === '已锁库')
+        line.fulfillmentStatus = '待发货';
+    }
     const labels = {
         correct_collection: "运营更正订单类型及代收资料",
         set_fulfillment_source: "运营修改发货来源",
