@@ -1013,18 +1013,14 @@ function codCalc(o) {
             (grossRefund < 0 ? Number(head.codShortfallCovered || 0) + Number(head.codShortfallPaid || 0) : 0)),
   };
 }
+function availableOrderRefund(lines) {
+  const eligible=lines.filter(h=>h.cod && !isVoidedOrder(h) && h.paymentStatus==='已付款' && h.cancellationStatus!=='待运营审核' &&
+    h.settlementStatus==='待返款');
+  return eligible.length ? Math.max(0,codCalc(eligible).refund) : 0;
+}
 function refundableBalance(customerName, excludeOrderNo = "") {
-  return orderGroups(
-    db.orders.filter(
-      (o) =>
-        o.distributor === customerName &&
-        o.cod &&
-        o.orderNo !== excludeOrderNo &&
-        !isVoidedOrder(o) &&
-        o.paymentStatus === "已付款" && o.cancellationStatus !== "待运营审核" &&
-        o.settlementStatus === "待返款",
-    ),
-  ).reduce((n, g) => n + Math.max(0, codCalc(g).refund), 0);
+  return orderGroups(db.orders.filter(o=>o.distributor===customerName && o.cod && o.orderNo!==excludeOrderNo))
+    .reduce((n,g)=>n+availableOrderRefund(g),0);
 }
 function applyRefundBalance(customerName, targetOrderNo, amount) {
   let remaining = Math.max(0, Number(amount || 0)),
@@ -2994,7 +2990,7 @@ function distributorOrdersTable(groups) {
         charges = orderCharges(g),
         fees = o.fxPending ? "汇率待更新 · 美元金额待核算" :
           review === "已确认"
-            ? `<strong>操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong><small>${o.expedited ? "加急物流 · " : ""}${o.cod ? codSettlementText(o,codCalc(g)) : `待返抵扣 ${money(o.refundBalanceUsed || 0)} · 负余额 ${money(o.creditDebt || 0)} · 剩余应付 ${money(o.paymentDue ?? charges.total)}`}</small>`
+            ? `<strong>操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong><small>${o.expedited ? "加急物流 · " : ""}${o.cod ? codSettlementText(o,codCalc(g)) : `待返抵扣 ${money(o.refundBalanceUsed || 0)} · 负余额 ${money(o.creditDebt || 0)} · 剩余应付 ${money(FinancialReporting.directRemaining(o,charges.total))}`}</small>`
             : `<strong>默认操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong><small>待运营审核，可按单修改</small>`,
         address = `${esc(o.address1 || "—")} ${esc(o.address2 || "")}<small>${esc(o.city || "")}, ${esc(o.state || "")} ${esc(o.postalCode || "")} ${esc(o.country || "")}</small>`,
         action =
@@ -3332,16 +3328,17 @@ function statementReference(r) {
   const raw=v=>v ? `<span data-i18n-raw>${esc(v)}</span>` : '';
   const ref=r.internalReference ? `<span>内部结算记录</span> ${raw(r.reference)}` : raw(r.reference);
   const line=/^refund:(\d+)$/.exec(r.key || '');
-  const registration=line ? `<span>原退款登记</span> #${Number(line[1])+1}` : '';
+  const slot=/^[a-zA-Z]+:(\d+)$/.exec(r.allocationKey || '');
+  const registration=line ? `<span>原退款登记</span> #${Number(line[1])+1}` : slot ? `<span>原抵扣明细</span> #${Number(slot[1])+1}` : '';
   return [registration,raw(r.method),ref,raw(r.voucher),line && raw(r.at)].filter(Boolean).join(' · ') || '—';
 }
 function statementStatus(r) {
   const history=(r.reviews || []).map(e=>{
-    const change=e.action==='source' ? `原缺少来源 ${money(e.beforeAmount)} · 补录抵扣来源 · ${esc(e.sourceOrderNo)} → ${esc(e.orderNo)} · ${money(e.amount)}` :
+    const change=e.action==='source' ? `${e.originalBooking ? '原始抵扣分配 #'+(Number(e.allocationKey.split(':')[1])+1) : '原缺少来源 '+money(e.beforeAmount)+' · 补录抵扣来源'} · ${esc(e.sourceOrderNo)} → ${esc(e.orderNo)} · ${money(e.amount)}` :
       e.action==='duplicate' ? `重复登记已排除 · ${esc(e.orderNo)} · 原退款登记 #${Number(e.key.slice(7))+1} · ${esc(e.original)} · ${money(e.amount)}` :
         `更正流水 · ${esc(e.orderNo)} · ${esc(e.original)} → ${esc(e.reference)} · ${money(e.amount)}`;
     const confirmed=e.confirmation, reversed=e.reversal;
-    return `<small>${change}</small><small>依据 · ${esc(e.evidence)} · ${esc(e.reason)}</small><small>${esc(e.by)} · ${esc(e.at)}</small>`+
+    return `<small>${change}</small>`+(e.originalBooking ? '' : `<small>依据 · ${esc(e.evidence)} · ${esc(e.reason)}</small><small>${esc(e.by)} · ${esc(e.at)}</small>`)+
       (confirmed ? `<small>对账确认 · ${esc(confirmed.by)} · ${esc(confirmed.at)}</small>` : '')+
       (reversed ? `<small>已撤销原处理 · ${esc(reversed.by)} · ${esc(reversed.at)}</small><small>撤销依据 · ${esc(reversed.evidence)} · ${esc(reversed.reason)}</small>` : '');
   }).join('');
@@ -3359,12 +3356,44 @@ function distributorStatementDetail(no) {
   if (currentRole!=='distributor') return '';
   const rows=(db.distributorStatement || []).filter(r=>r.orderNo===no || r.sourceOrderNo===no);
   if (!rows.length) return '';
-  return `<div class="drawer-section"><h4>分销商往来账</h4><button class="action-button secondary" data-reload-statement="${esc(no)}">刷新对账结果</button>${rows.map(r=>{
+  // Older confirmations did not identify which withdrawal they replaced. Keep that history labelled by target.
+  const targets=new Set(rows.filter(r=>r.kind==='跨单抵扣' && r.sourceOrderNo===no && r.orderNo).map(r=>r.orderNo));
+  const archived=db.distributorStatement.filter(r=>r.historyOnly && !rows.includes(r) && targets.has(r.orderNo) &&
+    r.reviews.some(e=>!e.reversal?.tracksGap));
+  const targetHistory=archived.map(r=>`<div class="detail-row"><span>目标单修正历史 ${statementOrderLink(r.orderNo,true)}</span><strong>${statementStatus(r)}</strong></div>`).join('');
+  const endpoints=new Set([no,...rows.filter(r=>r.kind==='跨单抵扣' || r.historyOnly).flatMap(r=>[r.sourceOrderNo,r.orderNo]).filter(Boolean)]);
+  const summaries=statementBalanceSummaries(endpoints,db.distributorStatement);
+  return `<div class="drawer-section"><h4>分销商往来账</h4><button class="action-button secondary" data-reload-statement="${esc(no)}">刷新对账结果</button>${summaries}${rows.map(r=>{
     const other=r.sourceOrderNo===no ? r.orderNo : r.sourceOrderNo;
     const label=r.sourceOrderNo===no ? '抵扣目标单' : '抵扣来源单';
-    const detail=r.kind==='跨单抵扣' || r.historyOnly ? `<small>${label} ${statementOrderLink(other,true)}</small>` : `<small>${statementReference(r)}</small>`;
+    const detail=r.kind==='跨单抵扣' || r.historyOnly ? `<small>${label} ${statementOrderLink(other,true)}</small>${r.allocationKey && !r.allocationReviewId ? '<small>'+statementReference(r)+'</small>' : ''}` : `<small>${statementReference(r)}</small>`;
     return `<div class="detail-row"><span><span>${esc(r.kind)}</span> ${money(r.amount)}${detail}</span><strong>${statementStatus(r)}</strong></div>`;
-  }).join('')}</div>`;
+  }).join('')}${targetHistory}</div>`;
+}
+function statementBalanceSummaries(endpoints,rows) {
+  const books=new Map([...endpoints].map(no=>[no,{lines:[]}]));
+  for (const o of db.orders) books.get(o.orderNo)?.lines.push(o);
+  function add(no,side,linked,amount) {
+    const book=books.get(no);
+    if (!book) return;
+    const totals=book[side] ||= {linked:0,missing:0};
+    totals[linked ? 'linked' : 'missing']+=Math.round(amount*100);
+  }
+  for (const r of rows) {
+    if (r.kind!=='跨单抵扣') continue;
+    if (!r.orderNo || ['offset','converted','collateral'].includes(r.key)) add(r.sourceOrderNo,'source',r.orderNo,r.amount);
+    if (r.key) add(r.orderNo,'target',r.sourceOrderNo,r.amount);
+  }
+  const detail=(label,totals,missing,extra)=>`<div class="detail-row"><span>${label}</span><strong>已关联 ${money(totals.linked/100)} · ${missing} ${money(totals.missing/100)}${extra}</strong></div>`;
+  let html='';
+  for (const [no,{lines,source,target}] of books) {
+    if (source) html+=detail('抵扣来源单 '+esc(no),source,'去向待核对',' · 可用待返 '+money(availableOrderRefund(lines)));
+    if (target) {
+      const h=lines[0],remaining=h && !h.cod && !isVoidedOrder(h) ? ' · 剩余应付 '+money(FinancialReporting.directRemaining(h,orderCharges(lines).total)) : '';
+      html+=detail('抵扣目标单 '+esc(no),target,'来源待核对',remaining);
+    }
+  }
+  return html;
 }
 function distributorAccountPage() {
   const p = distributorProfile();
@@ -3396,7 +3425,7 @@ function financeHome() {
     statement=financeStatementRows().filter(financeStatementInScope), pending=statementOrderStatuses(statement),
     exceptions=new Set([...f.groups.filter(([o])=>o.paymentStatus==='付款异常' || o.settlementStatus==='返款异常').map(([o])=>o.orderNo),
       ...[...pending].filter(([,label])=>label==='待核对').map(([no])=>no)]).size,
-    reviews=new Set(statement.flatMap(r=>r.state==='待对账' ? (r.reviews || []).filter(e=>!e.confirmation).map(e=>e.id) : [])),
+    reviews=new Set(statement.flatMap(r=>r.state==='待对账' ? (r.reviews || []).filter(e=>!e.confirmation && !e.reversal).map(e=>e.id) : [])),
     unreconciled = f.unreconciled+reviews.size,
     refundReview = f.groups.filter(g => canFinanceReviewRefund(g[0])).length;
   return `${financeHeader("财务控制中心", `${periodLabel()} · 财务负责复核、对账和报表，不替代运营付款审核。`, `<button class="primary-button" data-export-finance="summary">⇩ 导出财务明细</button>`)}${financeFxPanel()}<div class="finance-principle"><strong>资金口径</strong><span>代收货款不计入公司营业收入</span><span>应返分销商金额计入代收负债</span><span>成本＝采购价＋物流＋手续费；取消订单不计入</span></div><div class="metric-grid finance-metrics">${metric("订单总应收", money(f.revenue), `剩余应收 ${money(f.remaining)}`, "$")}${metric("商品与物流成本", f.incomplete ? "待核对" : money(f.totalCost), `采购 ${money(f.productCost)} · 物流 ${money(f.shippingCost)} · 手续费 ${money(f.fees)}`, "−")}${metric("预计公司利润", f.incomplete ? "待核对" : money(f.profit), financeProfitBreakdown(f), "↗", f.profit >= 0 ? "up" : "warn")}${collectionTotalMetric(f.groups, f.codCollected)}</div><div class="metric-grid">${metric("待返代收负债", money(f.refundLiability), "尚未由分销商确认", "↩", "warn")}${metric("待完成对账", unreconciled, "运营已确认、财务未对账", "✓", unreconciled ? "warn" : "up")}${metric("待复核返款", refundReview, "运营已返款、等待财务复核", "…", refundReview ? "warn" : "up")}${metric("异常事项", exceptions, "付款、返款及往来账差异", "!", exceptions ? "warn" : "up")}</div><div class="content-grid">${financeReceiptPanel(true,pending)}${panel("财务待办", "所有金额状态保留独立审计轨迹", `<div class="quick-grid"><button data-page="1"><strong>收款对账</strong><span>${unreconciled} 笔待财务确认</span></button><button data-page="2"><strong>代收资金</strong><span>查看代收资产与负债</span></button><button data-page="3"><strong>返款复核</strong><span>${refundReview} 笔待复核</span></button><button data-page="6"><strong>异常与审计</strong><span>${exceptions} 个异常事项</span></button></div>`)}</div>`;
@@ -3497,12 +3526,14 @@ function financeStatementPanel(all=financeStatementRows()) {
     const ref=r.reference.trim().toLowerCase();
     counts.set(ref,(counts.get(ref) || 0)+1);
   }
-  const rows=all.filter(r=>(r.issues.length || r.reviews?.length) && financeStatementInScope(r));
-  const button=(action,r,label,id='')=>`<button class="action-button" data-statement-action="${action}" data-no="${esc(r.orderNo)}" data-key="${esc(r.key || '')}" data-review="${esc(id)}">${label}</button>`;
+  const rows=all.filter(r=>(r.allocationKey || r.issues.length || r.reviews?.length) && financeStatementInScope(r));
+  const button=(action,r,label,id='')=>`<button class="action-button" data-statement-action="${action}" data-no="${esc(r.orderNo)}" data-key="${esc(r.key || '')}" data-review="${esc(id)}" data-allocation="${esc(r.allocationKey || '')}" data-gap="${esc(r.gapId || '')}" data-version="${serverVersion}">${label}</button>`;
   return panel('往来账异常处理','按原始凭证补录或更正，核平后确认对账。',table(
     ['分销商','记账订单 / 抵扣目标单','抵扣来源单','类型','金额','方式 / 流水号 / 凭证','状态','处理'],
     rows.map(r=>{
       const actions=[];
+      if (r.allocationKey && !r.identityUnclear && !r.allocationReviewId && !r.reviews?.some(e=>e.action==='source' && !e.reversal))
+        actions.push(button('reverse',r,'撤销本笔抵扣'));
       if (r.kind==='跨单抵扣' && r.key && !r.sourceOrderNo && r.orderNo) actions.push(button('source',r,'补录抵扣来源'));
       if (r.reference && !r.internalReference && !r.duplicate && counts.get(r.reference.trim().toLowerCase())>1) {
         actions.push(button('reference',r,'处理重复流水'));
@@ -3525,8 +3556,10 @@ function financeStatementPanel(all=financeStatementRows()) {
     })));
 }
 function openStatementReview(button) {
-  const {statementAction:action,no,key,review}=button.dataset;
-  const all=financeStatementRows(),r=all.find(x=>x.orderNo===no && x.key===key && (review ? x.reviews?.some(e=>e.id===review && !e.reversal) :
+  const {statementAction:action,no,key,review,allocation,gap,version}=button.dataset;
+  if (version && Number(version)!==serverVersion) return toast('账目已更新，请刷新后重新核对');
+  const all=financeStatementRows(),r=all.find(x=>x.orderNo===no && x.key===key && (!allocation || x.allocationKey===allocation) &&
+    (action!=='source' || (x.gapId || '')===(gap || '')) && (review ? x.reviews?.some(e=>e.id===review && !e.reversal) :
     action!=='source' || !x.sourceOrderNo));
   if (!r) return toast('账目已更新，请刷新后重新核对');
   const caption={source:'补录抵扣来源',reference:'处理重复流水',duplicate:'标记重复登记',confirm:'确认往来账对账',reverse:'撤销原处理'}[action];
@@ -3541,13 +3574,16 @@ function openStatementReview(button) {
   if (action!=='confirm') fields+='<label>凭证编号或档案索引<input id="statement-evidence" maxlength="250"></label><label>处理原因<textarea id="statement-reason" maxlength="500"></textarea></label>';
   const selected=review && r.reviews.find(e=>e.id===review);
   const label=action==='confirm' ? '完成对账' : action==='reverse' ? '确认撤销原处理' : '保存修正';
-  showDrawer('FINANCE',caption,`<div class="drawer-section"><h4>${esc(no)} · ${esc(r.kind)} · ${money(selected ? selected.amount : r.amount)}</h4>${statementReference(r)}${statementStatus(selected ? {...r,reviews:[selected]} : r)}</div>${fields}<div class="drawer-actions"><button class="approve" data-save-statement="${action}" data-no="${esc(no)}" data-key="${esc(key)}" data-review="${esc(review)}" data-original="${esc(r.reference || '')}" data-version="${serverVersion}" data-request="${crypto.randomUUID()}">${label}</button></div>`);
+  const endpoints=r.sourceOrderNo ? `<small>${esc(r.sourceOrderNo)} → ${esc(no)}</small>` : '';
+  showDrawer('FINANCE',caption,`<div class="drawer-section"><h4>${esc(no)} · ${esc(r.kind)} · ${money(selected ? selected.amount : r.amount)}</h4>${endpoints}${statementReference(r)}${statementStatus(selected ? {...r,reviews:[selected]} : r)}</div>${fields}<div class="drawer-actions"><button class="approve" data-save-statement="${action}" data-no="${esc(no)}" data-key="${esc(key)}" data-review="${esc(review || '')}" data-allocation="${esc(allocation || '')}" data-gap="${esc(gap || '')}" data-source="${esc(r.sourceOrderNo || '')}" data-amount="${r.amount}" data-original="${esc(r.reference || '')}" data-version="${serverVersion}" data-request="${crypto.randomUUID()}">${label}</button></div>`);
 }
 async function saveStatementReview(button) {
   const d=button.dataset;
   const get=id=>byId('statement-'+id)?.value.trim();
   const payload={action:d.saveStatement,orderNo:d.no,key:d.key,reviewId:d.review,original:d.original,version:Number(d.version),
     requestId:d.request,sourceOrderNo:get('source'),amount:get('amount'),reference:get('reference'),reason:get('reason'),evidence:get('evidence')};
+  if (d.saveStatement==='source') payload.gapId=d.gap;
+  if (d.saveStatement==='reverse' && d.allocation) Object.assign(payload,{allocationKey:d.allocation,sourceOrderNo:d.source,amount:Number(d.amount)});
   button.disabled=true;
   try {
     const res=await fetch('/api/finance/statement-review',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
@@ -5467,7 +5503,7 @@ function openDistributorPayment(orderNo) {
     credit = o.cod ? 0 : Number(o.refundBalanceUsed || 0),
     due = Math.max(
       0,
-      o.cod ? charges.total : Number(o.paymentDue ?? charges.total - credit),
+      o.cod ? charges.total : FinancialReporting.directRemaining(o,charges.total),
     ),
     cod = o.cod ? codCalc(lines) : null;
   showDrawer(
@@ -6073,7 +6109,7 @@ function openDistributorPaymentV44(orderNo) {
       0,
       o.cod
         ? Number(o.collectionAmount || 0)
-        : Number(o.paymentDue ?? charges.total - credit),
+        : FinancialReporting.directRemaining(o,charges.total),
     ),
     cod = o.cod ? codCalc(lines) : null;
   showDrawer(
@@ -7114,7 +7150,7 @@ function openOrderDetail(orderNo) {
       .map(esc)
       .join("<br>"),
     cancellation = o.cancellationStatus
-      ? `<div class="drawer-section"><h4>取消订单流程</h4><div class="detail-row"><span>取消状态</span><strong>${esc(o.cancellationStatus)}</strong></div><div class="detail-row"><span>申请原因</span><strong>${esc(o.cancellationReason || "—")}</strong></div>${o.cancellationReviewNote ? `<div class="detail-row"><span>运营说明</span><strong>${esc(o.cancellationReviewNote)}</strong></div>` : ""}${cancellationRefundDetail(o,currentRole === "finance" ? FinancialReporting.cancellationContext(db.orders) : undefined, entries.flatMap(r=>r.issues),entries.some(r=>r.reviews?.some(e=>!e.confirmation)))}</div>`
+      ? `<div class="drawer-section"><h4>取消订单流程</h4><div class="detail-row"><span>取消状态</span><strong>${esc(o.cancellationStatus)}</strong></div><div class="detail-row"><span>申请原因</span><strong>${esc(o.cancellationReason || "—")}</strong></div>${o.cancellationReviewNote ? `<div class="detail-row"><span>运营说明</span><strong>${esc(o.cancellationReviewNote)}</strong></div>` : ""}${cancellationRefundDetail(o,currentRole === "finance" ? FinancialReporting.cancellationContext(db.orders) : undefined, entries.flatMap(r=>r.issues),entries.some(r=>r.reviews?.some(e=>!e.confirmation && !e.reversal)))}</div>`
       : "";
   showDrawer(
     "ORDER DETAIL",

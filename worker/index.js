@@ -2682,7 +2682,7 @@ async function performOrderAction(env, u, orderNo, action, body) {
       await loadCancellationEvidence(env,snapshot);
       const entries=FinancialReporting.distributorStatement(snapshot.orders,o.distributor).filter(r=>r.orderNo===orderNo || r.sourceOrderNo===orderNo);
       const reasons=[...new Set(entries.flatMap(r=>r.issues).filter(reason=>/抵扣|流水重复/.test(reason)))];
-      if (reasons.length || entries.some(r=>r.reviews?.some(e=>!e.confirmation)))
+      if (reasons.length || entries.some(r=>r.reviews?.some(e=>!e.confirmation && !e.reversal)))
         return {error:reasons.join('、') || '请先完成往来账修正的对账确认',status:409};
     }
     const customer = (state.customers || []).find(
@@ -3666,6 +3666,7 @@ async function loadCancellationEvidence(env,state,lines=state.orders) {
   for (const o of lines || []) {
     if (seen.has(o.orderNo)) continue;
     seen.add(o.orderNo);
+    if (o.statementReviews?.some(e=>e.action==='source' && !e.allocationField)) await identifyLegacyAllocations(env,o);
     if (o.cancellationRefundAmount==null || !isVoidedOrder(o)) continue;
     if (!o.cancellationFunding) legacy.set(o.orderNo,o);
     if (!o.financeCancellationReconciled || o.statementReviews?.length) pendingTransfers.set(o.orderNo,o);

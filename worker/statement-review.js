@@ -3,7 +3,9 @@ const statementRefKey=value=>String(value || '').trim().toLowerCase();
 function statementCorrectionSource(state,target,rows,body,entry) {
   const source=state.orders.find(o=>o.orderNo===body.sourceOrderNo);
   if (!source?.cod || source.orderNo===target.orderNo || source.distributor!==target.distributor) return '请选择同一分销商的代收来源单';
-  const gap=rows.find(r=>r.orderNo===target.orderNo && !r.sourceOrderNo && r.kind==='跨单抵扣' && r.key===body.key);
+  const gaps=rows.filter(r=>r.orderNo===target.orderNo && !r.sourceOrderNo && r.kind==='跨单抵扣' && r.key===body.key);
+  const gap=body.gapId==null && gaps.length===1 ? gaps[0] : gaps.find(r=>(r.gapId || '')===body.gapId);
+  if (!gap && gaps.length) return '请选择本次要补录的抵扣明细';
   const amount=Number(body.amount);
   if (!gap || !Number.isFinite(amount) || amount<=0 || amount!==orderMoney(amount) || amount>gap.amount) return '金额超过目标单缺少来源的抵扣额';
   const closed=isVoidedOrder(source) ? Number(source.cancellationAppliedOut)>0 :
@@ -11,7 +13,7 @@ function statementCorrectionSource(state,target,rows,body,entry) {
   if (['converted','collateral'].includes(body.key) && !closed) return '转入现金的抵扣须有已结清的来源单';
   const held=rows.find(r=>r.sourceOrderNo===source.orderNo && !r.orderNo);
   if (body.key!=='restored' && (!held || amount>held.amount)) return '金额超过来源单尚未关联的抵扣额';
-  const shortfall=!!target.cod && Number(target.codShortfall)>0 && body.key!=='collateral';
+  const shortfall=gap.gapShortfall ?? (!!target.cod && Number(target.codShortfall)>0 && body.key!=='collateral');
   if (body.key==='offset' && source.codShortfallBalanceAppliedOut!=null) {
     const seen=new Set();
     let claimed=0;
@@ -49,14 +51,49 @@ function statementCorrectionSource(state,target,rows,body,entry) {
     allocation.shortfall=shortfall;
   } else return '不支持的抵扣记录';
   const prior=owner[field] || [];
-  Object.assign(entry,{sourceOrderNo:source.orderNo,amount,key:body.key,allocationField:field,beforeAmount:gap.amount,remaining:orderMoney(gap.amount-amount)});
+  Object.assign(entry,{sourceOrderNo:source.orderNo,amount,key:body.key,allocationField:field,shortfall,beforeAmount:gap.amount,remaining:orderMoney(gap.amount-amount)});
+  if (gap.gapId) entry.replacesReviewId=gap.gapId;
   owner[field]=[...prior,allocation];
   return null;
 }
-async function withdrawStatementSource(env,stored,review) {
-  const inPlan=['restored','converted'].includes(review.key);
-  const field=review.allocationField || ({restored:'allocations',converted:'convertedSources',collateral:'guaranteeConvertedSources',
-    offset:stored.cod && Number(stored.codShortfall)>0 ? 'codShortfallBalanceSources' : 'refundBalanceSources'})[review.key];
+function statementSourceField(order,review) {
+  return review.allocationField || ({restored:'allocations',converted:'convertedSources',collateral:'guaranteeConvertedSources',
+    offset:order.cod && Number(order.codShortfall)>0 ? 'codShortfallBalanceSources' : 'refundBalanceSources'})[review.key];
+}
+async function legacyAllocationIndex(env,order,review,field,list,inPlan) {
+  const event=await env.DB.prepare("SELECT after_state FROM order_events WHERE order_no=? AND action='statement_source' AND json_extract(detail,'$.id')=?")
+    .bind(order.orderNo,review.id).first();
+  let snapshot;
+  try {snapshot=event && JSON.parse(event.after_state);} catch {return -1;}
+  const original=(inPlan ? snapshot?.cancellationFunding : snapshot)?.[field];
+  const last=Array.isArray(original) && original.at(-1);
+  if (!last || last.orderNo!==review.sourceOrderNo || Number(last.amount)!==review.amount) return -1;
+  if (list.length>=original.length && JSON.stringify(list.slice(0,original.length))===JSON.stringify(original)) return original.length-1;
+  const same=a=>a && !a.statementReviewId && JSON.stringify(a)===JSON.stringify(last);
+  const candidates=list.flatMap((a,i)=>same(a) ? [i] : []);
+  return candidates.length===1 && original.filter(same).length===1 ? candidates[0] : -1;
+}
+async function identifyLegacyAllocations(env,order) {
+  // Equal untagged lines need the original append event before either row can offer a reversal.
+  const pending=[];
+  for (const e of FinancialReporting.statementCorrections(order.statementReviews)) {
+    if (e.action!=='source' || e.reversal || e.allocationField) continue;
+    const inPlan=['converted','restored'].includes(e.key),field=statementSourceField(order,e);
+    const list=(inPlan ? order.cancellationFunding : order)?.[field] || [];
+    if (!Array.isArray(list) || list.some(a=>a?.statementReviewId===e.id) ||
+        list.filter(a=>!a?.statementReviewId && a?.orderNo===e.sourceOrderNo && Number(a.amount)===e.amount).length<2) continue;
+    const index=await legacyAllocationIndex(env,order,e,field,list,inPlan);
+    if (index>=0) pending.push({inPlan,field,index,id:e.id});
+  }
+  for (const {inPlan,field,index,id} of pending) {
+    if (pending.some(p=>p.field===field && p.index===index && p.id!==id)) continue;
+    if (inPlan) order.cancellationFunding={...order.cancellationFunding};
+    const owner=inPlan ? order.cancellationFunding : order;
+    owner[field]=owner[field].map((a,i)=>i===index ? {...a,statementReviewId:id} : a);
+  }
+}
+async function withdrawStatementSource(env,stored,review,selectedKey) {
+  const inPlan=['restored','converted'].includes(review.key), field=statementSourceField(stored,review);
   const owner=inPlan ? stored.cancellationFunding : stored;
   const list=owner?.[field] || [];
   const changed='原抵扣分配已发生变化，请核对后再撤销';
@@ -71,24 +108,32 @@ async function withdrawStatementSource(env,stored,review) {
     if (list.some(a=>a.statementReviewId===review.id)) owner[field]=list.filter(a=>a.statementReviewId!==review.id);
     return null;
   }
-  let index=list.findIndex(a=>a.statementReviewId===review.id && matches(a));
+  let index=list.findIndex(a=>a?.statementReviewId===review.id && matches(a));
+  if (index>=0 && list.filter(a=>a?.statementReviewId===review.id).length!==1) return changed;
   if (index<0 && !review.allocationField) {
-    // Round-eight allocations have no ID. Locate the appended item in its original audited snapshot.
-    const event=await env.DB.prepare("SELECT after_state FROM order_events WHERE order_no=? AND action='statement_source' AND json_extract(detail,'$.id')=?")
-      .bind(stored.orderNo,review.id).first();
-    let snapshot;
-    try {snapshot=event && JSON.parse(event.after_state);} catch {return changed;}
-    const original=(inPlan ? snapshot?.cancellationFunding : snapshot)?.[field] || [];
-    if (!Array.isArray(original)) return changed;
-    if (matches(original.at(-1)) && list.length>=original.length &&
-        JSON.stringify(list.slice(0,original.length))===JSON.stringify(original)) index=original.length-1;
-    else if (matches(original.at(-1))) {
-      const candidates=list.flatMap((a,i)=>!a.statementReviewId && JSON.stringify(a)===JSON.stringify(original.at(-1)) ? [i] : []);
-      if (candidates.length===1 && original.filter(matches).length===1) index=candidates[0];
-    }
+    index=await legacyAllocationIndex(env,stored,review,field,list,inPlan);
   }
-  if (index<0) return changed;
+  if (index<0 || selectedKey && selectedKey!==field+':'+index && selectedKey!=='review:'+review.id) return changed;
   owner[field]=list.filter((_,i)=>i!==index);
+  return null;
+}
+function withdrawOriginalAllocation(stored,target,rows,body,entry) {
+  const line=rows.find(r=>r.orderNo===stored.orderNo && r.key===body.key && r.allocationKey===body.allocationKey &&
+    r.sourceOrderNo===body.sourceOrderNo && r.amount===Number(body.amount));
+  if (!line?.allocationKey || line.identityUnclear || line.allocationReviewId || line.reviews?.some(e=>e.action==='source' && !e.reversal))
+    return '原抵扣分配已发生变化，请核对后再撤销';
+  const [field,slot]=line.allocationKey.split(':');
+  const planned=['allocations','convertedSources'].includes(field);
+  const owner=planned ? target.cancellationFunding : target;
+  const list=owner?.[field], original=list?.[Number(slot)];
+  if (!original || original.orderNo!==line.sourceOrderNo || Number(original.amount)!==line.amount)
+    return '原抵扣分配已发生变化，请核对后再撤销';
+  owner[field]=list.filter((_,i)=>i!==Number(slot));
+  if (planned) stored.cancellationFunding=owner; else stored[field]=owner[field];
+  Object.assign(entry,{key:line.key,amount:line.amount,priorAction:'source',tracksGap:true,
+    shortfall:planned ? !!original.shortfall : field==='codShortfallBalanceSources',originalAllocation:{
+    orderNo:stored.orderNo,sourceOrderNo:line.sourceOrderNo,key:line.key,amount:line.amount,allocationKey:line.allocationKey
+  }});
   return null;
 }
 function statementCorrectionReference(state,target,rows,body,entry) {
@@ -130,7 +175,9 @@ async function statementReviewApi(req,env,u) {
   if (!row) return json({error:'没有业务数据'},404);
   const raw=JSON.parse(row.payload), stored=raw.orders.find(o=>o.orderNo===orderNo);
   if (!stored) return json({error:'订单不存在'},404);
-  const signature=await hash(JSON.stringify([action,orderNo,body.key,body.sourceOrderNo,body.amount,body.original,body.reference,body.reviewId,reason,evidence]));
+  const identity=[action,orderNo,body.key,body.sourceOrderNo,body.amount,body.original,body.reference,body.reviewId,reason,evidence];
+  if (body.allocationKey || body.gapId) identity.push(body.allocationKey || '',body.gapId || '');
+  const signature=await hash(JSON.stringify(identity));
   const replay=(stored.statementReviews || []).find(e=>e.id===requestId);
   if (replay) return replay.signature===signature ? json({ok:true,version:row.version}) : json({error:'请求编号已用于其他处理'},409);
   if (row.version!==body.version) return json({error:'账目已更新，请刷新后重新核对'},409);
@@ -140,12 +187,24 @@ async function statementReviewApi(req,env,u) {
   const at=new Date().toISOString(), entry={id:requestId,action,orderNo,by:u.username,at,reason,evidence,signature};
   const before=JSON.stringify(stored);
   const review=FinancialReporting.statementCorrections(stored.statementReviews).find(e=>e.id===body.reviewId);
-  if (action==='reverse') {
+  if (action==='reverse' && !body.reviewId && body.allocationKey) {
+    const error=withdrawOriginalAllocation(stored,target,rows,body,entry);
+    if (error) return json({error},409);
+  } else if (action==='reverse') {
     if (!review?.confirmation || review.reversal || !['source','duplicate'].includes(review.action))
       return json({error:'只能撤销仍生效的已对账来源补录或重复登记标记'},409);
     if (review.action==='source') {
-      const error=await withdrawStatementSource(env,stored,review);
+      const affected=rows.filter(r=>r.allocationReviewId===review.id && r.orderNo===orderNo);
+      if (body.allocationKey && !affected.some(r=>r.allocationKey===body.allocationKey) && review.allocationField)
+        return json({error:'原抵扣分配已发生变化，请核对后再撤销'},409);
+      if (body.amount!=null && Number(body.amount)!==review.amount || body.sourceOrderNo && body.sourceOrderNo!==review.sourceOrderNo)
+        return json({error:'原抵扣分配已发生变化，请核对后再撤销'},409);
+      const error=await withdrawStatementSource(env,stored,review,body.allocationKey);
       if (error) return json({error},409);
+      entry.tracksGap=true;
+      const field=statementSourceField(stored,review);
+      if (review.shortfall!=null || review.key==='offset') entry.shortfall=review.shortfall ?? (field==='codShortfallBalanceSources');
+      if (affected.length===1) entry.gapKey=affected[0].key;
     } else if (!rows.some(r=>r.orderNo===orderNo && r.key===review.key && r.duplicate && r.reference===review.original && r.amount===review.amount)) {
       return json({error:'重复登记已变化'},409);
     }
@@ -155,7 +214,8 @@ async function statementReviewApi(req,env,u) {
     if (!review || review.reversal || review.confirmation || !affected.length || affected.some(r=>r.issues.length))
       return json({error:'仍有待核对事项或此项已完成对账'},409);
     if (review.action==='reference' && !affected.some(r=>r.orderNo===orderNo && r.key===review.key && r.reference===review.reference && r.amount===review.amount)) return json({error:'原流水或金额已发生变化'},409);
-    if (review.action==='source' && !affected.some(r=>r.amount>=review.amount)) return json({error:'抵扣金额已变化'},409);
+    if (review.action==='source' && orderMoney(affected.filter(r=>r.sourceOrderNo===review.sourceOrderNo && r.kind==='跨单抵扣')
+      .reduce((sum,r)=>sum+r.amount,0))!==review.amount) return json({error:'抵扣金额已变化'},409);
     if (review.action==='duplicate' && !affected.some(r=>r.duplicate && r.key===review.key)) return json({error:'重复登记已变化'},409);
     const checks=FinancialReporting.cancellationContext(state.orders);
     for (const no of new Set(affected.flatMap(r=>[r.orderNo,r.sourceOrderNo]).filter(Boolean))) {
@@ -167,8 +227,7 @@ async function statementReviewApi(req,env,u) {
     const error=action==='source' ? statementCorrectionSource(state,target,rows,body,entry) : statementCorrectionReference(state,target,rows,body,entry);
     if (error) return json({error},409);
     if (action==='source') {
-      const field={restored:'cancellationFunding',converted:'cancellationFunding',collateral:'guaranteeConvertedSources',
-        offset:target.cod && Number(target.codShortfall)>0 ? 'codShortfallBalanceSources' : 'refundBalanceSources'}[body.key];
+      const field=['restored','converted'].includes(body.key) ? 'cancellationFunding' : entry.allocationField;
       stored[field]=target[field];
     }
   }

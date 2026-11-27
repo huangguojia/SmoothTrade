@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const {randomUUID}=require('node:crypto');
 const path = require('node:path');
 const {DatabaseSync} = require('node:sqlite');
 const {runLocalSite} = require('./helpers/local-site.cjs');
@@ -72,6 +73,24 @@ async function journey(origin,password,root) {
 
   const spare=await create('SECOND-SOURCE',20), onlyBalance=await create('BALANCE-ONLY',0,false);
   assert.equal((await read(onlyBalance)).refundBalanceUsed,15);
+  // The order approval actually allocated these two balances. Reconcile just the second booking before cancellation.
+  const statement=async()=>(await buyer('state')).state.distributorStatement;
+  const leg=(rows,no)=>rows.find(r=>r.kind==='跨单抵扣' && r.orderNo===onlyBalance && r.sourceOrderNo===no);
+  const original=await statement(), selected=leg(original,spare);
+  const review=async(action,fields)=>{
+    const id=randomUUID();
+    await finance('finance/statement-review',{action,orderNo:onlyBalance,version:(await buyer('state')).version,
+      requestId:id,evidence:'SPLIT-PAYMENT-RECEIPT',reason:'核对第二笔抵扣',...fields});
+    return id;
+  };
+  const reversed=await review('reverse',{key:'offset',sourceOrderNo:spare,allocationKey:selected.allocationKey,amount:2.5});
+  const reopened=await statement();
+  assert.equal(leg(reopened,spare),undefined);
+  assert.deepEqual(leg(reopened,source),leg(original,source));
+  assert.equal((await read(spare)).refundAmount,0.5);
+  const replacement=await review('source',{key:'offset',sourceOrderNo:spare,amount:2.5,gapId:reversed});
+  await review('confirm',{reviewId:replacement});
+  assert.equal(leg(await statement(),spare).state,'已对账');
   await request(onlyBalance);await decide(onlyBalance);
   const allBalance=(await read(onlyBalance)).cancellationFunding;
   assert.deepEqual([allBalance.cash,allBalance.refund,allBalance.restored],[0,0,15]);

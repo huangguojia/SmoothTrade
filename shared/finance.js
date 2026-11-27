@@ -8,6 +8,10 @@ const FinancialReporting = (() => {
   const closedBalanceSource = o => voided(o) ? n(o.cancellationAppliedOut)>0 :
     ['运营已返款','分销商已确认'].includes(o.settlementStatus) && present(o.actualRefundAmount);
   const referenceKey = value => String(value || '').trim().toLowerCase();
+  const directCash=h=>(h.paymentReview==='approved' || (h.paymentStatus==='已付款' && h.reviewedAt)) ? n(h.paidAmount) : 0;
+  function directRemaining(h,total) {
+    return present(h.paymentDue) ? n(h.paymentDue) : Math.max(0,money(total-directCash(h)-n(h.refundBalanceUsed)));
+  }
   const codReceived = h => !!h.cod && (['approved','approved_credit','cod_verified'].includes(h.paymentReview) ||
     (h.paymentStatus==='已付款' && h.guaranteeStatus!=='已担保' && !['代收待到账','待付款审核'].includes(h.settlementStatus)));
   function balanceReturnPlan(orders, h, amount) {
@@ -82,9 +86,15 @@ const FinancialReporting = (() => {
       if (e.action==='confirm') confirmed.set(e.reviewId,e);
       if (e.action==='reverse') reversed.set(e.reviewId,e);
     }
-    return history.filter(e=>['source','duplicate','reference'].includes(e.action)).map(e=>({
-      ...e,confirmation:confirmed.get(e.id),reversal:reversed.get(e.id)
-    }));
+    const corrections=[];
+    for (const e of history) {
+      if (e.action==='reverse' && e.originalAllocation) {
+        corrections.push({...e.originalAllocation,id:e.id,action:'source',originalBooking:true,reversal:e});
+      } else if (['source','duplicate','reference'].includes(e.action)) {
+        corrections.push({...e,confirmation:confirmed.get(e.id),reversal:reversed.get(e.id)});
+      }
+    }
+    return corrections;
   }
   function cancellationTransferEntries(h) {
     const duplicates=statementCorrections(h.statementReviews).filter(e=>e.action==='duplicate' && !e.reversal);
@@ -99,7 +109,7 @@ const FinancialReporting = (() => {
     return cancellationTransferEntries(h).filter(r=>!r.duplicate).map(r=>r.transfer);
   }
   function cancellationContext(orders) {
-    const heads=new Map(), issues=new Map(), appliedTo=new Map(), references=new Map();
+    const heads=new Map(), issues=new Map(), appliedTo=new Map(), references=new Map(), unallocatedSources=new Set();
     for (const order of orders || []) if (!heads.has(order.orderNo)) heads.set(order.orderNo,order);
     function flag(no,reason) {
       if (!issues.has(no)) issues.set(no,new Set());
@@ -153,7 +163,8 @@ const FinancialReporting = (() => {
       if (!source.cod) continue;
       const withheld=n(cancelled ? source.cancellationAppliedOut : source.balanceAppliedOut);
       const total=money([...(targets?.values() || [])].reduce((s,amount)=>s+amount,0));
-      if (total!==withheld) {
+      if (total<withheld) unallocatedSources.add(source.orderNo);
+      if (total>withheld) {
         flag(source.orderNo,'跨单抵扣金额不符');
         for (const no of targets?.keys() || []) flag(no,'跨单抵扣金额不符');
       }
@@ -164,7 +175,7 @@ const FinancialReporting = (() => {
         for (const no of [h.orderNo,e.sourceOrderNo,...(e.peers || []).map(p=>p.orderNo)]) if (no) pendingReviews.add(no);
       }
     }
-    return {issues,appliedTo,pendingReviews};
+    return {issues,appliedTo,pendingReviews,unallocatedSources};
   }
   function cancellationReceipts(h,cash,supplement) {
     const receipts=[];
@@ -185,6 +196,7 @@ const FinancialReporting = (() => {
     const plan=h.cancellationFunding;
     const due=n(h.cancellationRefundAmount), paid=n(h.cancellationRefundedAmount);
     const transfers=cancellationTransfers(h), issues=[...(context?.issues.get(h.orderNo) || [])];
+    if (context?.unallocatedSources?.has(h.orderNo) && !issues.includes('跨单抵扣金额不符')) issues.push('跨单抵扣金额不符');
     if (h.cancellationAuditIssue && !issues.includes(h.cancellationAuditIssue)) issues.push(h.cancellationAuditIssue);
     const restored=n(h.cancellationRestoredBalance), converted=n(h.cancellationCreditRefund), appliedOut=n(h.cancellationAppliedOut);
     const cash=plan?.cash ?? verifiedCancellationCash(h), priorRefund=plan?.priorRefund ?? n(h.actualRefundAmount);
@@ -197,34 +209,57 @@ const FinancialReporting = (() => {
     const totalTransferred=money(transfers.reduce((sum,t)=>sum+n(t.amount),0));
     const references=new Set(transfers.map(t=>referenceKey(t.reference)));
     const sum=entries=>money((Array.isArray(entries) ? entries : []).reduce((s,a)=>s+n(a?.amount),0));
-    const fundingMatches=!plan || (plan.refund===due && plan.restored===restored && plan.creditRefund===converted &&
-      plan.appliedOut===appliedOut && sum(plan.allocations)===restored && sum(plan.convertedSources)===converted && !plan.unresolved);
+    const fundingTotalsMatch=!plan || (plan.refund===due && plan.restored===restored && plan.creditRefund===converted &&
+      plan.appliedOut===appliedOut && !plan.unresolved);
+    const fundingMatches=!plan || (sum(plan.allocations)===restored && sum(plan.convertedSources)===converted);
     const fundsReleased=!n(h.refundBalanceUsed) && !n(h.creditDebt) && !n(h.guaranteeCreditUsed) && !n(h.guaranteeBalanceUsed) && h.guaranteeStatus!=='已担保';
-    const balanced=!issues.length && fundingMatches && fundsReleased && present(h.cancellationRefundAmount) && due===money(cash+converted-appliedOut-priorRefund) &&
+    const cashBalances=fundingTotalsMatch && fundsReleased && present(h.cancellationRefundAmount) && due===money(cash+converted-appliedOut-priorRefund) &&
       paid>=0 && paid<=due && paid===totalTransferred && references.size===transfers.length &&
       transfers.every(t=>n(t.amount)>0 && n(t.amount)===money(t.amount) &&
         [t.method,t.reference,t.voucher].every(value=>String(value || '').trim()));
     const legacyBalanceUnverified=!plan && (restored>0 || converted>0 || h.guaranteeStatus || h.codShortfallMode==='credit');
+    const balanced=!issues.length && fundingMatches && cashBalances;
+    const missingMappingOnly=cashBalances && (plan ? !fundingMatches && sum(plan.allocations)<=restored && sum(plan.convertedSources)<=converted :
+      (restored>0 || converted>0) && !h.guaranteeStatus && h.codShortfallMode!=='credit');
     const ready=balanced && !legacyBalanceUnverified && paid===due &&
       (due>0 ? h.cancellationStatus==='已退款' : h.cancellationStatus==='已取消');
     const appliedTo=Array.from(context?.appliedTo.get(h.orderNo) || [],([orderNo,amount])=>({orderNo,amount}));
-    return {cash,due,paid,remaining:money(due-paid),restored,converted,priorRefund,appliedOut,appliedTo,receipts,transfers,issues,ready,
+    return {cash,due,paid,remaining:money(due-paid),restored,converted,priorRefund,appliedOut,appliedTo,receipts,transfers,issues,ready,missingMappingOnly,
       status:h.financeCancellationReconciled && ready && !context?.pendingReviews?.has(h.orderNo) ? '已对账' : !balanced || legacyBalanceUnverified ? '待核对' : ready ? '待对账' : '待退款'};
   }
   function distributorStatement(orders,distributor) {
     if (!distributor) return [];
-    const heads=new Map(), rows=[], checks=cancellationContext(orders);
+    const heads=new Map(), rows=[], checks=cancellationContext(orders), gapIssues=new Map();
     for (const h of orders || []) if (!heads.has(h.orderNo)) heads.set(h.orderNo,h);
-    const flag=(no,reason)=>{
-      if (!checks.issues.has(no)) checks.issues.set(no,new Set());
-      checks.issues.get(no).add(reason);
+    const history=[...heads.values()].filter(h=>h.distributor===distributor).flatMap(h=>statementCorrections(h.statementReviews));
+    const byId=new Map(history.map(e=>[e.id,e])), reassigned=new Map();
+    for (const e of history) if (e.replacesReviewId)
+      reassigned.set(e.replacesReviewId,money((reassigned.get(e.replacesReviewId) || 0)+e.amount));
+    const flag=(no,reason,map=checks.issues)=>{
+      if (!map.has(no)) map.set(no,new Set());
+      map.get(no).add(reason);
     };
+    function withPriorReviews(reviews,no,gapId) {
+      if (!reviews.length && !gapId) return [];
+      const lineage=new Set(reviews);
+      for (let id of [gapId,...reviews.map(e=>e.replacesReviewId)]) while (id && byId.has(id)) {
+        const prior=byId.get(id);
+        if (lineage.has(prior) || prior.orderNo!==no || !prior.reversal) break;
+        lineage.add(prior);
+        id=prior.replacesReviewId;
+      }
+      return history.filter(e=>lineage.has(e));
+    }
     for (const h of heads.values()) {
       if (h.distributor!==distributor) continue;
       const no=h.orderNo, ledger=cancellationLedger(h,checks), start=rows.length;
       const add=(kind,amount,state,extra={})=>rows.push({kind,amount,state,orderNo:no,sourceOrderNo:'',date:h.date,...extra});
       if (ledger?.status==='待核对') {
-        for (const reason of ledger.issues.length ? ledger.issues : ['取消退款账目待核对']) flag(no,reason);
+        for (const reason of ledger.issues) {
+          if (reason==='跨单抵扣金额不符' && checks.unallocatedSources.has(no)) continue;
+          flag(no,reason);
+        }
+        if (!ledger.issues.length && !ledger.missingMappingOnly) flag(no,'取消退款账目待核对');
       }
       const receipts=ledger?.receipts ?? cancellationReceipts(h,verifiedCancellationCash(h),n(h.codShortfallPaid));
       for (const p of receipts) {
@@ -243,6 +278,7 @@ const FinancialReporting = (() => {
         {key,duplicate,method:p.method,reference:p.reference,voucher:p.voucher,at:p.at});
 
       // Persisted source allocations identify the two orders. An unmatched amount has only one known endpoint.
+      const amounts=(list,field)=>(list || []).map((a,i)=>({...a,allocationKey:a?.statementReviewId ? 'review:'+a.statementReviewId : field+':'+i}));
       function allocations(entries,expected,state,key) {
         let mapped=0;
         for (const a of entries || []) {
@@ -252,18 +288,30 @@ const FinancialReporting = (() => {
             continue;
           }
           mapped=money(mapped+amount);
-          add('跨单抵扣',amount,state,{sourceOrderNo:source.orderNo,key,...(a.statementReviewId ? {allocationReviewId:a.statementReviewId} : {})});
+          add('跨单抵扣',amount,state,{sourceOrderNo:source.orderNo,key,allocationKey:a.allocationKey,
+            ...(a.statementReviewId ? {allocationReviewId:a.statementReviewId} : {})});
         }
-        if (expected!==mapped) flag(no,'抵扣来源待核对');
-        if (expected>mapped) add('跨单抵扣',money(expected-mapped),'待核对',{key});
+        if (expected<mapped) flag(no,'抵扣来源待核对');
+        if (expected>mapped) {
+          flag(no,'抵扣来源待核对',gapIssues);
+          let missing=money(expected-mapped);
+          const open=history.filter(e=>e.orderNo===no && e.reversal?.tracksGap && (e.reversal.gapKey || e.key)===key)
+            .map(e=>({id:e.id,shortfall:e.reversal.shortfall,amount:money(e.amount-(reassigned.get(e.id) || 0))})).filter(x=>x.amount>0);
+          // An external change may have consumed a gap. Do not attribute the residual by matching amounts.
+          if (money(open.reduce((n,x)=>n+x.amount,0))<=missing) for (const x of open) {
+            add('跨单抵扣',x.amount,'待核对',{key,gapId:x.id,gapShortfall:x.shortfall});
+            missing=money(missing-x.amount);
+          }
+          if (missing>0) add('跨单抵扣',missing,'待核对',{key});
+        }
       }
       if (voided(h)) {
-        allocations(h.cancellationFunding?.allocations,n(h.cancellationRestoredBalance),'已退回原单','restored');
-        allocations(h.cancellationFunding?.convertedSources,n(h.cancellationCreditRefund),'已转入现金退款','converted');
+        allocations(amounts(h.cancellationFunding?.allocations,'allocations'),n(h.cancellationRestoredBalance),'已退回原单','restored');
+        allocations(amounts(h.cancellationFunding?.convertedSources,'convertedSources'),n(h.cancellationCreditRefund),'已转入现金退款','converted');
       } else {
-        allocations([...(h.refundBalanceSources || []),...(h.codShortfallBalanceSources || [])],
+        allocations([...amounts(h.refundBalanceSources,'refundBalanceSources'),...amounts(h.codShortfallBalanceSources,'codShortfallBalanceSources')],
           money(n(h.refundBalanceUsed)-n(h.codShortfallCollateralUsed)),h.guaranteeStatus==='已担保' ? '担保占用' : '已抵扣','offset');
-        allocations(h.guaranteeConvertedSources,money(n(h.codShortfallCollateralUsed)+n(h.guaranteeRefundCredit)),'担保转入余额','collateral');
+        allocations(amounts(h.guaranteeConvertedSources,'guaranteeConvertedSources'),money(n(h.codShortfallCollateralUsed)+n(h.guaranteeRefundCredit)),'担保转入余额','collateral');
       }
       // A released hold can predate a later cancellation. Keep the returned part visible at both orders.
       if (h.guaranteeBalanceSources?.length && h.guaranteeStatus==='已释放') {
@@ -281,24 +329,36 @@ const FinancialReporting = (() => {
       const withheld=n(voided(h) ? h.cancellationAppliedOut : h.balanceAppliedOut);
       const traced=money([...(checks.appliedTo.get(no)?.values() || [])].reduce((sum,v)=>sum+v,0));
       if (withheld>traced) {
-        flag(no,'抵扣去向待核对');
+        flag(no,'抵扣去向待核对',gapIssues);
         add('跨单抵扣',money(withheld-traced),'待核对',{orderNo:'',sourceOrderNo:no});
       }
       if (checks.issues.has(no) && rows.length===start) add('账目核对',0,'待核对');
     }
-    const history=[...heads.values()].filter(h=>h.distributor===distributor).flatMap(h=>statementCorrections(h.statementReviews));
+    const tagged=new Set(rows.map(r=>r.allocationReviewId).filter(Boolean)), legacyCounts=new Map();
+    const legacyKey=(no,source,key,amount)=>JSON.stringify([no,source,key,amount]);
+    for (const r of rows.filter(r=>r.allocationKey && !r.allocationReviewId)) {
+      const k=legacyKey(r.orderNo,r.sourceOrderNo,r.key,r.amount);
+      legacyCounts.set(k,(legacyCounts.get(k) || 0)+1);
+    }
     for (const r of rows) {
-      r.issues=[...new Set([...(checks.issues.get(r.orderNo) || []),...(checks.issues.get(r.sourceOrderNo) || [])])];
+      const missing=r.kind==='跨单抵扣' && (!r.orderNo || !r.sourceOrderNo);
+      const reasons=no=>[...(checks.issues.get(no) || []),...(missing ? gapIssues.get(no) || [] : [])];
+      r.issues=[...new Set([...reasons(r.orderNo),...reasons(r.sourceOrderNo)])];
+      const unclear=history.some(e=>e.action==='source' && !e.reversal && !e.allocationField && !tagged.has(e.id) &&
+        !r.allocationReviewId && r.sourceOrderNo===e.sourceOrderNo && r.orderNo===e.orderNo && r.key===e.key && r.amount===e.amount &&
+        legacyCounts.get(legacyKey(e.orderNo,e.sourceOrderNo,e.key,e.amount))>1);
+      if (unclear) {r.issues.push('原抵扣明细待核对');r.identityUnclear=true;}
       const reviews=history.filter(e=>e.action==='source' ? e.orderNo===r.orderNo && r.kind==='跨单抵扣' &&
-        (e.reversal || e.sourceOrderNo===r.sourceOrderNo && (r.allocationReviewId ? r.allocationReviewId===e.id :
-          !e.allocationField && (e.amount===r.amount || e.key!==r.key))) &&
+        !e.reversal && e.sourceOrderNo===r.sourceOrderNo && (r.allocationReviewId ? r.allocationReviewId===e.id :
+          !unclear && !tagged.has(e.id) && !e.allocationField && (e.amount===r.amount || e.key!==r.key)) &&
         (e.key===r.key || e.key==='offset' && ['restored','converted'].includes(r.key)) :
         ['reference','duplicate'].includes(e.action) && (e.orderNo===r.orderNo && e.key===r.key ||
           (e.peers || []).some(p=>p.orderNo===r.orderNo && p.key===r.key) ||
           r.kind==='跨单抵扣' && r.orderNo && r.sourceOrderNo && [r.orderNo,r.sourceOrderNo].includes(e.orderNo)));
-      if (reviews.length) {
+      const lineage=withPriorReviews(reviews,r.orderNo,r.gapId);
+      if (lineage.length) {
         r.businessState=r.state;
-        r.reviews=reviews;
+        r.reviews=lineage;
         const active=reviews.filter(e=>!e.reversal);
         if (active.length) r.state=active.every(e=>e.confirmation) ? '已对账' : '待对账';
         const last=reviews.filter(e=>e.orderNo===r.orderNo && e.key===r.key && e.action==='reference').at(-1);
@@ -311,7 +371,7 @@ const FinancialReporting = (() => {
     for (const e of history.filter(e=>e.action==='source' && e.reversal)) {
       if (heads.get(e.sourceOrderNo)?.distributor!==distributor) continue;
       rows.push({kind:'抵扣修正历史',amount:0,state:'已撤销',date:heads.get(e.orderNo).date,orderNo:e.orderNo,
-        sourceOrderNo:e.sourceOrderNo,key:'reversed:'+e.id,reviews:[e],issues:[],historyOnly:true});
+        sourceOrderNo:e.sourceOrderNo,key:'reversed:'+e.id,reviews:withPriorReviews([e],e.orderNo),issues:[],historyOnly:true});
     }
     return rows.sort((a,b)=>String(b.date || '').localeCompare(String(a.date || '')) ||
       (b.orderNo || b.sourceOrderNo).localeCompare(a.orderNo || a.sourceOrderNo));
@@ -343,7 +403,7 @@ const FinancialReporting = (() => {
       const offsets=Math.max(0,money(n(h.refundBalanceUsed)-heldBalance));
       let cash=0;
       if(h.cod && codVerified) cash=n(h.collectionAmount)+n(h.codShortfallPaid);
-      else if(!h.cod && (h.paymentReview==='approved' || (h.paymentStatus==='已付款' && h.reviewedAt))) cash=n(h.paidAmount);
+      else if(!h.cod) cash=directCash(h);
       const settled=money(Math.min(receivable,Math.max(0,cash+offsets)));
       const remaining=money(Math.max(0,receivable-settled));
       const receiptsComplete=eligible && h.paymentStatus==='已付款' && remaining===0 && (!h.cod || (codVerified && h.guaranteeStatus!=='已担保'));
@@ -383,5 +443,5 @@ const FinancialReporting = (() => {
     out.profit=out.incomplete?null:money(paid.reduce((s,r)=>s+n(r.profit),0));
     return out;
   }
-  return {ruleVersion,records,totals,cancellationPlan,balanceReturnPlan,cancellationContext,cancellationLedger,cancellationTransfers,originalCancellationTransfers,reviewedReference,statementCorrections,distributorStatement};
+  return {ruleVersion,records,totals,directRemaining,cancellationPlan,balanceReturnPlan,cancellationContext,cancellationLedger,cancellationTransfers,originalCancellationTransfers,reviewedReference,statementCorrections,distributorStatement};
 })();

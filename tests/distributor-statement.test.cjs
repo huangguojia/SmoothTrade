@@ -7,6 +7,7 @@ const finance=fs.readFileSync('shared/finance.js','utf8');
 const worker=fs.readFileSync('worker/index.js','utf8').split('export default {')[0];
 vm.runInContext(finance+'\n'+worker.replace('__HTML__','""').replace('__CSS__','""').replace('__APP__','""'),ctx);
 const app=fs.readFileSync('src/app.js','utf8');
+vm.runInContext(app.slice(app.indexOf('function orderCharges('),app.indexOf('function refundableBalance(')),ctx);
 vm.runInContext(app.slice(app.indexOf('function statementOrderLink('),app.indexOf('function distributorAccountPage(')),ctx);
 Object.assign(ctx,{currentRole:'distributor',inPeriod:()=>true,esc:String,money:n=>'$'+n.toFixed(2),status:String,
   distributorHeader:String,panel:(_title,_desc,body)=>body,table:(_headers,rows)=>rows.flat().join(' ')});
@@ -104,6 +105,18 @@ ctx.openStatementReview({dataset:{statementAction:'reverse',no:'T',key:'offset',
 assert.equal(ctx.drawer.title,'撤销原处理');
 for (const key of ['BANK-3','statement-evidence','statement-reason','确认撤销原处理']) assert(ctx.drawer.html.includes(key),key);
 assert(!ctx.drawer.html.includes('OLD-1'));
+const s1={...source,balanceAppliedOut:14.75,collectionAmount:30,qty:1,distributorPrice:10,cod:true,paymentStatus:'已付款',settlementStatus:'待返款'};
+const s2={...s1,orderNo:'S2',paymentReference:'S2-IN',balanceAppliedOut:3.5,collectionAmount:20};
+const t1={...target,qty:1,distributorPrice:17,paidAmount:5,refundBalanceUsed:12,refundBalanceSources:[{orderNo:'S',amount:4.25},{orderNo:'S2',amount:3.5}]};
+const t2={...target,orderNo:'T2',qty:1,distributorPrice:11.25,paidAmount:5,paymentReference:'T2-IN',
+  refundBalanceUsed:6.25,refundBalanceSources:[{orderNo:'S',amount:6.25}]};
+view(s1,s2,t1,t2);
+for (const no of ['S','T']) {
+  const html=ctx.distributorStatementDetail(no);
+  assert(html.includes('已关联 $10.50 · 去向待核对 $4.25 · 可用待返 $5.25'));
+  assert(html.includes('已关联 $7.75 · 来源待核对 $4.25 · 剩余应付 $0.00'));
+}
+assert(ctx.distributorStatementDetail('T2').includes('已关联 $6.25 · 来源待核对 $0.00 · 剩余应付 $0.00'));
 const refreshed=[];
 Object.assign(ctx,{currentPage:7,syncing:false,pendingSync:false,hydrateState:async()=>{ctx.serverVersion=2;},
   renderRole:()=>refreshed.push('list'),openOrderDetail:no=>refreshed.push(no)});

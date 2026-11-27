@@ -1287,3 +1287,13 @@ SKU / 名称 / 规格 / 分类	SKU / name / specification / classification	SKU /
 原退款登记	Original refund entry	Registro original de reembolso
 只能撤销仍生效的已对账来源补录或重复登记标记	Only an active reconciled allocation or duplicate flag can be reversed	Solo se puede revertir una asignación o marca de duplicado conciliada y vigente
 原抵扣分配已发生变化，请核对后再撤销	The original allocation has changed. Verify it before reversing.	La asignación original ha cambiado. Verifícala antes de revertirla.
+撤销本笔抵扣	Reverse this allocation	Revertir esta asignación
+原始抵扣分配	Original allocation	Asignación original
+目标单修正历史	Target order correction history	Historial de correcciones del pedido de destino
+已关联	Allocated	Asignado
+来源待核对	Source to verify	Origen pendiente de verificar
+去向待核对	Target to verify	Destino pendiente de verificar
+可用待返	Available return balance	Saldo disponible para devolución
+请选择本次要补录的抵扣明细	Select the allocation to restore	Selecciona la asignación que deseas restablecer
+原抵扣明细待核对	Original allocation needs verification	Debe verificarse la asignación original
+原抵扣明细	Original allocation entry	Registro de asignación original
