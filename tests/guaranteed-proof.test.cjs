@@ -1,6 +1,8 @@
 const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
 const source=fs.readFileSync('worker/index.js','utf8').split('export default {')[0].replace('__HTML__','""').replace('__CSS__','""').replace('__APP__','""');
-const ctx=vm.createContext({console,structuredClone,Date,crypto:require('node:crypto').webcrypto});vm.runInContext(source,ctx);
+const ctx=vm.createContext({console,structuredClone,Date,crypto:require('node:crypto').webcrypto});
+vm.runInContext(fs.readFileSync('shared/finance.js','utf8'),ctx);
+vm.runInContext(source,ctx);
 const base={orderNo:'SO-260929-0001',distributor:'Test',sku:'S1',qty:1,distributorPrice:100,salePrice:100,collectionAmount:150,feeRate:0,fixedFee:0,cod:true,orderReviewStatus:'已确认',orderStatus:'已确认',paymentStatus:'已付款',fulfillmentStatus:'已发货',trackingNo:'TRACK-123',settlementStatus:'代收待到账',guaranteeStatus:'已担保',guaranteeMode:'credit',guaranteeAmount:100,guaranteeCreditUsed:100,creditDebt:100,unitCostSnapshot:25};
 let state={orders:[{...base}],customers:[{id:'CUS-006',name:'Test'}],skus:[{sku:'S1',category:'X'}],purchases:[],auditLogs:[]},version=1;const events=[];
 const env={FILES:{head:async()=>({})},DB:{prepare(sql){let params=[];return {bind(...v){params=v;return this},async first(){return {payload:JSON.stringify(state),version}},async run(){if(sql.startsWith('UPDATE app_state')){state=JSON.parse(params[0]);version++}return {meta:{changes:1}}},sql}},async batch(s){events.push(...s);return Promise.all(s.map(statement=>statement.run()));}}};

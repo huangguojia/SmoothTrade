@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 const server = vm.createContext({structuredClone});
+vm.runInContext(fs.readFileSync('shared/finance.js','utf8'),server);
 const worker = fs.readFileSync('worker/index.js','utf8').split('export default {')[0];
 vm.runInContext(worker.replace('__HTML__','""').replace('__CSS__','""').replace('__APP__','""'),server);
 const app = fs.readFileSync('src/app.js','utf8');

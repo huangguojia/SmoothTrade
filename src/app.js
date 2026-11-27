@@ -136,6 +136,7 @@ const roles = {
       ["$", "采购付款"],
       ["↩", "代收返款"],
       ["♙", "账户资料"],
+      ["⇄", "分销商往来账"],
     ],
   },
   operations: {
@@ -236,7 +237,7 @@ function navIcon(label){
 // 每角色导航分组：primary 直出，sections 折叠；数字为原 page 索引，顺序递增
 const NAV_LAYOUT = {
   supplier:{primary:[0],sections:[{title:'商品与订单',items:[1,2]},{title:'财务',items:[3]}]},
-  distributor:{primary:[0],sections:[{title:'商品与订单',items:[1,2,3]},{title:'资金',items:[4,5]},{title:'账户',items:[6]}]},
+  distributor:{primary:[0],sections:[{title:'商品与订单',items:[1,2,3]},{title:'资金',items:[4,5,7]},{title:'账户',items:[6]}]},
   operations:{primary:[0],sections:[{title:'客户与审核',items:[1,2]},{title:'商品与库存',items:[3,4,5]},{title:'订单与报价',items:[6,7,8]},{title:'供应商',items:[9,10]}]},
   finance:{primary:[0],sections:[{title:'资金对账',items:[1,2,3]},{title:'成本与报表',items:[4,5]},{title:'审计与结算',items:[6,7]}]},
   admin:{primary:[0],sections:[{title:'账号与权限',items:[1,2]},{title:'价格与费率',items:[3,4]},{title:'治理',items:[5,6,7]},{title:'供应商',items:[8]}]},
@@ -3314,6 +3315,35 @@ function distributorSettlementPage() {
     ),
   )}`;
 }
+function statementOrderLink(no,drawer) {
+  return no ? `<button class="action-button secondary" ${drawer ? 'data-funding-order' : 'data-order-detail'}="${esc(no)}">${esc(no)}</button>` : '—';
+}
+function statementReference(r) {
+  const raw=v=>v ? `<span data-i18n-raw>${esc(v)}</span>` : '';
+  const ref=r.internalReference ? `<span>内部结算记录</span> ${raw(r.reference)}` : raw(r.reference);
+  return [raw(r.method),ref,raw(r.voucher)].filter(Boolean).join(' · ') || '—';
+}
+function statementStatus(r) {
+  return status(r.state,r.state==='待核对' ? 'amber' : 'green') + r.issues.map(i=>`<small>${esc(i)}</small>`).join('');
+}
+function distributorStatementPage() {
+  const rows=(db.distributorStatement || []).filter(r=>inPeriod(r.date));
+  return distributorHeader('分销商往来账','按订单日期查询收款、抵扣和退款。点击单号查看明细。') +
+    panel('资金流水','',table(['订单日期','类型','金额','记账订单 / 抵扣目标单','抵扣来源单','方式 / 流水号 / 凭证','状态'],
+      rows.map(r=>[`<span>${esc(r.date || '—')}</span>`,r.kind,money(r.amount),statementOrderLink(r.orderNo,false),statementOrderLink(r.sourceOrderNo,false),
+        statementReference(r),statementStatus(r)]),'distributor-ledger-scroll'));
+}
+function distributorStatementDetail(no) {
+  if (currentRole!=='distributor') return '';
+  const rows=(db.distributorStatement || []).filter(r=>r.orderNo===no || r.sourceOrderNo===no);
+  if (!rows.length) return '';
+  return `<div class="drawer-section"><h4>分销商往来账</h4>${rows.map(r=>{
+    const other=r.sourceOrderNo===no ? r.orderNo : r.sourceOrderNo;
+    const label=r.sourceOrderNo===no ? '抵扣目标单' : '抵扣来源单';
+    const detail=r.kind==='跨单抵扣' ? `<small>${label} ${statementOrderLink(other,true)}</small>` : `<small>${statementReference(r)}</small>`;
+    return `<div class="detail-row"><span><span>${esc(r.kind)}</span> ${money(r.amount)}${detail}</span><strong>${statementStatus(r)}</strong></div>`;
+  }).join('')}</div>`;
+}
 function distributorAccountPage() {
   const p = distributorProfile();
   return `${distributorHeader("账户资料", "账户权限和专属价格由管理员维护；密码通过安全重置流程修改。")}<div class="account-grid"><section class="profile-card"><div class="profile-avatar">${p.company.slice(0, 1)}</div><h3>${esc(p.company)}</h3><p>${esc(p.id)} · ${status(p.status, "green")}</p><dl><div><dt>登录账号</dt><dd>${esc(p.account)}</dd></div><div><dt>联系邮箱</dt><dd>${esc(p.contact)}</dd></div><div><dt>联系电话</dt><dd>${esc(p.phone)}</dd></div><div><dt>默认付款方式</dt><dd>${esc(p.defaultPayment)}</dd></div><div><dt>默认发货方式</dt><dd>${esc(p.defaultShipping)}</dd></div></dl><button class="primary-button" data-reset-password="1">申请重置密码</button></section><section class="panel account-permissions"><div class="panel-head"><div><span class="eyebrow">ACCOUNT PERMISSIONS</span><h3>账户权限</h3></div></div><div class="permission-list"><div><span>可见品类</span><strong>${(p.visibleCategories || []).join(" / ")}</strong></div><div><span>允许创建订单</span>${status("是", "green")}</div><div><span>允许代收货款</span>${status(p.allowCod ? "是" : "否", p.allowCod ? "green" : "red")}</div><div><span>单笔代收额度</span><strong>${money(p.codLimit)}</strong></div><div><span>查看采购成本</span>${status("否", "red")}</div><div><span>查看公司利润</span>${status("否", "red")}</div><div><span>风险状态</span><strong>${esc(p.riskNote)}</strong></div></div></section></div>`;
@@ -4244,7 +4274,7 @@ function renderRole(role, page = 0) {
   );
   document.body.classList.toggle(
     "distributor-ledger-mode",
-    role === "distributor" && [4, 5].includes(page),
+    role === "distributor" && [4, 5, 7].includes(page),
   );
   const d = roles[role];
   byId("role-name").textContent = d.name;
@@ -4276,6 +4306,7 @@ function renderRole(role, page = 0) {
       distributorPaymentPage,
       distributorSettlementPage,
       distributorAccountPage,
+      distributorStatementPage,
     ],
     financeViews = [
       financeHome,
@@ -6869,7 +6900,7 @@ function refundNotePreview(o) {
   const note=String(o.refundNote);
   return `<small class="refund-note-preview"><span>返款说明</span>：<span data-i18n-raw>${esc(note.length > 70 ? note.slice(0,70)+"…" : note)}</span></small><button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看返款说明</button>`;
 }
-function cancellationRefundDetail(o,context) {
+function cancellationRefundDetail(o,context,statementIssues=[]) {
   if (o.cancellationRefundAmount == null) return '';
   const paid=Number(o.cancellationRefundedAmount || 0), total=Number(o.cancellationRefundAmount);
   const ledger=FinancialReporting.cancellationLedger(o,context), transfers=FinancialReporting.cancellationTransfers(o);
@@ -6877,12 +6908,12 @@ function cancellationRefundDetail(o,context) {
   const review=(by,when)=>[by,when].filter(Boolean).map(esc).join(" · ") || "—";
   const funding=o.cancellationFunding ? cancellationFundingRows(o.cancellationFunding) :
     o.cancellationRestoredBalance ? row("退回待返余额",money(o.cancellationRestoredBalance)) : "";
-  const receiptRows=(ledger?.receipts || []).map(p=>row(p.kind==="supplement" ? "补款流水号" : "原收款流水",
+  const receiptRows=(ledger?.receipts || []).map(p=>row(p.kind==="supplement" ? "补款流水号" : p.internalReference ? "内部结算记录" : "原收款流水",
     `${money(p.amount)}<small data-i18n-raw>${esc(p.method)} · ${esc(p.reference || "—")}</small>`));
   return [row("应退金额",money(total)),row("累计已退",money(paid)),row("待退余额",money(Math.max(0,roundMoney(total-paid)))),funding,...receiptRows,
-    ...(ledger?.issues || []).map(reason=>row("待核对",esc(reason))),
-    o.financeReconciled ? row("原收款已对账",review(o.financeReconciledBy,o.financeReconciledAt)) : "",
-    o.financeCancellationReconciled ? row("取消退款已对账",review(o.financeCancellationReconciledBy,o.financeCancellationReconciledAt)) : "",
+    ...[...new Set([...(ledger?.issues || []),...statementIssues])].map(reason=>row("待核对",esc(reason))),
+    o.financeReconciled && !statementIssues.length && !ledger?.issues.length ? row("原收款已对账",review(o.financeReconciledBy,o.financeReconciledAt)) : "",
+    o.financeCancellationReconciled && !statementIssues.length && ledger?.status==='已对账' ? row("取消退款已对账",review(o.financeCancellationReconciledBy,o.financeCancellationReconciledAt)) : "",
     ...transfers.map(p=>row(`<span data-i18n-raw>${esc(p.method)} · ${esc(p.reference)}</span><small>退款凭证 · ${esc(p.voucher || "—")}</small><small data-i18n-raw>${review(p.by,p.at)} ${esc(p.note || "")}</small>`,money(p.amount)))].join("");
 }
 function cancellationFundingRows(plan) {
@@ -6971,7 +7002,7 @@ function openOrderDetail(orderNo) {
       .map(esc)
       .join("<br>"),
     cancellation = o.cancellationStatus
-      ? `<div class="drawer-section"><h4>取消订单流程</h4><div class="detail-row"><span>取消状态</span><strong>${esc(o.cancellationStatus)}</strong></div><div class="detail-row"><span>申请原因</span><strong>${esc(o.cancellationReason || "—")}</strong></div>${o.cancellationReviewNote ? `<div class="detail-row"><span>运营说明</span><strong>${esc(o.cancellationReviewNote)}</strong></div>` : ""}${cancellationRefundDetail(o,currentRole === "finance" ? FinancialReporting.cancellationContext(db.orders) : undefined)}</div>`
+      ? `<div class="drawer-section"><h4>取消订单流程</h4><div class="detail-row"><span>取消状态</span><strong>${esc(o.cancellationStatus)}</strong></div><div class="detail-row"><span>申请原因</span><strong>${esc(o.cancellationReason || "—")}</strong></div>${o.cancellationReviewNote ? `<div class="detail-row"><span>运营说明</span><strong>${esc(o.cancellationReviewNote)}</strong></div>` : ""}${cancellationRefundDetail(o,currentRole === "finance" ? FinancialReporting.cancellationContext(db.orders) : undefined, (db.distributorStatement || []).filter(r=>r.orderNo===orderNo || r.sourceOrderNo===orderNo).flatMap(r=>r.issues))}</div>`
       : "";
   showDrawer(
     "ORDER DETAIL",
@@ -6985,7 +7016,7 @@ function openOrderDetail(orderNo) {
       })
       .join(
         "",
-      )}<div class="purchase-detail-empty hidden" id="order-detail-empty">没有匹配的 SKU</div></div></div></div><div class="cod-card purchase-cost-summary"><div class="formula-row"><span>商品金额</span><strong>${o.fxPending?"待核算":money(products)}</strong></div><div class="formula-row"><span>操作费</span><strong>${money(charges.operation)}</strong></div><div class="formula-row"><span>物流费</span><strong>${money(charges.logistics)}</strong></div><div class="formula-total"><span>订单费用合计</span><strong>${o.fxPending?"待核算":money(charges.total)}</strong></div></div>${o.cod && !o.fxPending ? codOrderDetail(lines) : ""}${orderFxDetail(lines)}${orderPaymentProofs(o)}${refundRecordDetail(o)}${cancellation}<div class="drawer-section"><h4>流程状态</h4><div class="purchase-summary-grid"><div><span>发货来源</span><strong>${fulfillmentSourceLabel(o)}</strong><small data-i18n-raw>${esc(o.fulfillmentSourceReason || "")}</small></div><div><span>订单审核</span><strong>${esc(orderReviewState(o))}</strong></div><div><span>付款</span><strong>${esc(o.paymentStatus || "—")}</strong></div><div><span>履约</span><strong>${esc(fulfillmentDisplayStatus(o) || "—")}</strong></div><div><span>物流单号</span><strong>${esc(o.trackingNo || "—")}</strong></div></div></div>`,
+      )}<div class="purchase-detail-empty hidden" id="order-detail-empty">没有匹配的 SKU</div></div></div></div><div class="cod-card purchase-cost-summary"><div class="formula-row"><span>商品金额</span><strong>${o.fxPending?"待核算":money(products)}</strong></div><div class="formula-row"><span>操作费</span><strong>${money(charges.operation)}</strong></div><div class="formula-row"><span>物流费</span><strong>${money(charges.logistics)}</strong></div><div class="formula-total"><span>订单费用合计</span><strong>${o.fxPending?"待核算":money(charges.total)}</strong></div></div>${o.cod && !o.fxPending ? codOrderDetail(lines) : ""}${orderFxDetail(lines)}${orderPaymentProofs(o)}${refundRecordDetail(o)}${cancellation}${distributorStatementDetail(orderNo)}<div class="drawer-section"><h4>流程状态</h4><div class="purchase-summary-grid"><div><span>发货来源</span><strong>${fulfillmentSourceLabel(o)}</strong><small data-i18n-raw>${esc(o.fulfillmentSourceReason || "")}</small></div><div><span>订单审核</span><strong>${esc(orderReviewState(o))}</strong></div><div><span>付款</span><strong>${esc(o.paymentStatus || "—")}</strong></div><div><span>履约</span><strong>${esc(fulfillmentDisplayStatus(o) || "—")}</strong></div><div><span>物流单号</span><strong>${esc(o.trackingNo || "—")}</strong></div></div></div>`,
   );
 }
 byId("workspace-content").addEventListener("click", (e) => {

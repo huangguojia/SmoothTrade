@@ -1220,3 +1220,28 @@ SKU / 名称 / 规格 / 分类	SKU / name / specification / classification	SKU /
 请先核实或驳回已提交的收款凭证，再批准取消	Verify or reject the submitted receipt before approving cancellation	Verifique o rechace el comprobante antes de aprobar la cancelación
 资金记录待核对	Funding records need verification	Movimientos pendientes de verificación
 核对收款凭证	Review receipt	Revisar comprobante de cobro
+分销商往来账	Distributor statement	Estado de cuenta del distribuidor
+按订单日期查询收款、抵扣和退款。点击单号查看明细。	Find receipts, offsets and refunds by order date. Select an order to view details.	Consulta cobros, compensaciones y reembolsos por fecha de pedido. Selecciona un pedido para ver los detalles.
+资金流水	Transactions	Movimientos
+记账订单 / 抵扣目标单	Order / offset target	Pedido / destino de la compensación
+抵扣来源单	Offset source order	Pedido de origen
+抵扣目标单	Offset target order	Pedido de destino
+方式 / 流水号 / 凭证	Method / reference / voucher	Método / referencia / comprobante
+原收款	Original receipt	Cobro original
+补差收款	Top-up receipt	Cobro complementario
+取消退款	Cancellation refund	Reembolso por cancelación
+跨单抵扣	Cross-order offset	Compensación entre pedidos
+收款流水重复	Duplicate receipt reference	Referencia de cobro duplicada
+取消退款账目待核对	Cancellation refund needs review	El reembolso por cancelación requiere revisión
+缺少收款流水	Missing receipt reference	Falta la referencia del cobro
+缺少退款流水	Missing refund reference	Falta la referencia del reembolso
+已核实	Verified	Verificado
+已登记	Recorded	Registrado
+已退回原单	Returned to source order	Devuelto al pedido de origen
+已转入现金退款	Included in cash refund	Incluido en el reembolso en efectivo
+担保占用	Held as collateral	Retenido como garantía
+已抵扣	Applied	Aplicado
+担保转入余额	Collateral converted to balance	Garantía convertida en saldo
+账目核对	Account review	Revisión de movimientos
+抵扣去向待核对	Offset target needs verification	Destino de la compensación pendiente de verificar
+缺少收款凭证	Missing receipt voucher	Falta el comprobante de cobro

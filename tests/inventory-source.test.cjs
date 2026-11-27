@@ -1,6 +1,8 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
 const source=fs.readFileSync('worker/index.js','utf8').split('export default {')[0].replace('__HTML__','""').replace('__CSS__','""').replace('__APP__','""');
-const ctx=vm.createContext({console,structuredClone,Date,crypto:require('crypto').webcrypto});vm.runInContext(fs.readFileSync('worker/suppliers.js','utf8')+'\n'+source,ctx);
+const ctx=vm.createContext({console,structuredClone,Date,crypto:require('crypto').webcrypto});
+vm.runInContext(fs.readFileSync('shared/finance.js','utf8'),ctx);
+vm.runInContext(fs.readFileSync('worker/suppliers.js','utf8')+'\n'+source,ctx);
 const old={orderNo:'SO-261012-0004',sku:'BA10',qty:1,salePrice:10,distributor:'Test',recipientName:'Test',address1:'Street',city:'City',state:'CA',postalCode:'12345',country:'US',cod:false,orderReviewStatus:'已确认',orderStatus:'已确认',paymentStatus:'已付款',paymentDue:0,settlementStatus:'非代收',fulfillmentStatus:'已发货',trackingNo:'TRACK'};
 let state={orders:[{...old}],customers:[{id:'CUS-006',name:'Test',account:'test',status:'正常',visibleCategories:['X'],warehouseProfit:35,logisticsFee:20}],skus:[{sku:'BA10',category:'X',customerPrice:10},{sku:'OTHER',category:'X',customerPrice:20}],categories:['X'],systemUsers:[],purchases:[],auditLogs:[]},version=1;let supplierCategories=[];const events=[];
 const env={DB:{prepare(sql){let params=[];return {sql,bind(...p){params=p;return this},async first(){if(sql.includes('supplier_tasks'))return null;return {payload:JSON.stringify(state),version}},async all(){return {results:supplierCategories}},async run(){if(sql.startsWith('UPDATE app_state')){assert.equal(params[3],version);state=JSON.parse(params[0]);version++}return {meta:{changes:1}}}}},async batch(s){events.push(...s);const results=[];for(const x of s)results.push(await x.run());return results;}}};

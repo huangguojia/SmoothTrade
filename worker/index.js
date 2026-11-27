@@ -986,8 +986,19 @@ function publicState(state, u) {
     out.categories = out.categories.filter(category => visible.has(category));
     out.assignedCategories = (out.assignedCategories || []).filter(category => visible.has(category));
     out.categoryFees = Object.fromEntries(Object.entries(out.categoryFees || {}).filter(([category]) => visible.has(category)));
+    out.distributorStatement = name ? FinancialReporting.distributorStatement(out.orders,name) : [];
     out.orders = (out.orders || []).filter((x) => name && x.distributor === name);
-    for (const line of out.orders) for (const key of internalOrderCosts) delete line[key];
+    const sources = new Set(out.orders.filter(o=>o.cod).map(o=>o.orderNo));
+    for (const line of out.orders) {
+      for (const key of internalOrderCosts) delete line[key];
+      const visibleSource=a=>a && a.orderNo!==line.orderNo && sources.has(a.orderNo);
+      for (const key of ['refundBalanceSources','codShortfallBalanceSources','guaranteeBalanceSources','guaranteeConvertedSources']) {
+        if (Array.isArray(line[key])) line[key]=line[key].filter(visibleSource);
+      }
+      for (const key of ['allocations','convertedSources']) {
+        if (Array.isArray(line.cancellationFunding?.[key])) line.cancellationFunding[key]=line.cancellationFunding[key].filter(visibleSource);
+      }
+    }
     out.customers = customer ? [customer] : [];
     out.systemUsers = [];
     out.purchases = [];
@@ -996,6 +1007,13 @@ function publicState(state, u) {
     out.auditLogs = [];
   }
   return out;
+}
+async function orderResponseState(env,state,u) {
+  if (u.role!=='distributor') return publicState(state,u);
+  // Action responses must carry the same archived links as a fresh GET. Only enrich the response copy.
+  const snapshot={...state,orders:(state.orders || []).map(o=>({...o}))};
+  await loadCancellationEvidence(env,snapshot);
+  return publicState(snapshot,u);
 }
 function equal(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
@@ -2132,7 +2150,7 @@ async function performOrderCollectionAction(env, u, action, body) {
       return { error: "分销商账号不可用", status: 403 };
     if (requestId) {
       const prior = state.orders.filter(o => o.creationRequestId === requestId && o.distributor === customer.name);
-      if (prior.length) return {ok:true,version:row.version,state:publicState(state,u),orderNos:[...new Set(prior.map(o=>o.orderNo))],lineCount:prior.length};
+      if (prior.length) return {ok:true,version:row.version,state:await orderResponseState(env,state,u),orderNos:[...new Set(prior.map(o=>o.orderNo))],lineCount:prior.length};
     }
   if(action === "create" && typeof body.order?.cod !== "boolean") return {error:"请明确选择订单类型",status:422};
     let sourceHistory = null;
@@ -2346,7 +2364,7 @@ async function performOrderCollectionAction(env, u, action, body) {
     return {
       ok: true,
       version: row.version + 1,
-      state: publicState(state, u),
+      state: await orderResponseState(env,state,u),
       orderNos: created.map((x) => x.orderNo),
       lineCount: created.reduce((n, x) => n + x.items, 0),
     };
@@ -3433,7 +3451,7 @@ async function performOrderAction(env, u, orderNo, action, body) {
           .bind(orderNo,o.distributor,guaranteeEvent.eventType,guaranteeEvent.source,Math.round(guaranteeEvent.amount*100),u.username,now,guaranteeEvent.note,row.version+1,writer)] : []),
       ]);
       if (!result[0]?.meta?.changes) continue;
-      return { ok: true, version: row.version + 1, state: publicState(reviewOrders ? {...state,orders:reviewOrders} : state,u) };
+      return { ok: true, version: row.version + 1, state: await orderResponseState(env,reviewOrders ? {...state,orders:reviewOrders} : state,u) };
     }
     const after = orderEventSnapshot(lines[0]),
       result = await env.DB.prepare(
@@ -3472,7 +3490,7 @@ async function performOrderAction(env, u, orderNo, action, body) {
       ),
     ];
     await env.DB.batch(statements);
-    return { ok: true, version: row.version + 1, state: publicState(state, u) };
+    return { ok: true, version: row.version + 1, state: await orderResponseState(env,state,u) };
   }
   return { error: "订单刚被其他用户更新，请刷新后重试", status: 409 };
 }
@@ -3629,7 +3647,7 @@ async function performRejectedOrderAction(env, u, orderNo, action, body) {
         "INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) VALUES(?,?,?,?,?,?)",
       ).bind(now, u.username, u.role, label, orderNo, detail),
     ]);
-    return { ok: true, version: row.version + 1, state: publicState(state, u) };
+    return { ok: true, version: row.version + 1, state: await orderResponseState(env,state,u) };
   }
   return { error: "订单刚被其他用户更新，请重试", status: 409 };
 }
@@ -3684,7 +3702,7 @@ async function loadCancellationEvidence(env,state,lines=state.orders) {
         restoredBySource.set(key,orderMoney((restoredBySource.get(key)||0)+a.amount));
       }
       function stillAllocated(entries,shortfall) {
-        return (entries || []).map(a=>{
+        return (Array.isArray(entries) ? entries : []).filter(a=>a?.orderNo && Number.isFinite(a.amount) && a.amount>0).map(a=>{
           const key=JSON.stringify([a.orderNo,shortfall]), pending=restoredBySource.get(key)||0, take=Math.min(a.amount,pending);
           restoredBySource.set(key,orderMoney(pending-take));
           return {...a,amount:orderMoney(a.amount-take)};
@@ -4663,7 +4681,7 @@ async function api(req, env, url, ctx) {
       "app_state",
       `客户端版本 ${body.version}`,
     );
-    return json({ ok: true, version: (row?.version || 0) + 1, updatedAt: now,state:publicState(next,u) });
+    return json({ ok: true, version: (row?.version || 0) + 1, updatedAt: now,state:await orderResponseState(env,next,u) });
     }
     return json({error:"当前写入较繁忙，输入已保留，请稍后重试",code:"VERSION_CONFLICT"},409);
   }
