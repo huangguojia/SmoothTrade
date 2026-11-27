@@ -2,6 +2,11 @@ const fs=require('fs'),vm=require('vm'),assert=require('assert/strict'),src=fs.r
 const c=vm.createContext({document:{},validLatestFx:()=>false,db:{skus:[{sku:'STAMP',currency:'CNY'},{sku:'USD',currency:'USD'}]},profitTrial:{items:{STAMP:2},goodsIncome:100,shippingIncome:0,operationFee:20,feeRate:3},distributorProfile:()=>({name:'Test'}),effectivePrice:()=>10});
 vm.runInContext(src.slice(src.indexOf('const byId ='),src.indexOf('async function persistState')),c);
 assert.equal(vm.runInContext('money(12,"CNY")',c),'¥12.00');assert.equal(vm.runInContext('money(12)',c),'$12.00');
+vm.runInContext(src.slice(src.indexOf('function inventoryValue('),src.indexOf('function operationsHome(')),c);
+const stock={STAMP:{stock:10,avg:35},USD:{stock:2,avg:10}};
+assert.equal(c.inventoryValue(c.db.skus,stock),'¥350.00 / $20.00');
+assert.equal(c.inventoryValue([c.db.skus[0]],stock),'¥350.00');
+assert.equal(c.inventoryValue([],stock),'$0.00');
 vm.runInContext(src.slice(src.indexOf('function profitTrialNumbers()'),src.indexOf('function distributorProfitCalculator()')),c);
 assert.equal(c.profitTrialNumbers().profit,null);assert.equal(c.profitTrialNumbers().productCost,null);
 c.profitTrial.items={USD:2};assert.equal(c.profitTrialNumbers().profit,57);

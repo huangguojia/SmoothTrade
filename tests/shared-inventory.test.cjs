@@ -7,4 +7,23 @@ vm.runInContext(block('isVoidedOrder','orderGroups')+block('managedSkus','skuIte
 for(const customer of ['ALL','one','two','no-orders']){ctx.currentCustomer=customer;const actual=vm.runInContext('(()=>{const inv=inventory(),skus=managedSkus();return [skus.reduce((n,s)=>n+inv[s.sku].available,0),skus.reduce((n,s)=>n+inv[s.sku].stock*inv[s.sku].avg,0),inv.A.periodOut]})()',ctx);assert.deepEqual([...actual],[135,1900,10]);}
 ctx.currentCategory='X';assert.equal(vm.runInContext('managedSkus().length',ctx),2);ctx.currentCategory='Y';assert.equal(vm.runInContext('managedSkus().length',ctx),0);
 assert.match(block('operationsHome','customerPage'),/vs = managedSkus\(\)/);assert.match(block('inventoryPanel','inventoryPage'),/rows = managedSkus\(\)/);
+db.purchases=[{sku:'A',qty:10,receivedQty:11,damagedQty:1,price:1,status:'已入库'}];
+const line={sku:'A',qty:2,fulfillmentStatus:'待审核',orderReviewStatus:'待运营审核'};
+db.orders=[line,{...line,qty:99,fulfillmentSource:'external'},{...line,qty:99,fulfillmentMode:'supplier'},
+  {...line,qty:99,cancellationStatus:'已取消'},{...line,qty:99,orderReviewStatus:'审核驳回'}];
+function expectStock(pending,locked,out,available) {
+  const stock=ctx.inventory().A;
+  assert.deepEqual([stock.pending,stock.locked,stock.outQty,stock.available],[pending,locked,out,available]);
+}
+expectStock(2,0,0,10);
+Object.assign(line,{orderReviewStatus:'已确认',paymentStatus:'待付款',fulfillmentStatus:'待锁库'});
+expectStock(2,0,0,10);
+line.fulfillmentStatus='待采购';expectStock(2,0,0,10);
+line.fulfillmentStatus='已锁库';expectStock(0,2,0,8);
+line.fulfillmentStatus='已发货';expectStock(0,0,2,8);
+line.fulfillmentStatus='已签收';expectStock(0,0,2,8);
+assert.match(block('operationsHome','customerPage'),/本仓可用库存.*待锁库需求/);
+const css=fs.readFileSync('src/styles.css','utf8');
+assert.match(css,/#workspace-content:has\(\.quick-grid\)\s*\{[^}]*overflow-y:\s*auto/);
+assert.match(css,/#workspace-content:has\(\.quick-grid\)\s*>\s*\.content-grid\s*\{[^}]*grid-template-rows:\s*auto/);
 console.log('PASS: shared stock/value unchanged across 4 distributor filters; voided orders excluded; category permissions retained.');

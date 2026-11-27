@@ -1,0 +1,69 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const server = vm.createContext({structuredClone});
+const worker = fs.readFileSync('worker/index.js','utf8').split('export default {')[0];
+vm.runInContext(worker.replace('__HTML__','""').replace('__CSS__','""').replace('__APP__','""'),server);
+const app = fs.readFileSync('src/app.js','utf8');
+const block = (from,to) => app.slice(app.indexOf('function '+from+'('),app.indexOf('function '+to+'('));
+const buyer = {role:'distributor',username:'buyer',distributorId:'A'};
+const sku = {name:'测试商品',currency:'CNY',category:'邮品',channel1:8,customerPrice:22,lowStock:2};
+const line = {
+  recipientName:'模拟收件人',address1:'测试路',city:'测试市',state:'CA',postalCode:'10000',country:'US',
+  distributor:'甲',orderNo:'A-1',sku:'停购',qty:1,date:'2026-11-19',salePrice:35,
+  purchasePriceSnapshot:8,supplierPurchaseSnapshot:{unitCents:800},unitCostSnapshot:8,
+};
+const state = {
+  categories:['邮品','礼品','其他'], assignedCategories:['邮品','礼品','其他'], systemUsers:[],auditLogs:[],
+  skus:[{...sku,sku:'覆盖'},{...sku,sku:'加价'},{...sku,sku:'默认',category:'礼品'},{...sku,sku:'停购',category:'其他'}],
+  customers:[{id:'A',account:'buyer',name:'甲',visibleCategories:['邮品','礼品'],allowedCollectionMethods:['PayPal']},
+    {id:'B',account:'other',name:'乙',visibleCategories:['其他']}],
+  purchases:[{sku:'加价',poNo:'测试批',qty:10,price:10,status:'已入库'}],
+  orders:[line,{...line,distributor:'乙',orderNo:'B-1',sku:'加价',qty:3,fulfillmentStatus:'已锁库'}],
+  priceOverrides:{'甲':{'覆盖':9,'停购':4},'乙':{'加价':6}}, categoryMarkups:{'甲':{'邮品':25},'乙':{'其他':75}},
+  categoryFees:{'邮品':{operation:1,logistics:2},'其他':{operation:10,logistics:20}},
+};
+const view = server.publicState(structuredClone(state),buyer);
+assert.deepEqual(Array.from(view.skus,s => s.sku),['覆盖','加价','默认']);
+assert.deepEqual(Array.from(view.skus,s => s.customerPrice),[9,12.5,22]);
+for (const product of view.skus) {
+  assert.equal(product.customerPrice,server.serverEffectivePrice(state,'甲',product.sku));
+  assert.ok(!('channel1' in product));
+}
+assert.equal(view.skus[1].availableQty,7);
+assert.deepEqual(Array.from(view.categories),['邮品','礼品']);
+assert.deepEqual(Object.keys(view.categoryFees),['邮品']);
+assert.equal(view.orders.length,1);
+assert.equal(view.orders[0].sku,'停购');
+assert.equal(view.orders[0].salePrice,35);
+assert.ok(!('purchasePriceSnapshot' in view.orders[0]) && !('supplierPurchaseSnapshot' in view.orders[0]));
+assert.equal(view.purchases.length,0);
+assert.equal(Object.keys(view.categoryMarkups).length,0);
+assert.equal(Object.keys(view.priceOverrides).length,0);
+const desk = server.publicState(structuredClone(state),{role:'finance'});
+assert.equal(desk.skus[1].channel1,8);
+assert.equal(desk.orders[0].purchasePriceSnapshot,8);
+assert.equal(server.publicState(structuredClone(state),{...buyer,distributorId:'missing'}).skus.length,0);
+
+const browser = vm.createContext({db:view,inPeriod:() => true});
+vm.runInContext(block('inventory','dateControls') + block('isVoidedOrder','orderGroups') + block('priceRule','operationFee'), browser);
+assert.equal(browser.inventory()['加价'].available,7);
+assert.equal(browser.effectivePrice('甲','加价'),12.5);
+assert.equal(browser.effectivePrice('甲','覆盖'),9);
+assert.equal(browser.effectivePrice('甲','默认'),22);
+
+// Existing lines keep their original entitlement. New purchases need current authorization.
+const previous = structuredClone(state);
+previous.customers[0].visibleCategories.push('其他');
+previous.customers[1].visibleCategories.push('邮品');
+assert.equal(server.validate(state,previous).length,0);
+const increased = structuredClone(state);
+increased.orders[0].qty++;
+assert.ok(server.validate(increased,previous).some(e => e.includes('无权采购')));
+const next = structuredClone(state);
+next.orders.push({...line,orderNo:'A-2'});
+assert.ok(server.validate(next,previous).some(e => e.includes('无权采购')));
+assert.equal(server.operationsCanReview(state,{categories:['邮品']},[{sku:'加价'}]),true);
+assert.equal(server.operationsCanReview(state,{categories:['邮品']},[{sku:'加价'},{sku:'停购'}]),false);
+console.log('PASS distributor catalog, personal prices, shared availability, historical orders and review scope');

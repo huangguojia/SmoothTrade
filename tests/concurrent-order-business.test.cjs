@@ -27,5 +27,42 @@ const first=await c.performOrderCollectionAction(env,user,'import',imported),sec
 const extra=await c.performOrderCollectionAction(env,user,'create',body(3));assert(extra.ok);
 await Promise.all([c.performOrderAction(env,ops,extra.orderNos[0],'review_order',{approved:true,operation:0,logistics:0,confirmPayment:true,paid:10}),c.performOrderAction(env,user,extra.orderNos[0],'request_cancel',{reason:'customer changed mind'})]);
 assert.equal(c.validateOrderStateMachine(get()).length,0);assert(c.serverInventory(get()).A1.available>=0);
+// Two independent reviews compete for the same distributor's verified USD 44.
+const funds = get();
+funds.purchases[0].qty = 100;
+const credit = {
+  recipientName: order.recipientName, address1: order.address1, city: order.city,
+  state: order.state, postalCode: order.postalCode, country: order.country,
+  orderNo: 'SOURCE-44', distributor: 'Buyer', date: order.date, sku: 'A1', qty: 1,
+  distributorPrice: 30, cod: true, collectionMethod:'PayPal', collectionAmount: 74, feeRate: 0, fixedFee: 0,
+  operationFeeSnapshot: 0, logisticsFeeSnapshot: 0, refundAmount: 44,
+  orderReviewStatus: '已确认', paymentStatus: '已付款', paymentReview: 'cod_verified',
+  fulfillmentStatus: '已签收', trackingNo:'TEST-DELIVERY', settlementStatus: '待返款',
+};
+funds.orders = [credit, {...credit, orderNo:'OTHER-SOURCE', distributor:'Buyer2', collectionAmount:110, refundAmount:80}];
+db.prepare('UPDATE app_state SET payload=?,version=version+1').run(JSON.stringify(funds));
+const targets = [];
+for (const requestId of ['balance-review-0001', 'balance-review-0002']) {
+  const created = await c.performOrderCollectionAction(env, user, 'create', {
+    requestId, order: {...order, items: [{sku:'A1', qty:3}]},
+  });
+  assert.ok(created.ok, JSON.stringify(created));
+  targets.push(created.orderNos[0]);
+}
+const review = no => c.performOrderAction(env, ops, no, 'review_order', {approved:true, operation:0, logistics:0});
+const settled = await Promise.all(targets.map(review));
+assert.ok(settled.every(r => r.ok), JSON.stringify(settled));
+const snapshot = get();
+const bills = snapshot.orders.filter(x => targets.includes(x.orderNo));
+assert.deepEqual(bills.map(x => x.refundBalanceUsed).sort((a,b) => a-b), [14,30]);
+for (const bill of bills) {
+  assert.equal(bill.refundBalanceUsed + bill.paymentDue, 30);
+  assert.equal(bill.paymentStatus, bill.paymentDue ? '待付款' : '已付款');
+}
+assert.equal(snapshot.orders.find(x => x.orderNo === credit.orderNo).balanceAppliedOut, 44);
+assert.equal(c.serverRefundableBalance(snapshot,'Buyer'), 0);
+assert.equal(c.serverRefundableBalance(snapshot,'Buyer2'), 80);
+assert.equal((await review(targets[0])).status, 409);
+assert.deepEqual(get().orders, snapshot.orders, 'Replaying a review must not move the balance twice');
 console.log('PASS parallel creation/retry, last-unit review, distributor isolation, import replay, review/cancel race and nonnegative inventory');
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -7,7 +7,7 @@ function orderCategoryFees(state,customer,items=[]){
 let latestFx=null,fxLoading=false,fxLoadError='',fxAttemptAt=0;
 function validLatestFx(){return latestFx&&latestFx.rate>0&&Number(latestFx.validUntil)>Date.now();}
 async function loadLatestFx(force=false){
-  if(fxLoading||(!force&&validLatestFx()&&Date.now()-Number(latestFx.fetchedAt)<3600000)||(!force&&Date.now()-fxAttemptAt<30000))return;
+  if(fxLoading||(!force&&validLatestFx()&&Date.now()<(latestFx.refreshAt??Number(latestFx.fetchedAt)+3600000))||(!force&&Date.now()-fxAttemptAt<30000))return;
   fxLoading=true;fxAttemptAt=Date.now();fxLoadError='';
   try{const res=await fetch('/api/fx/latest'),q=await res.json();if(!res.ok)throw Error(q.error||'汇率获取失败');latestFx=q;}catch(e){fxLoadError=e.message;}finally{
     fxLoading=false;
@@ -15,20 +15,108 @@ async function loadLatestFx(force=false){
     if(currentRole==='distributor'&&byId('dist-product-results'))byId('dist-product-results').innerHTML=distributorProductResults();
   }
 }
+function needsReviewFx(lines, supplierUsesCny = null) {
+  return supplierUsesCny === true || lines.some(line => {
+    const currency = db.skus.find(sku => sku.sku === line.sku)?.currency || 'USD';
+    return (line.sourceCurrency || currency) === 'CNY' || (supplierUsesCny === null && currency === 'CNY');
+  });
+}
+
+function reviewFxPanel(orderNo, lines) {
+  const needed = needsReviewFx(lines);
+  if (needed) setTimeout(() => refreshReviewFx(orderNo), 0);
+  return `<section class="drawer-section" data-review-fx-panel ${needed ? '' : 'hidden'}>
+    <h4>本单审核汇率</h4><p id="order-review-fx" data-order="${esc(orderNo)}" aria-live="polite">正在核对报价…</p>
+    <button type="button" class="action-button secondary" data-order-fx-refresh="${esc(orderNo)}">刷新本单汇率</button></section>`;
+}
+
+function updateReviewFxRequirement(orderNo, lines, supplierUsesCny) {
+  const el = byId('order-review-fx');
+  if (el?.dataset.order !== orderNo) return;
+  const panel = el.closest('[data-review-fx-panel]');
+  const required = needsReviewFx(lines, supplierUsesCny);
+  if (panel.hidden === !required) return;
+  panel.hidden = !required;
+  if (required) refreshReviewFx(orderNo);
+  else { delete el.dataset.quote; delete el.dataset.request; }
+}
+
+async function refreshReviewFx(orderNo) {
+  const el = byId('order-review-fx');
+  if (el?.dataset.order !== orderNo || el.closest('[data-review-fx-panel]').hidden) return;
+  const request = crypto.randomUUID();
+  el.dataset.request = request;
+  delete el.dataset.quote;
+  el.textContent = '正在核对报价…';
+  try {
+    const response = await fetch('/api/fx/order?order=' + encodeURIComponent(orderNo), {cache:'no-store'});
+    const quote = await response.json();
+    if (request !== el.dataset.request) return;
+    if (!response.ok) throw Error(quote.error || '无法读取本单汇率');
+    const amount = db.orders.filter(line => line.orderNo === orderNo).reduce((sum, line) => {
+      const currency = line.sourceCurrency || db.skus.find(sku => sku.sku === line.sku)?.currency || 'USD';
+      const unit = Number(line.sourceUnitPrice ?? line.distributorPrice ?? line.salePrice);
+      const usd = unit / (currency === 'CNY' ? quote.rate : 1);
+      return sum + Number(line.qty) * Math.round((usd + Number.EPSILON) * 1e6) / 1e6;
+    }, 0);
+    const display = money(amount);
+    const changed = el.dataset.lastQuote && el.dataset.lastQuote !== quote.id;
+    const previous = changed ? `上次核对 1 USD = ${el.dataset.rate} CNY，商品金额 ${el.dataset.amount}。请重新确认。 ` : '';
+    const source = quote.reference ? quote.source + ' · ' + quote.reference : quote.source;
+    el.textContent = previous + `1 USD = ${quote.rate} CNY · ${source} · 报价日期 ${quote.updatedAt.slice(0,10)} · 折算商品金额 ${display} USD`;
+    Object.assign(el.dataset, {quote:quote.id, lastQuote:quote.id, amount:display, rate:String(quote.rate)});
+  } catch (error) {
+    if (request === el.dataset.request) el.textContent = error.message || '无法读取本单汇率';
+  }
+}
+
+function financeFxPanel() {
+  return `<details class="drawer-section"><summary>异常订单：确认本单汇率</summary>
+    <p>自动报价不可用时使用。确认后 24 小时内，运营可使用此汇率审核指定订单。</p>
+    <form id="finance-order-fx"><label>系统订单号<input required name="order" placeholder="SO-…"></label>
+    <label>1 USD 等于多少 CNY<input required name="rate" type="number" step="any" min="0.000001"></label>
+    <label>报价日期<input required name="date" type="date"></label><label>报价来源<input required name="reference" maxlength="160"></label>
+    <button type="submit" class="action-button">确认本单汇率</button></form></details>`;
+}
+
+document.addEventListener('submit', async event => {
+  const form = event.target;
+  if (form.id !== 'finance-order-fx') return;
+  event.preventDefault();
+  const button = form.querySelector('button');
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    const fields = Object.fromEntries(new FormData(form));
+    const result = await fetch('/api/fx/order?order=' + encodeURIComponent(fields.order.trim()), {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({rate:Number(fields.rate), date:fields.date, reference:fields.reference.trim()})
+    });
+    const data = await result.json();
+    if (!result.ok) throw Error(data.error || '汇率确认失败');
+    form.reset();
+    toast('已确认本单汇率，运营可刷新后审核');
+  } catch (error) { toast(error.message); }
+  finally { button.disabled = false; }
+});
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-order-fx-refresh]');
+  if (button) refreshReviewFx(button.dataset.orderFxRefresh);
+});
 function fxStatusContent(){
   if(!validLatestFx())return `${esc(fxLoadError||'正在获取最新汇率…')} <button class="action-button secondary" data-refresh-fx="1">刷新汇率</button>`;
-  return `1 USD = ${Number(latestFx.rate).toFixed(6)} CNY · 来源更新时间 ${esc(new Date(latestFx.updatedAt).toLocaleString())}<br><small>每日更新；审核通过时锁定，以服务端最终报价为准。 <a href="https://www.exchangerate-api.com" target="_blank" rel="noopener">Rates by ExchangeRate-API</a></small> <button class="action-button secondary" data-refresh-fx="1">刷新汇率</button>`;
+  return `1 USD = ${Number(latestFx.rate).toFixed(6)} CNY · 报价日期 ${esc(latestFx.updatedAt.slice(0,10))}<br><small>${esc(latestFx.source)} · 订单审核时锁定</small> <button class="action-button secondary" data-refresh-fx="1">刷新汇率</button>`;
 }
 function fxCompactContent(){
   const text=validLatestFx()?`1 USD = ${Number(latestFx.rate).toFixed(4)} CNY`:(fxLoadError?'汇率获取失败':'汇率加载中…');
-  const detail=validLatestFx()?`来源：ExchangeRate-API；报价时间：${new Date(latestFx.updatedAt).toLocaleString()}；每日更新，订单审核后锁定。`:(fxLoadError||'正在获取最新有效汇率');
-  return `<span class="fx-rate-value" title="${esc(detail)}">${esc(text)}</span><a href="https://www.exchangerate-api.com" target="_blank" rel="noopener" title="${esc(detail)}" aria-label="汇率来源及更新时间">ExchangeRate-API</a><button type="button" class="action-button secondary" data-refresh-fx="1" title="${esc(detail)}" aria-label="刷新汇率">↻</button>`;
+  const detail=validLatestFx()?`来源：${latestFx.source}；报价时间：${new Date(latestFx.updatedAt).toLocaleString()}；每日更新，订单审核后锁定。`:(fxLoadError||'正在获取最新有效汇率');
+  return `<span class="fx-rate-value" title="${esc(detail)}">${esc(text)}</span><a href="${latestFx?.source?.startsWith('Frankfurter')?'https://frankfurter.dev':'https://www.exchangerate-api.com'}" target="_blank" rel="noopener" title="${esc(detail)}" aria-label="汇率来源及更新时间">${esc(latestFx?.source||"汇率来源")}</a><button type="button" class="action-button secondary" data-refresh-fx="1" title="${esc(detail)}" aria-label="刷新汇率">↻</button>`;
 }
 function fxCompactBar(){setTimeout(()=>loadLatestFx(),0);return `<div class="fx-compact" data-fx-status="compact">${fxCompactContent()}</div>`;}
 function fxStatusPanel(){setTimeout(()=>loadLatestFx(),0);return `<div class="drawer-section"><h4>USD / CNY 汇率</h4><p data-fx-status>${fxStatusContent()}</p></div>`;}
 function orderFxDetail(lines){
   const h=lines[0];if(h.fxPending)return '<div class="drawer-section"><strong>汇率待更新 · 美元金额待核算</strong><p>原币单价和凭证已保存。汇率恢复后可在本单审核。</p></div>';if(!h.fxQuote)return '';
-  return `<div class="drawer-section"><h4>${h.fxLockedAt?'审核汇率已锁定':'审核前汇率试算'}</h4><p>${h.fxQuote.quote==='CNY'?`1 USD = ${Number(h.fxQuote.rate).toFixed(6)} CNY`:'USD 原币结算'} · ${esc(h.fxLockedAt||'尚未锁定')}</p><small>报价时间 ${esc(h.fxQuote.updatedAt)} · ${h.fxQuote.source==='ExchangeRate-API'?'<a href="https://www.exchangerate-api.com" target="_blank" rel="noopener">Rates by ExchangeRate-API</a>':'USD'}</small>${lines.map(x=>`<div class="detail-row"><span>${esc(x.sku)} · 原币 ${money(x.sourceUnitPrice,x.sourceCurrency)}</span><strong>USD 单价 ${Number(x.distributorPrice).toFixed(6)}</strong></div>`).join('')}</div>`;
+  return `<div class="drawer-section"><h4>${h.fxLockedAt?'审核汇率已锁定':'审核前汇率试算'}</h4><p>${h.fxQuote.quote==='CNY'?`1 USD = ${Number(h.fxQuote.rate).toFixed(6)} CNY`:'USD 原币结算'} · ${esc(h.fxLockedAt||'尚未锁定')}</p><small>报价时间 ${esc(h.fxQuote.updatedAt)} · ${h.fxQuote.source==='ExchangeRate-API'?'<a href="https://www.exchangerate-api.com" target="_blank" rel="noopener">Rates by ExchangeRate-API</a>':esc(h.fxQuote.source||'USD')}</small>${lines.map(x=>`<div class="detail-row"><span>${esc(x.sku)} · 原币 ${money(x.sourceUnitPrice,x.sourceCurrency)}</span><strong>USD 单价 ${Number(x.distributorPrice).toFixed(6)}</strong></div>`).join('')}</div>`;
 }
 
 const roles = {
@@ -628,7 +716,10 @@ async function persistOrderAction(orderNo, action, payload = {}) {
       await logout("登录已失效，请重新登录后再提交");
       return false;
     }
-    if (!res.ok) throw Error(data.error || "订单操作失败");
+    if (!res.ok) {
+      if (data.code === 'FX_RECONFIRM') await refreshReviewFx(orderNo);
+      throw Error(data.error || "订单操作失败");
+    }
     invalidateSupplierResources();
     db = data.state;stateSaveBase=structuredClone(data.state);
     PFLocale.setUser(sessionUser?.username, db);
@@ -719,7 +810,7 @@ async function hydrateState() {
         codOutstandingLimit: Number(
           c.codOutstandingLimit ?? ((c.allowCod ?? true) ? 10000 : 0),
         ),
-        allowedCollectionMethods: Object.keys(collectionMethods),
+        allowedCollectionMethods: c.allowedCollectionMethods ?? Object.keys(collectionMethods),
         riskLevel: c.riskLevel || "正常",
         codEffectiveDate: c.codEffectiveDate || "",
         codApprovalReason: c.codApprovalReason || "",
@@ -1158,6 +1249,7 @@ function inventory() {
         inQty: 0,
         outQty: 0,
         locked: 0,
+        pending: 0,
         periodIn: 0,
         periodOut: 0,
         cost: 0,
@@ -1189,6 +1281,7 @@ function inventory() {
           inQty: 0,
           outQty: 0,
           locked: 0,
+          pending: 0,
           periodIn: 0,
           periodOut: 0,
           cost: 0,
@@ -1211,19 +1304,27 @@ function inventory() {
   });
   db.orders.forEach((o) => {
     if (!map[o.sku]) return;
-    if (isVoidedOrder(o) || o.fulfillmentSource === "external") return;
+    if (isVoidedOrder(o) || o.fulfillmentSource === "external" || ["supplier","external"].includes(o.fulfillmentMode)) return;
     if (["已发货", "已签收"].includes(o.fulfillmentStatus)) {
       map[o.sku].outQty += Number(o.qty);
       if (inPeriod(o.date)) map[o.sku].periodOut += Number(o.qty);
     }
     if (["已锁库", "待发货"].includes(o.fulfillmentStatus))
       map[o.sku].locked += Number(o.qty);
+    if (["待审核", "待锁库", "待采购"].includes(o.fulfillmentStatus) && o.orderReviewStatus !== "审核驳回")
+      map[o.sku].pending += Number(o.qty || 0);
   });
   Object.values(map).forEach((x) => {
     x.stock = x.inQty - x.outQty;
     x.available = x.stock - x.locked;
     x.shortage = Math.max(0, -x.available);
   });
+  for (const s of db.skus) {
+    if (Number.isFinite(s.availableQty)) {
+      map[s.sku].available = s.availableQty;
+      map[s.sku].shortage = Math.max(0, -s.availableQty);
+    }
+  }
   return map;
 }
 function dateControls(label = "时间") {
@@ -1301,19 +1402,28 @@ function financeStats() {
     review:orders.filter(g=>["审核中","付款异常"].includes(g[0].paymentStatus)).length,
     exceptions:orders.filter(g=>g[0].paymentStatus === "付款异常" || g[0].settlementStatus === "返款异常").length};
 }
+function inventoryValue(skus, inventoryBySku) {
+  const totals = new Map();
+  for (const s of skus) {
+    const item = inventoryBySku[s.sku];
+    if (!item?.stock) continue;
+    const currency = s.currency || "USD";
+    totals.set(currency, (totals.get(currency) || 0) + item.stock * item.avg);
+  }
+  return [...totals].sort(([a],[b]) => a.localeCompare(b)).map(([currency,value]) => money(value,currency)).join(" / ") || money(0);
+}
 function operationsHome() {
   const inv = inventory(),
     vs = managedSkus(),
     stock = vs.reduce((n, s) => n + (inv[s.sku]?.available || 0), 0),
-    value = vs.reduce(
-      (n, s) => n + (inv[s.sku]?.stock || 0) * (inv[s.sku]?.avg || 0),
-      0,
-    ),
+    locked = vs.reduce((n, s) => n + (inv[s.sku]?.locked || 0), 0),
+    pending = vs.reduce((n, s) => n + (inv[s.sku]?.pending || 0), 0),
+    value = inventoryValue(vs, inv),
     low = vs.filter(
       (s) => (inv[s.sku]?.available || 0) <= Number(s.lowStock || 0),
     ).length,
     f = financeStats();
-  return `${opHeader("运营数据中心", `当前统计周期：${periodLabel()}。${currentCustomer === "ALL" ? "全部分销商" : currentCustomer}。`, importButton("sku", "导入 SKU") + importButton("purchase", "导入采购") + importButton("order", "导入订单"))}<div class="scope-note"><strong>Olivia Ops</strong><span>可管理品类</span>${db.assignedCategories.map((c) => status(c, "green")).join("")}<small>品类范围由管理员账号分配</small></div><div class="metric-grid finance-metrics operations-finance-summary">${collectionTotalMetric(f.orders, f.codCollected)}${metric("订单总应收", money(f.receivable), `剩余应收 ${money(f.remaining)}`, "$")}${metric("已结算金额", money(f.received), "已确认资金＋余额抵扣；不含授信", "✓", "up")}${metric("商品与物流成本", f.incomplete ? "待核对" : money(f.totalCost), `仅计已付款 · 商品 ${money(f.cost)} · 物流 ${money(f.shipping)} · 手续费 ${money(f.fees)}`, "−")}${metric("预计公司利润", f.incomplete ? "待核对" : money(f.profit), financeProfitBreakdown(f), "↗", f.profit >= 0 ? "up" : "warn")}</div><div class="metric-grid settlement-metrics operations-refund-summary">${distributorRefundMetric(f.orders)}${metric("待返代收货款", money(f.pendingRefund), "公司暂时代管负债", "↩", f.pendingRefund ? "warn" : "up")}${metric("已返待确认", money(f.sentUnconfirmed), "等待分销商确认到账", "…")}${metric("异常订单", f.exceptions, "付款或返款异常", "!", f.exceptions ? "warn" : "up")}${metric("已付款待发货", f.orders.filter((g) => g[0].paymentStatus === "已付款" && !["已发货", "已签收"].includes(g[0].fulfillmentStatus)).length, "需要仓库履约", "⇢")}</div><div class="metric-grid">${metric("分销商账号", db.customers.length, "运营可创建和查看", "♙")}${metric("可用库存", stock, "共享库存 · 现存 − 已锁定", "▦")}${metric("库存货值", money(value), "共享库存 · 现存数量 × 到岸均价", "$")}${metric("待审核付款", f.review, low ? `${low} 个 SKU 低库存` : "库存状态正常", "!", f.review ? "warn" : "up")}</div><div class="content-grid">${paymentPanel(true)}${panel("快捷操作", "付款审核通过后锁定库存并进入待发货", `<div class="quick-grid"><button data-page="1"><strong>分销商管理</strong><span>账号、品类、代收额度与风险</span></button><button data-page="2"><strong>付款审核</strong><span>核对金额、流水和付款凭证</span></button><button data-page="4"><strong>采购</strong><span>批次、到岸成本与入库差异</span></button><button data-page="6"><strong>订单</strong><span>主单、收件人和多 SKU 明细</span></button></div>`)}</div>`;
+  return `${opHeader("运营数据中心", `当前统计周期：${periodLabel()}。${currentCustomer === "ALL" ? "全部分销商" : currentCustomer}。`, importButton("sku", "导入 SKU") + importButton("purchase", "导入采购") + importButton("order", "导入订单"))}<div class="scope-note"><strong>Olivia Ops</strong><span>可管理品类</span>${db.assignedCategories.map((c) => status(c, "green")).join("")}<small>品类范围由管理员账号分配</small></div><div class="metric-grid finance-metrics operations-finance-summary">${collectionTotalMetric(f.orders, f.codCollected)}${metric("订单总应收", money(f.receivable), `剩余应收 ${money(f.remaining)}`, "$")}${metric("已结算金额", money(f.received), "已确认资金＋余额抵扣；不含授信", "✓", "up")}${metric("商品与物流成本", f.incomplete ? "待核对" : money(f.totalCost), `仅计已付款 · 商品 ${money(f.cost)} · 物流 ${money(f.shipping)} · 手续费 ${money(f.fees)}`, "−")}${metric("预计公司利润", f.incomplete ? "待核对" : money(f.profit), financeProfitBreakdown(f), "↗", f.profit >= 0 ? "up" : "warn")}</div><div class="metric-grid settlement-metrics operations-refund-summary">${distributorRefundMetric(f.orders)}${metric("待返代收货款", money(f.pendingRefund), "公司暂时代管负债", "↩", f.pendingRefund ? "warn" : "up")}${metric("已返待确认", money(f.sentUnconfirmed), "等待分销商确认到账", "…")}${metric("异常订单", f.exceptions, "付款或返款异常", "!", f.exceptions ? "warn" : "up")}${metric("已付款待发货", f.orders.filter((g) => g[0].paymentStatus === "已付款" && !["已发货", "已签收"].includes(g[0].fulfillmentStatus)).length, "需要仓库履约", "⇢")}</div><div class="metric-grid">${metric("分销商账号", db.customers.length, "运营可创建和查看", "♙")}${metric("本仓可用库存", stock, `已锁定 ${locked} 件 · 待锁库需求 ${pending} 件`, "▦")}${metric("库存货值", value, "共享库存 · 现存数量 × 到岸均价", "$")}${metric("待审核付款", f.review, low ? `${low} 个 SKU 低库存` : "库存状态正常", "!", f.review ? "warn" : "up")}</div><div class="content-grid">${paymentPanel(true)}${panel("快捷操作", "付款审核通过后锁定库存并进入待发货", `<div class="quick-grid"><button data-page="1"><strong>分销商管理</strong><span>账号、品类、代收额度与风险</span></button><button data-page="2"><strong>付款审核</strong><span>核对金额、流水和付款凭证</span></button><button data-page="4"><strong>采购</strong><span>批次、到岸成本与入库差异</span></button><button data-page="6"><strong>订单</strong><span>主单、收件人和多 SKU 明细</span></button></div>`)}</div>`;
 }
 function customerPage() {
   const rows = db.customers
@@ -1599,8 +1709,8 @@ function inventoryPanel() {
         x.stock || 0,
         x.available || 0,
         shortage,
-        money(x.avg),
-        money((x.stock || 0) * (x.avg || 0)),
+        money(x.avg, s.currency),
+        money((x.stock || 0) * (x.avg || 0), s.currency),
         (x.available || 0) <= s.lowStock
           ? status("缺货/低库存", "red")
           : status("正常", "green"),
@@ -1670,7 +1780,7 @@ function openOrderReview(orderNo) {
   showDrawer(
     "ORDER REVIEW",
     `订单审核 · ${orderNo}`,
-    `${collectionTypeBanner(o)}${o.fxPending?orderFxDetail(lines):''}${fxStatusPanel()}<div class="drawer-section"><h4>收件与商品核对</h4><div class="detail-row"><span>分销商</span><strong>${esc(o.distributor)}</strong></div>${orderRecipientSection(o)}${orderReviewItems(lines)}<div id="review-warehouse-stock"><h4>本仓库存核对</h4>${stock}</div></div><div class="drawer-section" id="review-supplier-routing"></div><div class="drawer-section"><h4>单笔费用确认</h4><div class="payment-amounts"><label>操作费<input id="review-operation-fee" type="number" min="0" step="0.01" value="${operation.toFixed(2)}"></label><label>物流费<input id="review-logistics-fee" type="number" min="0" step="0.01" value="${logistics.toFixed(2)}"></label></div><label class="check-row"><input id="review-expedited" type="checkbox" ${o.expedited ? "checked" : ""}><span>加急物流渠道</span></label><label>物流渠道/费用说明<input id="review-shipping-note" value="${esc(o.shippingFeeNote || "")}" placeholder="例如 UPS Next Day Air"></label><div class="detail-row"><span>订单类型</span><strong>${o.cod ? "代收 · 从代收款扣除全部费用" : "非代收 · 实际余额足额抵扣或凭证审核通过后发货"}</strong></div>${!o.cod ? `<div class="detail-row"><span>待返净余额（负数待冲抵）</span><strong>${money(balance)}</strong></div>` : ""}<label>审核备注<textarea id="order-review-note" placeholder="驳回时必须填写原因"></textarea></label></div><div class="drawer-actions"><button class="reject" data-review-order="${esc(orderNo)}" data-decision="reject">驳回修改</button><button class="approve" data-review-order="${esc(orderNo)}" data-decision="approve">确认订单与费用</button></div>`,
+    `${collectionTypeBanner(o)}${o.fxPending?orderFxDetail(lines):''}${reviewFxPanel(orderNo,lines)}<div class="drawer-section"><h4>收件与商品核对</h4><div class="detail-row"><span>分销商</span><strong>${esc(o.distributor)}</strong></div>${orderRecipientSection(o)}${orderReviewItems(lines)}<div id="review-warehouse-stock"><h4>本仓库存核对</h4>${stock}</div></div><div class="drawer-section" id="review-supplier-routing"></div><div class="drawer-section"><h4>单笔费用确认</h4><div class="payment-amounts"><label>操作费<input id="review-operation-fee" type="number" min="0" step="0.01" value="${operation.toFixed(2)}"></label><label>物流费<input id="review-logistics-fee" type="number" min="0" step="0.01" value="${logistics.toFixed(2)}"></label></div><label class="check-row"><input id="review-expedited" type="checkbox" ${o.expedited ? "checked" : ""}><span>加急物流渠道</span></label><label>物流渠道/费用说明<input id="review-shipping-note" value="${esc(o.shippingFeeNote || "")}" placeholder="例如 UPS Next Day Air"></label><div class="detail-row"><span>订单类型</span><strong>${o.cod ? "代收 · 从代收款扣除全部费用" : "非代收 · 实际余额足额抵扣或凭证审核通过后发货"}</strong></div>${!o.cod ? `<div class="detail-row"><span>待返净余额（负数待冲抵）</span><strong>${money(balance)}</strong></div>` : ""}<label>审核备注<textarea id="order-review-note" placeholder="驳回时必须填写原因"></textarea></label></div><div class="drawer-actions"><button class="reject" data-review-order="${esc(orderNo)}" data-decision="reject">驳回修改</button><button class="approve" data-review-order="${esc(orderNo)}" data-decision="approve">确认订单与费用</button></div>`,
   );
   if(o.paymentProofKey){
     byId('order-review-note').closest('.drawer-section').insertAdjacentHTML('beforeend',`<div class="drawer-section"><h4>随订单提交的收款资料</h4>${proofActions(o)}<p>${esc(o.paymentMethod||'')} · ${esc(o.paymentNote||'')}</p><div class="payment-amounts"><label>核实到账金额（USD）<input id="combined-paid" type="number" min="0.01" step="0.01" value="${Number(o.paidAmount||0)}"></label><label>交易流水号<input id="combined-reference" value="${esc(o.paymentReference||'')}"></label></div><label>本次审核<select id="combined-decision"><option value="confirm">确认订单与收款</option><option value="pending">订单通过，付款待核实</option></select></label>${o.cod?'<label>待返余额抵扣后仍有差额时<select id="combined-mode"><option value="topup">等待补付剩余差额后放行</option><option value="credit">剩余差额使用授信（需填写审核原因）</option></select></label>':''}<p class="field-hint">按本次审核锁定后的费用核销。金额不符保留凭证并标记付款异常，不会自动放行或重复抵扣待返余额。</p></div>`);
@@ -2222,8 +2332,10 @@ function distributorProfile() {
   );
 }
 function priceRule(distributor, sku) {
-  const s = db.skus.find((x) => x.sku === sku),
-    override = db.priceOverrides?.[distributor]?.[sku],
+  const s = db.skus.find((x) => x.sku === sku);
+  if (Number.isFinite(s?.availableQty))
+    return {price:Number(s.customerPrice), source:"我的分销价", cost:null, markup:null};
+  const override = db.priceOverrides?.[distributor]?.[sku],
     markup = db.categoryMarkups?.[distributor]?.[s?.category],
     cost = inventory()[sku]?.avg || 0;
   if (override !== undefined)
@@ -3178,7 +3290,7 @@ function financeHome() {
         g[0].settlementStatus === "运营已返款" &&
         !g[0].financeRefundReviewed,
     ).length;
-  return `${financeHeader("财务控制中心", `${periodLabel()} · 财务负责复核、对账和报表，不替代运营付款审核。`, `<button class="primary-button" data-export-finance="summary">⇩ 导出财务明细</button>`)}<div class="finance-principle"><strong>资金口径</strong><span>代收货款不计入公司营业收入</span><span>应返分销商金额计入代收负债</span><span>成本＝采购价＋物流＋手续费；取消订单不计入</span></div><div class="metric-grid finance-metrics">${metric("订单总应收", money(f.revenue), `剩余应收 ${money(f.remaining)}`, "$")}${metric("商品与物流成本", f.incomplete ? "待核对" : money(f.totalCost), `采购 ${money(f.productCost)} · 物流 ${money(f.shippingCost)} · 手续费 ${money(f.fees)}`, "−")}${metric("预计公司利润", f.incomplete ? "待核对" : money(f.profit), financeProfitBreakdown(f), "↗", f.profit >= 0 ? "up" : "warn")}${collectionTotalMetric(f.groups, f.codCollected)}</div><div class="metric-grid">${metric("待返代收负债", money(f.refundLiability), "尚未由分销商确认", "↩", "warn")}${metric("待完成对账", unreconciled, "运营已确认、财务未对账", "✓", unreconciled ? "warn" : "up")}${metric("待复核返款", refundReview, "运营已返款、等待财务复核", "…", refundReview ? "warn" : "up")}${metric("异常事项", exceptions, "付款或返款差异", "!", exceptions ? "warn" : "up")}</div><div class="content-grid">${financeReceiptPanel(true)}${panel("财务待办", "所有金额状态保留独立审计轨迹", `<div class="quick-grid"><button data-page="1"><strong>收款对账</strong><span>${unreconciled} 笔待财务确认</span></button><button data-page="2"><strong>代收资金</strong><span>查看代收资产与负债</span></button><button data-page="3"><strong>返款复核</strong><span>${refundReview} 笔待复核</span></button><button data-page="6"><strong>异常与审计</strong><span>${exceptions} 个异常事项</span></button></div>`)}</div>`;
+  return `${financeHeader("财务控制中心", `${periodLabel()} · 财务负责复核、对账和报表，不替代运营付款审核。`, `<button class="primary-button" data-export-finance="summary">⇩ 导出财务明细</button>`)}${financeFxPanel()}<div class="finance-principle"><strong>资金口径</strong><span>代收货款不计入公司营业收入</span><span>应返分销商金额计入代收负债</span><span>成本＝采购价＋物流＋手续费；取消订单不计入</span></div><div class="metric-grid finance-metrics">${metric("订单总应收", money(f.revenue), `剩余应收 ${money(f.remaining)}`, "$")}${metric("商品与物流成本", f.incomplete ? "待核对" : money(f.totalCost), `采购 ${money(f.productCost)} · 物流 ${money(f.shippingCost)} · 手续费 ${money(f.fees)}`, "−")}${metric("预计公司利润", f.incomplete ? "待核对" : money(f.profit), financeProfitBreakdown(f), "↗", f.profit >= 0 ? "up" : "warn")}${collectionTotalMetric(f.groups, f.codCollected)}</div><div class="metric-grid">${metric("待返代收负债", money(f.refundLiability), "尚未由分销商确认", "↩", "warn")}${metric("待完成对账", unreconciled, "运营已确认、财务未对账", "✓", unreconciled ? "warn" : "up")}${metric("待复核返款", refundReview, "运营已返款、等待财务复核", "…", refundReview ? "warn" : "up")}${metric("异常事项", exceptions, "付款或返款差异", "!", exceptions ? "warn" : "up")}</div><div class="content-grid">${financeReceiptPanel(true)}${panel("财务待办", "所有金额状态保留独立审计轨迹", `<div class="quick-grid"><button data-page="1"><strong>收款对账</strong><span>${unreconciled} 笔待财务确认</span></button><button data-page="2"><strong>代收资金</strong><span>查看代收资产与负债</span></button><button data-page="3"><strong>返款复核</strong><span>${refundReview} 笔待复核</span></button><button data-page="6"><strong>异常与审计</strong><span>${exceptions} 个异常事项</span></button></div>`)}</div>`;
 }
 function financeReceiptPanel(compact = false) {
   const groups = financeGroups((o) => o.paymentStatus === "已付款");
@@ -3498,11 +3610,8 @@ function adminHome() {
         g[0].paymentStatus === "付款异常" ||
         g[0].settlementStatus === "返款异常",
     ).length,
-    stockValue = db.skus.reduce(
-      (n, s) => n + (inv[s.sku]?.stock || 0) * (inv[s.sku]?.avg || 0),
-      0,
-    );
-  return `${adminHeader("全局治理中心", "统一管理账号、权限、价格和资金规则；业务执行仍由运营与财务岗位完成。")}<div class="admin-principle"><strong>职责边界</strong><span>管理员配置规则</span><span>运营执行订单与履约</span><span>财务复核资金与报表</span><span>分销商仅访问本人业务</span></div><div class="metric-grid admin-metrics">${metric("系统账号", db.systemUsers.length, `${db.systemUsers.filter((x) => x.status === "正常").length} 个正常账号`, "♙")}${metric("分销商账号", db.customers.length, `${db.customers.filter((x) => x.status === "正常").length} 个正常账号`, "D")}${metric("商品 SKU", db.skus.length, `${new Set(db.skus.map((s) => s.category)).size} 个品类`, "▤")}${metric("业务订单", groups.length, `${exceptions} 个异常事项`, "⇄", exceptions ? "warn" : "up")}</div><div class="metric-grid">${metric("库存货值", money(stockValue), "按移动平均到岸成本", "$")}${metric(
+    stockValue = inventoryValue(db.skus, inv);
+  return `${adminHeader("全局治理中心", "统一管理账号、权限、价格和资金规则；业务执行仍由运营与财务岗位完成。")}<div class="admin-principle"><strong>职责边界</strong><span>管理员配置规则</span><span>运营执行订单与履约</span><span>财务复核资金与报表</span><span>分销商仅访问本人业务</span></div><div class="metric-grid admin-metrics">${metric("系统账号", db.systemUsers.length, `${db.systemUsers.filter((x) => x.status === "正常").length} 个正常账号`, "♙")}${metric("分销商账号", db.customers.length, `${db.customers.filter((x) => x.status === "正常").length} 个正常账号`, "D")}${metric("商品 SKU", db.skus.length, `${new Set(db.skus.map((s) => s.category)).size} 个品类`, "▤")}${metric("业务订单", groups.length, `${exceptions} 个异常事项`, "⇄", exceptions ? "warn" : "up")}</div><div class="metric-grid">${metric("库存货值", stockValue, "按移动平均到岸成本", "$")}${metric(
     "专属价格",
     Object.values(db.priceOverrides).reduce(
       (n, x) => n + Object.keys(x).length,
@@ -6987,10 +7096,13 @@ reviewOrder = async function (orderNo, approved) {
     return toast("操作费和物流费不能为负数");
   if (approved && expedited && !shippingFeeNote)
     return toast("加急物流需要填写渠道或费用说明");
+  const fxEl=byId('order-review-fx');
+  if(approved && fxEl && !fxEl.closest('[data-review-fx-panel]').hidden && !fxEl.dataset.quote)
+    return toast('请先取得本单有效汇率，或请财务确认');
   let routing={};if(approved){try{routing=supplierRoutingBody('review-supplier-routing',orderNo);}catch(e){return toast(e.message);}}
   if (
     !(await persistOrderAction(orderNo, "review_order", {
-      ...routing,
+      ...routing,expectedFx:fxEl?.dataset.quote||null,
       confirmPayment:byId('combined-decision')?.value==='confirm',
       paid:Number(byId('combined-paid')?.value||0),
       paymentReference:byId('combined-reference')?.value.trim()||'',

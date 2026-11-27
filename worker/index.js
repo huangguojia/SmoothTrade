@@ -924,6 +924,10 @@ async function reconcileCus006Ledger(env) {
     );
   }
 }
+const internalOrderCosts = [
+  'unitCostSnapshot', 'purchaseCostLocked', 'purchasePriceSnapshot', 'purchasePriceSource',
+  'supplierPurchaseSnapshot', 'supplierShippingCostSnapshot', 'shippingCost', 'shippingCostSnapshot',
+];
 function publicState(state, u) {
   const out = structuredClone(normalizeState(state));
   if (out.dataCorrections) {
@@ -942,23 +946,26 @@ function publicState(state, u) {
     const customer = (out.customers || []).find(
         (c) => c.id === u.distributorId,
       ),
-      name = customer?.name;
-    out.orders = (out.orders || []).filter((x) => x.distributor === name);
+      name = customer?.name,
+      visible = new Set(customer?.visibleCategories || []),
+      inventory = serverInventory(out);
+    out.skus = (out.skus || []).filter(s => visible.has(s.category)).map(s => ({
+      sku:s.sku, name:s.name, category:s.category, currency:s.currency,
+      specType:s.specType, classifications:s.classifications, lowStock:s.lowStock,
+      imageKey:!!s.imageKey, imageUpdatedAt:s.imageUpdatedAt,
+      customerPrice:distributorCatalogPrice(out,name,s,inventory[s.sku]?.avg),
+      availableQty:inventory[s.sku]?.available ?? 0,
+    }));
+    out.categories = out.categories.filter(category => visible.has(category));
+    out.assignedCategories = (out.assignedCategories || []).filter(category => visible.has(category));
+    out.categoryFees = Object.fromEntries(Object.entries(out.categoryFees || {}).filter(([category]) => visible.has(category)));
+    out.orders = (out.orders || []).filter((x) => name && x.distributor === name);
+    for (const line of out.orders) for (const key of internalOrderCosts) delete line[key];
     out.customers = customer ? [customer] : [];
     out.systemUsers = [];
-    out.purchases = (out.purchases || []).map((p) => ({
-      sku: p.sku,
-      qty: p.qty,
-      receivedQty: p.receivedQty,
-      damagedQty: p.damagedQty,
-      status: p.status,
-    }));
-    out.priceOverrides = out.priceOverrides?.[name]
-      ? { [name]: out.priceOverrides[name] }
-      : {};
-    out.categoryMarkups = out.categoryMarkups?.[name]
-      ? { [name]: out.categoryMarkups[name] }
-      : {};
+    out.purchases = [];
+    out.priceOverrides = {};
+    out.categoryMarkups = {};
     out.auditLogs = [];
   }
   return out;
@@ -1004,7 +1011,7 @@ function secureAuditLogs(oldState, next, u) {
   return true;
 }
 function warehouseNeeds(lines){
-  const needs=new Map();for(const x of lines)if(x.fulfillmentSource!=='external')needs.set(x.sku,(needs.get(x.sku)||0)+Number(x.qty));return needs;
+  const needs=new Map();for(const x of lines)if(x.fulfillmentSource!=='external'&&!['external','supplier'].includes(x.fulfillmentMode))needs.set(x.sku,(needs.get(x.sku)||0)+Number(x.qty));return needs;
 }
 function warehouseShort(needs,inv){return [...needs].some(([sku,q])=>!(q>0)||Number(inv[sku]?.available||0)<q);}
 function reconcileRestockedOrders(state){
@@ -1087,6 +1094,8 @@ function validate(state, previous = null) {
       errors.push(`采购 ${p.poNo || p.batch}/${p.sku} 数量关系不合法`);
     if (+p.price < 0) errors.push(`采购 ${p.sku} 价格不能为负数`);
   }
+  const lineKey = o => JSON.stringify([o.distributor, o.orderNo, o.sku]);
+  const previousQuantities = new Map((previous?.orders || []).map(o => [lineKey(o), Number(o.qty)]));
   const payRefs = new Map(),
     refundRefs = new Map();
   for (const o of state.orders || []) {
@@ -1109,7 +1118,8 @@ function validate(state, previous = null) {
     if (
       customer &&
       sku &&
-      !(customer.visibleCategories || []).includes(sku.category)
+      !(customer.visibleCategories || []).includes(sku.category) &&
+      !(Number(o.qty) <= previousQuantities.get(lineKey(o)))
     )
       errors.push(`订单 ${o.orderNo} 的分销商无权采购 ${sku.category}`);
     if (+o.qty <= 0 || +o.salePrice < 0)
@@ -1504,10 +1514,9 @@ function serverInventory(state) {
   for (const s of state.skus || [])
     map[s.sku] = { inQty: 0, outQty: 0, locked: 0, cost: 0, avg: 0 };
   const batches = new Map();
-  for (const p of (state.purchases || []).filter(
-    (x) => x.status === "已入库",
-  )) {
-    const key = p.poNo || p.batch;
+  for (const [index,p] of (state.purchases || []).entries()) {
+    if (p.status !== "已入库") continue;
+    const key = p.poNo || p.batch || `safe-${p.sku}-${index}`;
     if (!batches.has(key)) batches.set(key, []);
     batches.get(key).push(p);
   }
@@ -1539,7 +1548,7 @@ function serverInventory(state) {
     }
   }
   for (const o of state.orders || []) {
-    if (isVoidedOrder(o) || o.fulfillmentSource === "external") continue;
+    if (isVoidedOrder(o) || o.fulfillmentSource === "external" || ["supplier","external"].includes(o.fulfillmentMode)) continue;
     if (!map[o.sku])
       map[o.sku] = { inQty: 0, outQty: 0, locked: 0, cost: 0, avg: 0 };
     if (["已发货", "已签收"].includes(o.fulfillmentStatus))
@@ -1715,28 +1724,180 @@ function serverReconcileCreditDebt(state, customer) {
     });
   }
 }
-async function latestUsdCny(env){
-  const now=Date.now(),cached=await env.DB.prepare('SELECT payload FROM fx_rate_cache WHERE pair=?').bind('USD/CNY').first();
-  let fallback;try{fallback=JSON.parse(cached?.payload||'null')}catch{}
-  const usable=()=>fallback?.base==='USD'&&fallback?.quote==='CNY'&&Number.isFinite(fallback.rate)&&fallback.rate>0&&Number(fallback.validUntil)>Date.now()&&Date.parse(fallback.updatedAt)<=Date.now()+300000&&Date.now()-Date.parse(fallback.updatedAt)<36*3600000;
-  if(usable()&&now-Number(fallback.fetchedAt)<3600000)return fallback;
-  const unavailable=message=>Object.assign(Error(message),{code:'FX_UNAVAILABLE'});
-  let data;
-  try{const response=await fetch('https://open.er-api.com/v6/latest/USD',{signal:AbortSignal.timeout(10000)});if(!response.ok)throw Error();data=await response.json();}catch{if(usable())return fallback;throw unavailable('汇率服务暂不可用，请稍后重试');}
-  const rate=Number(data?.rates?.CNY),updated=Number(data?.time_last_update_unix)*1000,next=Number(data?.time_next_update_unix)*1000;
-  if(data?.result!=='success'||data.base_code!=='USD'||!Number.isFinite(rate)||rate<=0||!Number.isFinite(updated)||!Number.isFinite(next)||updated>now+300000||now-updated>=36*3600000||next<=now){if(usable())return fallback;throw unavailable('汇率数据过期或无效，请稍后重试');}
-  const quote={base:'USD',quote:'CNY',rate,source:'ExchangeRate-API',sourceUrl:'https://www.exchangerate-api.com',updatedAt:new Date(updated).toISOString(),fetchedAt:now,validUntil:Math.min(next,updated+36*3600000)};
-  await env.DB.prepare('INSERT INTO fx_rate_cache(pair,payload) VALUES(?,?) ON CONFLICT(pair) DO UPDATE SET payload=excluded.payload').bind('USD/CNY',JSON.stringify(quote)).run();return quote;
+const fxHour = 3600000;
+const fxDay = 24 * fxHour;
+let fxWarmAt = 0;
+
+function fxUsable(quote, now = Date.now()) {
+  return quote?.base === 'USD' && quote.quote === 'CNY' &&
+    Number.isFinite(quote.rate) && quote.rate > 0 &&
+    Date.parse(quote.updatedAt) <= now + 5 * 60000 && quote.validUntil > now;
 }
-async function applyOrderFx(env,state,lines,lock=false){
+
+async function fxRead(env, key) {
+  const row = await env.DB.prepare('SELECT payload FROM fx_rate_cache WHERE pair=?').bind(key).first();
+  let quote;
+  try { quote = JSON.parse(row?.payload || 'null'); } catch { return null; }
+  // Older entries used the next scheduled refresh as their expiry.
+  if (key === 'USD/CNY' && quote?.source === 'ExchangeRate-API')
+    quote.validUntil = Date.parse(quote.updatedAt) + 36 * fxHour;
+  return quote;
+}
+
+function fxId(quote) {
+  return JSON.stringify([quote.source, quote.updatedAt, quote.rate, quote.confirmedAt || '']);
+}
+
+function fxDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return NaN;
+  const time = Date.parse(value + 'T00:00:00Z');
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0,10) === value ? time : NaN;
+}
+
+function ecbNextPublication(quoteDate) {
+  // Good Friday and Easter Monday are TARGET closing days. Gregorian Easter computus.
+  const year = new Date(quoteDate).getUTCFullYear();
+  const century = Math.floor(year / 100);
+  const lunarCycle = year % 19;
+  const epact = (19 * lunarCycle + century - Math.floor(century / 4) -
+    Math.floor((century - Math.floor((century + 8) / 25) + 1) / 3) + 15) % 30;
+  const yearInCentury = year % 100;
+  const offset = (32 + 2 * (century % 4) + 2 * Math.floor(yearInCentury / 4) - epact - yearInCentury % 4) % 7;
+  const index = epact + offset - 7 * Math.floor((lunarCycle + 11 * epact + 22 * offset) / 451) + 114;
+  const easter = Date.UTC(year, Math.floor(index / 31) - 1, index % 31 + 1);
+  for (let day = quoteDate + fxDay; ; day += fxDay) {
+    const date = new Date(day);
+    const weekend = [0, 6].includes(date.getUTCDay());
+    const fixedHoliday = ['01-01','05-01','12-25','12-26'].includes(date.toISOString().slice(5,10));
+    if (!weekend && !fixedHoliday && day !== easter - 2 * fxDay && day !== easter + fxDay)
+      return day + 20 * fxHour;
+  }
+}
+
+async function fetchFxQuote(backup) {
+  const source = backup ? 'Frankfurter / ECB' : 'ExchangeRate-API';
+  const url = backup ? 'https://api.frankfurter.dev/v2/providers/ecb/rate/USD/CNY' : 'https://open.er-api.com/v6/latest/USD';
+  const response = await fetch(url, {signal: AbortSignal.timeout(3500)});
+  if (!response.ok) throw Error('request failed');
+  const data = await response.json();
+  const correctPair = backup ? data.base === 'USD' && data.quote === 'CNY' : data.result === 'success' && data.base_code === 'USD';
+  const published = backup ? fxDate(data.date) : Number(data.time_last_update_unix) * 1000;
+  const rate = Number(backup ? data.rate : data.rates?.CNY);
+  const now = Date.now();
+  if (!correctPair || !Number.isFinite(published) || published <= 0 || published > now + 5 * 60000 ||
+      !Number.isFinite(rate) || rate <= 0) throw Error('invalid');
+  const validUntil = backup ? ecbNextPublication(published) : published + 36 * fxHour;
+  if (now >= validUntil) throw Error('invalid');
+  const scheduled = backup ? validUntil : Number(data.time_next_update_unix) * 1000;
+  const refreshAt = Math.min(now + fxHour, scheduled > now ? scheduled : now + fxHour / 4, validUntil);
+  return {base:'USD', quote:'CNY', rate, source, sourceUrl: backup ? 'https://frankfurter.dev' : 'https://www.exchangerate-api.com',
+    updatedAt:new Date(published).toISOString(), fetchedAt:now, refreshAt, validUntil};
+}
+
+async function latestUsdCny(env) {
+  const cached = await fxRead(env, 'USD/CNY');
+  if (fxUsable(cached) && Date.now() < (cached.refreshAt ?? cached.fetchedAt + fxHour)) return cached;
+  let invalid = false;
+  for (const backup of [false, true]) {
+    let quote;
+    try { quote = await fetchFxQuote(backup); }
+    catch (error) {
+      invalid ||= error.message === 'invalid';
+      if (!backup && fxUsable(cached)) return cached;
+      continue;
+    }
+    // A delayed response must not replace a newer usable quote from the same source.
+    if (fxUsable(cached) && quote.source === cached.source && quote.updatedAt < cached.updatedAt) return cached;
+    await env.DB.prepare('INSERT INTO fx_rate_cache(pair,payload) VALUES(?,?) ON CONFLICT(pair) DO UPDATE SET payload=excluded.payload')
+      .bind('USD/CNY', JSON.stringify(quote)).run();
+    return quote;
+  }
+  const reason = invalid ? '汇率数据过期或无效' : '汇率服务暂不可用';
+  throw Object.assign(Error(reason + '，请在财务控制中心确认本单汇率'), {code:'FX_UNAVAILABLE'});
+}
+
+async function orderReviewQuote(env, orderNo, cacheOnly = false) {
+  const manual = await fxRead(env, 'finance:' + orderNo);
+  if (manual?.source === '财务确认' && fxUsable(manual)) return manual;
+  if (!cacheOnly) return latestUsdCny(env);
+  const quote = await fxRead(env, 'USD/CNY');
+  if (!fxUsable(quote)) throw Object.assign(Error('审核报价已过期，请刷新本单汇率'), {status:409, code:'FX_RECONFIRM'});
+  return quote;
+}
+function operationsCanReview(state, user, lines) {
+  const categories = new Set(user.categories || state.assignedCategories || []);
+  const skus = new Set((state.skus || []).filter(s => categories.has(s.category)).map(s => s.sku));
+  return lines.every(line => skus.has(line.sku));
+}
+async function orderFxApi(req, env, user, url) {
+  const reading = req.method === 'GET';
+  if (!['operations','finance'].includes(user.role) || (!reading && user.role !== 'finance'))
+    return json({error:'无权访问该订单汇率'}, 403);
+  if (!reading && req.method !== 'POST') return json({error:'不支持该操作'}, 405);
+  const orderNo = (url.searchParams.get('order') || '').trim();
+  const header = await env.DB.prepare('SELECT version, lines_snapshot FROM order_headers WHERE order_no=?').bind(orderNo).first();
+  if (!header) return json({error:'订单不存在'}, 404);
+  const lines = JSON.parse(header.lines_snapshot);
+  if (user.role === 'operations') {
+    const row = await env.DB.prepare("SELECT json_extract(payload,'$.skus') AS skus, json_extract(payload,'$.assignedCategories') AS categories FROM app_state WHERE id=1").first();
+    const scope = {skus: JSON.parse(row?.skus || '[]'), assignedCategories: JSON.parse(row?.categories || '[]')};
+    if (!operationsCanReview(scope, user, lines)) return json({error:'订单包含未授权的品类'}, 403);
+  }
+  if (!lines.length || lines.some(line => isVoidedOrder(line) || line.fxLockedAt ||
+      !['待运营审核','审核驳回'].includes(line.orderReviewStatus)))
+    return json({error:'该订单已结束审核'}, 409);
+  if (reading) {
+    try {
+      const quote = await orderReviewQuote(env, orderNo);
+      return json({...quote, id:fxId(quote)}, 200, {'cache-control':'no-store'});
+    } catch (error) { return json({error:error.message}, 503); }
+  }
+  const body = await req.json().catch(() => null);
+  const date = fxDate(body?.date);
+  const reference = String(body?.reference || '').trim();
+  const now = Date.now();
+  if (!Number.isFinite(body?.rate) || body.rate <= 0 || !Number.isFinite(date) || date > now ||
+      now - date > 7 * fxDay || !reference || reference.length > 160)
+    return json({error:'请填写正数汇率、最近七日内的报价日期及来源'}, 422);
+  const key = 'finance:' + orderNo;
+  const previous = await fxRead(env, key);
+  if (fxUsable(previous) && previous.rate === body.rate && previous.reference === reference &&
+      Date.parse(previous.updatedAt) === date) return json({ok:true});
+  try {
+    await latestUsdCny(env);
+    return json({error:'自动报价已恢复，请运营刷新本单汇率'}, 409);
+  } catch (error) { if (error.code !== 'FX_UNAVAILABLE') throw error; }
+
+  const confirmed = Date.now();
+  const stamp = new Date(confirmed).toISOString();
+  const quote = {base:'USD', quote:'CNY', rate:body.rate, source:'财务确认', reference,
+    updatedAt:new Date(date).toISOString(), confirmedAt:stamp, confirmedBy:user.username,
+    fetchedAt:confirmed, validUntil:confirmed + fxDay};
+  const payload = JSON.stringify(quote);
+  // Order review and a second finance confirmation can race the provider checks.
+  const result = await env.DB.batch([
+    env.DB.prepare(`INSERT INTO fx_rate_cache(pair,payload) SELECT ?,? FROM order_headers
+      WHERE order_no=? AND version=? ON CONFLICT(pair) DO UPDATE SET payload=excluded.payload
+      WHERE fx_rate_cache.payload=?`).bind(key, payload, orderNo, header.version, previous ? JSON.stringify(previous) : null),
+    env.DB.prepare(`INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail)
+      SELECT ?,?,?,?,?,? WHERE changes()=1`).bind(stamp, user.username, user.role, '确认单笔订单汇率', orderNo, payload)
+  ]);
+  return result[0]?.meta?.changes ? json({ok:true}) : json({error:'订单或确认汇率已更新，请刷新后核对'}, 409);
+}
+
+async function applyOrderFx(env,state,lines,lock=false,expected=undefined){
   if(lines.some(x=>x.fxLockedAt)){if(lines.every(x=>x.fxLockedAt))return;throw Error('订单汇率锁定记录不完整，请联系管理员');}
   const drafts=lines.map(x=>{const sku=state.skus.find(s=>s.sku===x.sku),currency=x.sourceCurrency||sku?.currency||'USD',unit=Number(x.sourceUnitPrice??x.distributorPrice??x.salePrice);if(!['USD','CNY'].includes(currency)||!Number.isFinite(unit)||unit<0)throw Error('订单币种或原币单价无效');return {x,currency,unit};});
   const purchaseSkus=drafts.map(d=>state.skus.find(s=>s.sku===d.x.sku));
-  const needsCny=drafts.some(d=>d.currency==='CNY')||(lock&&purchaseSkus.some(s=>s?.currency==='CNY'));
-  let q;try{q=needsCny?await latestUsdCny(env):{base:'USD',quote:'USD',rate:1,source:'USD',updatedAt:new Date().toISOString()};}
+  const needsCny = drafts.some(({x,currency}, i) => {
+    const costCurrency = x.fulfillmentMode === 'supplier' ? x.supplierPurchaseSnapshot?.currency : purchaseSkus[i]?.currency;
+    return currency === 'CNY' || (lock && costCurrency === 'CNY');
+  });
+  let q;try{q=needsCny?(lock?await orderReviewQuote(env,lines[0].orderNo,expected!==undefined):await latestUsdCny(env)):{base:'USD',quote:'USD',rate:1,source:'USD',updatedAt:new Date().toISOString()};}
   catch(e){if(lock||e.code!=='FX_UNAVAILABLE')throw e;
     for(const {x,currency,unit} of drafts){const usd=currency==='USD'?unit:null;Object.assign(x,{sourceCurrency:currency,sourceUnitPrice:unit,settlementCurrency:'USD',salePrice:usd,distributorPrice:usd,priceSnapshot:usd,fxQuote:null,fxPending:true});}return;
   }
+  if(lock&&needsCny&&expected!==undefined&&expected!==fxId(q))throw Object.assign(Error('报价已变化，请核对本单最新汇率并重新确认'),{status:409, code:'FX_RECONFIRM'});
   const convert=(value,currency)=>{if(!['USD','CNY'].includes(currency))throw Error('不支持该采购币种');return currency==='CNY'?value/q.rate:value;},stamp=new Date().toISOString();
   for(const [i,d] of drafts.entries()){
     const {x,currency,unit}=d,price=Math.round((convert(unit,currency)+Number.EPSILON)*1000000)/1000000;
@@ -1761,15 +1922,17 @@ async function commitFxReview(env,row,state,lines,u,before,detail,supplierPlan=n
   ]);return !!result[0]?.meta?.changes;
 }
 
-function serverEffectivePrice(state, name, code) {
-  const sku = (state.skus || []).find((x) => x.sku === code),
-    override = state.priceOverrides?.[name]?.[code],
-    markup = state.categoryMarkups?.[name]?.[sku?.category],
-    cost = serverInventory(state)[code]?.avg || 0;
+function distributorCatalogPrice(state, name, sku, cost) {
+  const override = state.priceOverrides?.[name]?.[sku.sku],
+    markup = state.categoryMarkups?.[name]?.[sku.category];
   if (override !== undefined) return Number(override);
   if (markup !== undefined && cost > 0)
     return orderMoney(cost * (1 + Number(markup) / 100));
-  return Number(sku?.customerPrice || 0);
+  return Number(sku.customerPrice || 0);
+}
+function serverEffectivePrice(state, name, code) {
+  const sku = (state.skus || []).find(s => s.sku === code);
+  return sku ? distributorCatalogPrice(state, name, sku, serverInventory(state)[code]?.avg) : 0;
 }
 function serverCollectionMethod(state, value) {
   return (
@@ -2439,6 +2602,8 @@ async function performOrderAction(env, u, orderNo, action, body) {
     } else if (action === "review_order") {
       if (u.role !== "operations")
         return { error: "仅运营可以审核订单", status: 403 };
+      if (!operationsCanReview(state, u, lines))
+        return { error: "订单包含未授权的品类", status: 403 };
       if (!["待运营审核", "审核驳回"].includes(o.orderReviewStatus))
         return { error: "当前订单状态不能重新审核", status: 409 };
       const approved = !!body.approved,
@@ -2464,7 +2629,7 @@ async function performOrderAction(env, u, orderNo, action, body) {
         applyFulfillmentSource(lines,body.source==='supplier'?'external':body.source,'运营审核确定发货安排',u.username,stamp);
         for(const x of lines)x.fulfillmentMode=body.source;
       }
-      if(approved){try{await applyOrderFx(env,state,lines,true);if(supplierPlan?.mode==='supplier')await applySupplierPurchaseCosts(env,lines);}catch(error){return {error:error.message,status:503};}}
+      if(approved){try{await applyOrderFx(env,state,lines,true,body.expectedFx);if(supplierPlan?.mode==='supplier')await applySupplierPurchaseCosts(env,lines);}catch(error){return {error:error.message,code:error.code,status:error.status||503};}}
       const inv = serverInventory(state),
         shortage = lines.some(
           (x) => x.fulfillmentSource !== "external" && Number(inv[x.sku]?.available || 0) < Number(x.qty || 0),
@@ -3594,7 +3759,7 @@ async function importSkuApi(req,env,u){
   }catch(error){await cleanup();return json({error:error.message||'导入失败，请重试'},422);}
 }
 
-async function api(req, env, url) {
+async function api(req, env, url, ctx) {
   if(url.pathname==='/api/fx/latest'&&req.method==='GET'){try{return json(await latestUsdCny(env));}catch(e){return json({error:e.message},503);}}
 
   if (url.pathname === "/api/login" && req.method === "POST") {
@@ -3662,6 +3827,13 @@ async function api(req, env, url) {
   }
   const u = await session(req, env);
   if (!u) return json({ error: "登录已失效" }, 401);
+  if (url.pathname === '/api/fx/order') return orderFxApi(req, env, u, url);
+  if (url.pathname === '/api/state' && req.method === 'GET' && ['operations','finance'].includes(u.role) &&
+      Date.now() - fxWarmAt >= fxHour / 4) {
+    fxWarmAt = Date.now();
+    const update = latestUsdCny(env).catch(() => {});
+    if (ctx?.waitUntil) ctx.waitUntil(update);
+  }
   if(url.pathname.startsWith('/api/supplier-settlements'))return supplierSettlementsApi(req,env,u,url);
   if(url.pathname.startsWith('/api/suppliers')||url.pathname.startsWith('/api/supplier-tasks'))return suppliersApi(req,env,u,url);
   if(u.role==='supplier'){
@@ -3709,10 +3881,10 @@ async function api(req, env, url) {
       orderNo = decodeURIComponent(parts[3]),
       action = decodeURIComponent(parts[5]),
       body = await req.json().catch(() => ({})),
-      result = await performRejectedOrderAction(env, u, orderNo, action, body);
+      result = await performRejectedOrderAction(env, u, orderNo, action, action==='review_order'?{...body,expectedFx:body.expectedFx??null}:body);
     return result.ok
       ? json(result)
-      : json({ error: result.error }, result.status);
+      : json({ error: result.error, code:result.code }, result.status);
   }
   if (url.pathname === "/api/logout" && req.method === "POST") {
     const token = cookie(req).pf_session;
@@ -4171,7 +4343,9 @@ async function api(req, env, url) {
         auditLogs: submittedAudit,
       };
     }
-    for(const o of next.orders||[]){const old=(oldState?.orders||[]).find(x=>x.orderNo===o.orderNo&&x.sku===o.sku);if(!old)continue;
+    for(const o of next.orders||[]){const old=(oldState?.orders||[]).find(x=>x.orderNo===o.orderNo&&x.sku===o.sku);
+      if(u.role==='distributor')for(const key of internalOrderCosts){if(old && Object.hasOwn(old,key))o[key]=old[key];else delete o[key];}
+      if(!old)continue;
       for(const key of ['sourceCurrency','sourceUnitPrice','settlementCurrency','fxQuote','fxLockedAt','purchaseCostLocked','sourceHistoryId','creationRequestId']){if(old[key]!==undefined)o[key]=old[key];else delete o[key];}
       if(old.fxLockedAt)for(const key of ['salePrice','distributorPrice','priceSnapshot','purchasePriceSnapshot','purchasePriceSource','supplierPurchaseSnapshot','supplierShippingCostSnapshot'])o[key]=old[key];
     }
@@ -4689,7 +4863,7 @@ async function repairBa10PurchaseCost(env) {
 }
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const url = new URL(req.url);
     try {
       try { await repairHugoCodLimit(env); }
@@ -4720,7 +4894,7 @@ export default {
         } catch(error) { console.error("财务记录重算失败，下一次访问重试",error); }
       }
       if (url.pathname.startsWith("/api/")) {
-        const response = renewSessionCookie(req,env,await api(req, env, url),url);
+        const response = renewSessionCookie(req,env,await api(req, env, url, ctx),url);
         if(["POST","PUT","DELETE","PATCH"].includes(req.method)&&response.status<400){try{await releaseSupplierTasks(env);}catch(e){console.error('供应商任务放行将在下次读取时重试',e);}}
         if (["POST","PUT","DELETE","PATCH"].includes(req.method) && response.status < 400 && !["/api/login","/api/logout"].includes(url.pathname)) {
           try {

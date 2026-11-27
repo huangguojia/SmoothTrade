@@ -870,6 +870,19 @@ body.supplier-portal-mode .supplier-table .supplier-order-actions .supplier-proc
 body:has(#workspace-content .data-table) .workspace,
 body:has(#workspace-content .permission-cards) .workspace{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden}
 
+/* 概览同时包含指标、快捷操作和表格，各区块按内容高度排列并一起滚动。 */
+@media (min-width:721px) {
+  #workspace-content:has(.quick-grid) {
+    display:block;
+    overflow-y:auto;
+  }
+  #workspace-content:has(.quick-grid) > .content-grid {
+    grid-template-rows:auto;
+    margin-block:12px;
+    overflow:visible;
+  }
+}
+
 /* ===== 表格与空态细节：统一到靛蓝中性色（2026-11-25 视觉审计） ===== */
 #workspace-content .scroll .data-table th{background:#f4f5fb;color:#5f6878;border-bottom:1px solid #e4e6f2;font-weight:650}
 #workspace-content .scroll .data-table th,#workspace-content .scroll .data-table td{vertical-align:middle}

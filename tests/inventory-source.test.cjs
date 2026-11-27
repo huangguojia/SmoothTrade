@@ -13,7 +13,11 @@ r=await ctx.performOrderAction(env,user,old.orderNo,'set_fulfillment_source',{so
 r=await ctx.performOrderAction(env,ops,old.orderNo,'set_fulfillment_source',{source:'external',reason:''});assert.equal(r.status,422);
 r=await ctx.performOrderAction(env,ops,old.orderNo,'set_fulfillment_source',{source:'external',reason:'actual outside warehouse'});assert.ok(r.ok,JSON.stringify(r));assert.equal(ctx.serverInventory(state).BA10.available,0);assert.equal(state.orders[0].trackingNo,'TRACK');assert.equal(state.orders[0].salePrice,10);
 const currentVersion=version;r=await ctx.performOrderAction(env,ops,old.orderNo,'set_fulfillment_source',{source:'warehouse',reason:'restore'});assert.equal(r.status,422);assert.equal(version,currentVersion);
-const target=state.orders.at(-1);r=await ctx.performOrderAction(env,ops,target.orderNo,'review_order',{approved:true,operation:35,logistics:20});assert.ok(r.ok,JSON.stringify(r));assert.equal(state.orders.at(-1).fulfillmentStatus,'待采购');
+const target=state.orders.at(-1);
+r=await ctx.performOrderAction(env,ops,target.orderNo,'review_order',{approved:true,operation:35,logistics:20});
+assert.equal(r.status,403,'A warehouse order also requires an authorized operations category');
+state.assignedCategories=['X'];
+r=await ctx.performOrderAction(env,ops,target.orderNo,'review_order',{approved:true,operation:35,logistics:20});assert.ok(r.ok,JSON.stringify(r));assert.equal(state.orders.at(-1).fulfillmentStatus,'待采购');
 r=await ctx.performOrderAction(env,ops,target.orderNo,'shipment',{carrier:'UPS',trackingNo:'NEW',note:''});assert.equal(r.status,409);assert.equal(state.orders.at(-1).fulfillmentStatus,'待采购');
 r=await ctx.performOrderAction(env,ops,target.orderNo,'shipment',{carrier:'UPS',trackingNo:'NEW',source:'external',note:'Supplier ships directly'});assert.equal(r.status,409,'External shipping cannot bypass missing payment');
 Object.assign(state.orders.at(-1),{paymentStatus:'已付款',paymentDue:0,paidAmount:75,paymentReview:'approved'});

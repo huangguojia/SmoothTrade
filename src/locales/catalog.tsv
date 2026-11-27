@@ -1138,3 +1138,19 @@ SKU / 名称 / 规格 / 分类	SKU / name / specification / classification	SKU /
 供应商管理	Supplier management	Gestión de proveedores
 供应商直发	Supplier direct shipping	Envío directo del proveedor
 直发任务	Direct shipping tasks	Tareas de envío directo
+本仓可用库存	Available warehouse stock	Existencias disponibles en almacén
+待锁库需求	Awaiting reservation	Pendiente de reserva
+本单审核汇率	Exchange rate for this order	Tipo de cambio de este pedido
+刷新本单汇率	Refresh order rate	Actualizar el tipo de este pedido
+正在核对报价…	Checking the rate…	Comprobando el tipo de cambio…
+异常订单：确认本单汇率	Confirm a rate for an exception order	Confirmar el tipo de un pedido con incidencia
+自动报价不可用时使用。确认后 24 小时内，运营可使用此汇率审核指定订单。	When automatic rates are unavailable, operations can use this rate for the specified order within 24 hours of confirmation.	Si no hay cotización automática, operaciones puede usar este tipo para el pedido indicado durante las 24 horas siguientes a la confirmación.
+1 USD 等于多少 CNY	CNY per USD	CNY por USD
+报价日期	Rate date	Fecha de cotización
+报价来源	Rate source	Fuente de la cotización
+确认本单汇率	Confirm order rate	Confirmar el tipo del pedido
+折算商品金额	Converted merchandise amount	Importe convertido de los productos
+上次核对	Previously reviewed	Revisión anterior
+请重新确认	Please confirm again	Vuelva a confirmar
+已确认本单汇率，运营可刷新后审核	Order rate confirmed. Operations can refresh and review.	Tipo confirmado. Operaciones puede actualizar y revisar el pedido.
+财务确认	Finance confirmation	Confirmación de finanzas
