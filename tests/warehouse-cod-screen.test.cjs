@@ -56,6 +56,7 @@ const sourceHtml=browser.codFundingDetail({...sku,balanceAppliedOut:6.5},[funded
 assert(sourceHtml.includes('data-funding-order="BENEFICIARY"'));
 assert(browser.codFundingDetail(funded,[sku]).includes('data-funding-order="WH"'));
 use('financeReceiptPanel','financeReceiptsPage');
+vm.runInContext(fs.readFileSync('shared/finance.js','utf8'),browser);
 browser.financeGroups=()=>[[{...sku,financeReconciled:true,guaranteeStatus:'已担保'}]];
 browser.financialRows=()=>[{orderNo:'WH',receivable:16.5,settled:0,remaining:16.5,receiptsComplete:false}];
 browser.table=(_headers,rows)=>rows.flat().join(' ');
@@ -67,6 +68,27 @@ browser.financeGroups=()=>[[{...sku,supplementReference:'TOP-UP'}]];
 browser.financialRows=()=>[{orderNo:'WH',receivable:16.4,cashReceived:10.4,balanceSettled:6,settled:16.4,remaining:0,receiptsComplete:true}];
 const ready=browser.financeReceiptPanel();
 for(const part of ['$10.40','$6.00','TOP-UP','data-reconcile="WH"'])assert(ready.includes(part));
+browser.financeGroups=()=>[[{...sku,cancellationStatus:'待运营审核'}]];
+assert(!browser.financeReceiptPanel().includes('data-reconcile='));
+const cancellationFunding={cash:10.4,supplement:2.4,restored:6,appliedOut:0,creditRefund:0,priorRefund:0,
+  refund:10.4,guaranteeCreditReleased:0,debtVoided:0,allocations:[{orderNo:'SOURCE',shortfall:true,amount:6}],convertedSources:[]};
+const target={...sku,orderNo:'TARGET',cancellationStatus:'待退款',cancellationFunding,cancellationRefundAmount:10.4,
+  cancellationRestoredBalance:6,cancellationRefundedAmount:4,cancellationRefunds:[{method:'Bank',amount:4,reference:'OUT-1',voucher:'out1.pdf'}]};
+browser.financeGroups=(_filter,cancelled)=>cancelled ? [[target]] : [];
+const partialCancel=browser.financeCancellationPanel();
+assert(partialCancel.includes('$6.40') && !partialCancel.includes('data-finance-cancel='));
+target.cancellationStatus='已退款';target.cancellationRefundedAmount=10.4;
+target.cancellationRefunds.push({method:'Bank',amount:6.4,reference:'OUT-2',voucher:'out2.pdf'});
+assert(browser.financeCancellationPanel().includes('data-finance-cancel="TARGET"'));
+assert(browser.cancellationRefundDetail(target).includes('data-funding-order="SOURCE"'));
+assert(browser.codFundingDetail({...sku,orderNo:'SOURCE'},[target]).includes('data-funding-order="TARGET"'));
+const bothReviews=browser.cancellationRefundDetail({...target,financeReconciled:true,financeReconciledAt:'before-cancel',
+  financeCancellationReconciled:true,financeCancellationReconciledAt:'after-refund'});
+assert(bothReviews.includes('原收款已对账</span><strong>before-cancel'));
+assert(bothReviews.includes('取消退款已对账</span><strong>after-refund'));
+const convertedTarget={...target,cancellationFunding:{allocations:[],convertedSources:[{orderNo:'SOURCE',amount:6.5}]}};
+const convertedHistory=browser.codFundingDetail({...sku,orderNo:'SOURCE'},[convertedTarget]);
+assert(convertedHistory.includes('转入关联单现金退款') && convertedHistory.includes('data-funding-order="TARGET"') && convertedHistory.includes('$6.50'));
 const history=browser.cancellationRefundDetail({cancellationRefundAmount:20,cancellationRefundedAmount:7,
   cancellationRefunds:[{amount:7,reference:'REF-1',voucher:'voucher.pdf',method:'PayPal',note:'First payment'}]});
 for(const expected of ['累计已退</span><strong>$7.00','待退余额</span><strong>$13.00','REF-1','voucher.pdf'])assert(history.includes(expected));

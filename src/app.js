@@ -3132,7 +3132,7 @@ function openCancelRequest(orderNo) {
   showDrawer(
     "CANCEL REQUEST",
     `申请取消订单 · ${esc(orderNo)}`,
-    `<div class="validation-alert">运营审核前订单不会自动取消。审核期间系统将暂停发货；若订单已经付款，批准后会进入退款流程。</div><div class="drawer-section"><label>取消原因（必填）<textarea id="cancel-request-reason" placeholder="请说明取消原因，便于运营审核"></textarea></label></div><div class="drawer-actions one"><button class="reject" data-submit-cancel-request="${esc(orderNo)}">提交取消申请</button></div>`,
+    `<div class="validation-alert">运营审核期间暂停发货。批准取消后，按核实的收款计算现金退款，退回原单抵扣余额并恢复相应授信额度。</div><div class="drawer-section"><label>取消原因（必填）<textarea id="cancel-request-reason" placeholder="请说明取消原因，便于运营审核"></textarea></label></div><div class="drawer-actions one"><button class="reject" data-submit-cancel-request="${esc(orderNo)}">提交取消申请</button></div>`,
   );
 }
 async function submitCancelRequest(orderNo) {
@@ -3149,10 +3149,12 @@ function openCancelReview(orderNo) {
   if (!o || o.cancellationStatus !== "待运营审核")
     return toast("取消申请状态已变化");
   const plan = FinancialReporting.cancellationPlan(db.orders,o);
+  const pendingProof=o.paymentStatus==="审核中";
+  const blocked=pendingProof || plan.unresolved>0 || roundMoney(plan.cash+plan.creditRefund-plan.appliedOut-plan.priorRefund)<0;
   showDrawer(
     "CANCEL REVIEW",
     `审核取消申请 · ${esc(orderNo)}`,
-    `<div class="drawer-section"><div class="detail-row"><span>分销商</span><strong>${esc(o.distributor)}</strong></div><div class="detail-row"><span>申请原因</span><strong>${esc(o.cancellationReason || "—")}</strong></div><div class="detail-row"><span>当前付款状态</span><strong>${esc(o.paymentStatus || "—")}</strong></div><div class="detail-row"><span>已核实收款</span><strong>${money(plan.cash)}</strong></div><div class="detail-row"><span>已用于其他订单抵扣</span><strong>${money(plan.appliedOut)}</strong></div><div class="detail-row"><span>退回待返余额</span><strong>${money(plan.restored)}</strong></div>${plan.creditRefund ? `<div class="detail-row"><span>转入现金退款的抵扣额</span><strong>${money(plan.creditRefund)}</strong></div>` : ""}<div class="formula-total"><span>取消应退现金</span><strong>${money(plan.refund)}</strong></div><label>运营审核说明<textarea id="cancel-review-note" placeholder="驳回时必须填写原因"></textarea></label></div><div class="drawer-actions"><button class="reject" data-decide-cancel="${esc(orderNo)}" data-cancel-decision="reject">驳回申请</button><button class="approve" data-decide-cancel="${esc(orderNo)}" data-cancel-decision="approve">批准取消</button></div>`,
+    `<div class="drawer-section"><div class="detail-row"><span>分销商</span><strong>${esc(o.distributor)}</strong></div><div class="detail-row"><span>申请原因</span><strong>${esc(o.cancellationReason || "—")}</strong></div><div class="detail-row"><span>当前付款状态</span><strong>${esc(o.paymentStatus || "—")}</strong></div>${cancellationFundingRows(plan)}${blocked ? `<p class="validation-alert">${pendingProof ? "请先核实或驳回已提交的收款凭证，再批准取消" : "资金记录待核对"}</p>` : ""}<div class="formula-total"><span>取消应退现金</span><strong>${money(plan.refund)}</strong></div><label>运营审核说明<textarea id="cancel-review-note" placeholder="驳回时必须填写原因"></textarea></label></div><div class="drawer-actions">${pendingProof ? `<button class="secondary-button" data-cancel-proof-review="${esc(orderNo)}">核对收款凭证</button>` : ""}<button class="reject" data-decide-cancel="${esc(orderNo)}" data-cancel-decision="reject">驳回申请</button><button class="approve" data-decide-cancel="${esc(orderNo)}" data-cancel-decision="approve" ${blocked ? "disabled" : ""}>批准取消</button></div>`,
   );
 }
 async function decideCancel(orderNo, approved) {
@@ -3322,14 +3324,15 @@ function financeHeader(title, desc, actions = "") {
     filters = `${dateControls()}<label>分销商<select id="customer-filter">${customers.map((c) => `<option value="${esc(c)}" ${c === currentCustomer ? "selected" : ""}>${c === "ALL" ? "全部分销商" : esc(c)}</option>`).join("")}</select></label><label>品类<select id="category-filter">${categories.map((c) => `<option value="${esc(c)}" ${c === currentCategory ? "selected" : ""}>${c === "ALL" ? "全部品类" : esc(c)}</option>`).join("")}</select></label>`;
   return pageToolbar({ eyebrow: "FINANCE CONTROL CENTER", title, desc, filters, actions, cls: "finance-toolbar" });
 }
-function financeGroups(filter = () => true) {
+function financeGroups(filter = () => true, cancelled = false) {
   const allowed = new Set(db.skus.filter(s=>currentCategory === "ALL" || s.category === currentCategory).map(s=>s.sku));
-  return orderGroups(db.orders).filter(g=>(currentCustomer === "ALL" || g[0].distributor === currentCustomer) && !g.some(isVoidedOrder) && g[0].orderReviewStatus === "已确认" && g.some(o=>allowed.has(o.sku)) && inPeriod(g[0].date) && filter(g[0]));
+  return orderGroups(db.orders).filter(g=>(currentCustomer === "ALL" || g[0].distributor === currentCustomer) && g.some(isVoidedOrder)===cancelled && g[0].orderReviewStatus === "已确认" && g.some(o=>allowed.has(o.sku)) && inPeriod(g[0].date) && filter(g[0]));
 }
 function financeNumbers() {
   const groups=financeGroups(), records=financialRows(groups), f=FinancialReporting.totals(records);
   const ready=new Set(records.filter(r=>r.receiptsComplete).map(r=>r.orderNo));
-  return {...f,groups,unreconciled:groups.filter(g=>ready.has(g[0].orderNo) && !g[0].financeReconciled).length,revenue:f.receivable,shippingIncome:f.operation+f.logisticsCharge,shippingCost:f.logistics,
+  const cancellations=financeGroups(o=>!o.financeCancellationReconciled && FinancialReporting.cancellationLedger(o)?.ready,true);
+  return {...f,groups,unreconciled:groups.filter(g=>ready.has(g[0].orderNo) && !g[0].financeReconciled && g[0].cancellationStatus!=="待运营审核").length+cancellations.length,revenue:f.receivable,shippingIncome:f.operation+f.logisticsCharge,shippingCost:f.logistics,
     refundLiability:groups.filter(g=>g[0].cod && ["待返款","运营已返款","返款异常"].includes(g[0].settlementStatus)).reduce((n,g)=>n+Math.max(0,codCalc(g).refund),0)};
 }
 function canFinanceReviewRefund(o) {
@@ -3375,7 +3378,7 @@ function financeReceiptPanel(compact = false) {
         const o = g[0],
           record = receipts.get(o.orderNo),
           due = record?.receivable || 0,
-          label = record?.receiptsComplete ? (o.financeReconciled ? "已对账" : "待对账") :
+          label = o.cancellationStatus==="待运营审核" ? "取消审核中" : record?.receiptsComplete ? (o.financeReconciled ? "已对账" : "待对账") :
             o.guaranteeStatus === "已担保" ? "待核实代收" : o.creditDebt ? "待冲抵授信" : "待补差额",
           action = label === "待对账" ? `<button class="action-button" data-reconcile="${esc(o.orderNo)}">确认对账</button>` :
             `<button class="action-button secondary" disabled>${label}</button>`;
@@ -3399,8 +3402,23 @@ function financeReceiptPanel(compact = false) {
     ),
   );
 }
+function financeCancellationPanel() {
+  const rows=financeGroups(o=>!!o.cancellationStatus,true).map(([o])=>{
+    const ledger=FinancialReporting.cancellationLedger(o);
+    if (!ledger) return null;
+    const detail=`<button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看明细</button>`;
+    const confirm=ledger.ready && !o.financeCancellationReconciled ?
+      `<button class="action-button" data-finance-cancel="${esc(o.orderNo)}">确认退款对账</button>` : "";
+    const credit=o.cancellationFunding;
+    return [esc(o.orderNo),esc(o.distributor),money(ledger.cash),money(ledger.restored),money(ledger.converted),
+      credit ? money(credit.guaranteeCreditReleased+credit.debtVoided) : "—",money(ledger.due),money(ledger.paid),money(ledger.remaining),
+      status(ledger.status,ledger.status==="已对账" ? "green" : "amber"),detail+confirm];
+  }).filter(Boolean);
+  return panel("取消退款对账","核对原收款、余额退回和退款流水",table(
+    ["订单号","分销商","已核实收款","退回待返余额","转入现金退款的抵扣额","本次恢复授信","应退金额","累计已退","待退余额","财务对账","操作"],rows));
+}
 function financeReceiptsPage() {
-  return `${financeHeader("收款对账", "核对运营已确认付款订单的金额、方式、流水和凭证。", "<button class='primary-button' data-export-finance='receipts'>⇩ 导出收款对账</button>")}${financeReceiptPanel(false)}`;
+  return `${financeHeader("收款对账", "核对运营已确认付款订单的金额、方式、流水和凭证。", "<button class='primary-button' data-export-finance='receipts'>⇩ 导出收款对账</button>")}${financeReceiptPanel(false)}${financeCancellationPanel()}`;
 }
 function financeCodPage() {
   const groups = financeGroups((o) => o.cod),
@@ -3589,6 +3607,11 @@ async function reconcilePayment(orderNo) {
   if (!(await persistOrderAction(orderNo, "finance_reconcile"))) return;
   toast("收款对账已完成");
   renderRole("finance", currentPage);
+}
+async function reconcileCancellation(orderNo) {
+  if (!(await persistOrderAction(orderNo,"finance_cancel_reconcile"))) return;
+  toast("取消退款已对账");
+  renderRole("finance",currentPage);
 }
 async function financeReviewRefund(orderNo) {
   if (!(await persistOrderAction(orderNo, "finance_refund"))) return;
@@ -6375,6 +6398,8 @@ byId("action-drawer").addEventListener("change", (e) => {
   }
 });
 byId("action-drawer").addEventListener("click", (e) => {
+  const proof = e.target.closest("[data-cancel-proof-review]");
+  if (proof) return openPaymentDrawer(proof.dataset.cancelProofReview);
   const order = e.target.closest("[data-funding-order]");
   if (order) openOrderDetail(order.dataset.fundingOrder);
 });
@@ -6637,6 +6662,8 @@ byId("workspace-content").addEventListener(
   true,
 );
 byId("workspace-content").addEventListener("click", (e) => {
+  const cancel = e.target.closest("[data-finance-cancel]");
+  if (cancel) return reconcileCancellation(cancel.dataset.financeCancel);
   const reconcile = e.target.closest("[data-reconcile]");
   if (reconcile) return reconcilePayment(reconcile.dataset.reconcile);
   const review = e.target.closest("[data-review-refund-finance]");
@@ -6844,7 +6871,28 @@ function cancellationRefundDetail(o) {
   if (o.cancellationRefundAmount == null) return '';
   const paid=Number(o.cancellationRefundedAmount || 0), total=Number(o.cancellationRefundAmount);
   const transfers=o.cancellationRefunds || (o.cancellationRefundReference ? [{amount:paid,method:o.cancellationRefundMethod,reference:o.cancellationRefundReference,voucher:o.cancellationRefundVoucher,note:o.cancellationRefundNote}] : []);
-  return `<div class="detail-row"><span>应退金额</span><strong>${money(total)}</strong></div><div class="detail-row"><span>累计已退</span><strong>${money(paid)}</strong></div><div class="detail-row"><span>待退余额</span><strong>${money(Math.max(0,roundMoney(total-paid)))}</strong></div>${o.cancellationRestoredBalance ? `<div class="detail-row"><span>退回待返余额</span><strong>${money(o.cancellationRestoredBalance)}</strong></div>` : ''}${transfers.map(p=>`<div class="detail-row"><span>${esc(p.method)} · ${esc(p.reference)}<small>${esc(p.voucher || '')} ${esc(p.note || '')}</small></span><strong>${money(p.amount)}</strong></div>`).join('')}`;
+  const row=(label,value)=>`<div class="detail-row"><span>${label}</span><strong>${value}</strong></div>`;
+  const review=(by,when)=>[by,when].filter(Boolean).map(esc).join(" · ") || "—";
+  const funding=o.cancellationFunding ? cancellationFundingRows(o.cancellationFunding) :
+    o.cancellationRestoredBalance ? row("退回待返余额",money(o.cancellationRestoredBalance)) : "";
+  return [row("应退金额",money(total)),row("累计已退",money(paid)),row("待退余额",money(Math.max(0,roundMoney(total-paid)))),funding,
+    o.financeReconciled ? row("原收款已对账",review(o.financeReconciledBy,o.financeReconciledAt)) : "",
+    o.financeCancellationReconciled ? row("取消退款已对账",review(o.financeCancellationReconciledBy,o.financeCancellationReconciledAt)) : "",
+    ...transfers.map(p=>row(`${esc(p.method)} · ${esc(p.reference)}<small>${esc(p.voucher || '')} ${esc(p.note || '')}</small>`,money(p.amount)))].join("");
+}
+function cancellationFundingRows(plan) {
+  if (!plan) return "";
+  const row=(label,value)=>`<div class="detail-row"><span>${label}</span><strong>${value}</strong></div>`;
+  const source=(label,a)=>row(label,`<button class="action-button secondary" data-funding-order="${esc(a.orderNo)}">${esc(a.orderNo)}</button> ${money(a.amount)}`);
+  return [row("已核实收款",money(plan.cash)),plan.supplement ? row("其中已核实补款",money(plan.supplement)) : "",
+    row("已用于其他订单抵扣",money(plan.appliedOut)),row("退回待返余额",money(plan.restored)),
+    ...(plan.allocations || []).map(a=>source("退回原单",a)),
+    plan.creditRefund ? row("转入现金退款的抵扣额",money(plan.creditRefund)) : "",
+    ...(plan.convertedSources || []).map(a=>source("已结清来源单",a)),
+    plan.priorRefund ? row("此前已返现金",money(plan.priorRefund)) : "",
+    plan.guaranteeCreditReleased ? row("释放发货担保额度",money(plan.guaranteeCreditReleased)) : "",
+    plan.debtVoided ? row("冲销授信欠款",money(plan.debtVoided)) : "",
+    plan.unresolved ? row("抵扣来源待核对",money(plan.unresolved)) : ""].join("");
 }
 function refundRecordDetail(o) {
   if (!o.refundNote && !o.refundReference && o.actualRefundAmount === undefined) return "";
@@ -6867,6 +6915,15 @@ function codFundingDetail(o,orders) {
       const applied=[...(target.codShortfallBalanceSources || []),...(target.refundBalanceSources || [])]
         .filter(entry=>entry.orderNo===o.orderNo).reduce((sum,entry)=>sum+Number(entry.amount),0);
       if (applied) rows.push(row("抵扣订单",link(target.orderNo,applied)));
+    }
+  }
+  const reversed=new Set();
+  for (const target of orders) {
+    if (target.distributor!==o.distributor || !target.cancellationFunding || reversed.has(target.orderNo)) continue;
+    reversed.add(target.orderNo);
+    for (const [entries,label] of [[target.cancellationFunding.allocations,"取消后退回本单"],[target.cancellationFunding.convertedSources,"转入关联单现金退款"]]) {
+      const amount=(entries || []).filter(a=>a.orderNo===o.orderNo).reduce((sum,a)=>sum+a.amount,0);
+      if (amount) rows.push(row(label,link(target.orderNo,amount)));
     }
   }
   if(o.supplementReference) rows.push(row("补款流水号",esc(o.supplementReference)));

@@ -800,7 +800,7 @@ SKU 覆盖价	SKU price override	Precio personalizado por SKU
 资金口径	Accounting basis	Criterio contable
 输入对应代收方式的手续费比例	Enter the fee percentage for the collection method	Introduce el porcentaje de comisión del método de cobro
 运营填写分销商列，分销商自己导入时留空；两端下载同一张表。	Operations fills in the distributor column; distributors leave it blank. Both use the same template.	Operaciones completa la columna de distribuidor; los distribuidores la dejan vacía. Ambos usan la misma plantilla.
-运营审核前订单不会自动取消。审核期间系统将暂停发货；若订单已经付款，批准后会进入退款流程。	Orders are cancelled only after review. Shipping is paused during review. Paid orders enter the refund process after approval.	La cancelación requiere revisión. El envío se pausa durante la revisión. Los pedidos pagados pasan a reembolso tras la aprobación.
+运营审核期间暂停发货。批准取消后，按核实的收款计算现金退款，退回原单抵扣余额并恢复相应授信额度。	Shipping is paused during review. On approval, verified payments determine the cash refund, offsets return to their source orders, and the corresponding credit is restored.	El envío se pausa durante la revisión. Al aprobar la cancelación, los cobros verificados determinan el reembolso en efectivo, los saldos vuelven a los pedidos de origen y se restablece el crédito correspondiente.
 运营审核备注	Operations review notes	Notas de revisión de operaciones
 运营审核说明	Operations review details	Detalles de revisión de operaciones
 运营执行订单与履约	Operations handles orders and fulfillment	Operaciones gestiona pedidos y preparación
@@ -1196,3 +1196,22 @@ SKU / 名称 / 规格 / 分类	SKU / name / specification / classification	SKU /
 对剩余差额使用授信	Use credit for the remaining amount	Usar crédito para el importe restante
 代收差额已处理	Collection shortfall processed	Diferencia de cobro procesada
 补款审核通过后计入已结算金额。	The top-up counts toward the settled amount after approval.	El pago adicional se incluye en el importe liquidado tras su aprobación.
+取消审核中	Cancellation under review	Cancelación en revisión
+取消退款对账	Cancellation refund reconciliation	Conciliación de reembolsos por cancelación
+核对原收款、余额退回和退款流水	Verify receipts, restored balances and refund transfers	Revise los cobros, los saldos restituidos y las transferencias de reembolso
+确认退款对账	Reconcile refund	Conciliar reembolso
+本次恢复授信	Credit restored on cancellation	Crédito restituido en la cancelación
+取消退款已对账	Cancellation refund reconciled	Reembolso de cancelación conciliado
+原收款已对账	Original receipt reconciled	Cobro original conciliado
+转入关联单现金退款	Included in the linked order’s cash refund	Incluido en el reembolso en efectivo del pedido vinculado
+其中已核实补款	Verified top-up included	Pago adicional verificado incluido
+退回原单	Restored to source order	Restituido al pedido de origen
+已结清来源单	Settled source order	Pedido de origen liquidado
+此前已返现金	Cash already returned	Efectivo ya devuelto
+释放发货担保额度	Shipping credit hold released	Garantía de crédito de envío liberada
+冲销授信欠款	Credit debt reversed	Deuda de crédito anulada
+抵扣来源待核对	Offset source needs verification	Origen de la compensación pendiente de verificar
+取消后退回本单	Restored to this order after cancellation	Restituido a este pedido tras la cancelación
+请先核实或驳回已提交的收款凭证，再批准取消	Verify or reject the submitted receipt before approving cancellation	Verifique o rechace el comprobante antes de aprobar la cancelación
+资金记录待核对	Funding records need verification	Movimientos pendientes de verificación
+核对收款凭证	Review receipt	Revisar comprobante de cobro

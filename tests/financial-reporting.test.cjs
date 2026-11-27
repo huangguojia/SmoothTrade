@@ -25,8 +25,27 @@ r=ctx.F.records({...state,orders:[{...base,purchasePriceSnapshot:12,purchasePric
 r=ctx.F.records({...state,skus:[{sku:'S',currency:'CNY',channel1:35}],orders:[{...base,fxQuote:{quote:'CNY',rate:7}}]})[0];assert.equal(r.productCost,10);
 r=ctx.F.records({...state,skus:[{sku:'S',currency:'CNY',channel1:35}]})[0];assert.equal(r.incomplete,true);assert.equal(r.profit,null);
 r=ctx.F.records({...state,skus:[{sku:'S',currency:'USD',channel1:0}]})[0];assert.equal(r.productCost,0);assert.equal(r.incomplete,false);
+// A previous cash transfer and value forwarded to another order are each deducted once, even during a refund dispute.
+const returnedCash={orderNo:'CASH',distributor:'Client',cod:true,collectionAmount:30,paymentReview:'approved',
+  settlementStatus:'返款异常',actualRefundAmount:7,balanceAppliedOut:5};
+assert.equal(ctx.F.cancellationPlan([],returnedCash).refund,18);
+const debtor={orderNo:'TARGET',distributor:'Client',cod:true,collectionAmount:10,paymentReview:'approved',refundBalanceUsed:6.5,
+  codShortfallBalanceSources:[{orderNo:'SRC',amount:6.5}]};
+const closedSource={orderNo:'SRC',distributor:'Client',cod:true,cancellationStatus:'已退款',balanceAppliedOut:6.5,codShortfallBalanceAppliedOut:6.5,cancellationAppliedOut:4};
+let plan=ctx.F.cancellationPlan([closedSource],debtor);
+assert.deepEqual([plan.creditRefund,plan.unresolved,plan.refund],[4,2.5,14]);
+plan=ctx.F.cancellationPlan([{...closedSource,distributor:'Different buyer'}],debtor);
+assert.deepEqual([plan.creditRefund,plan.unresolved,plan.refund],[0,6.5,10]);
+plan=ctx.F.cancellationPlan([], {...debtor,refundBalanceUsed:0,guaranteeRefundCredit:5,guaranteeConvertedSources:[{orderNo:'UNKNOWN',amount:5}]});
+assert.deepEqual([plan.creditRefund,plan.unresolved,plan.refund],[0,5,10]);
+const paid={...returnedCash,cancellationStatus:'已退款',cancellationAppliedOut:5,cancellationRefundAmount:18,cancellationRefundedAmount:18};
+const transfer={amount:18,method:'Bank',reference:'REF-1',voucher:'out.pdf'};
+assert.equal(ctx.F.cancellationLedger({...paid,cancellationRefunds:[transfer]}).status,'待对账');
+for(const change of [{amount:17.999},{reference:' '},{method:' '},{voucher:''}]) {
+  assert.equal(ctx.F.cancellationLedger({...paid,cancellationRefunds:[{...transfer,...change}]}).status,'待核对');
+}
 // Execute actual prepared SQL against SQLite, including repeated and stale rebuilds.
-const worker=fs.readFileSync('worker/index.js','utf8');vm.runInContext(worker.slice(worker.indexOf('async function syncFinancialRecords'),worker.indexOf('async function api(')),ctx);
+const worker=fs.readFileSync('worker/index.js','utf8');vm.runInContext(worker.slice(worker.indexOf('async function loadCancellationEvidence'),worker.indexOf('async function api(')),ctx);
 const calls=[];const env={DB:{prepare(sql){return {sql,params:[],bind(...p){this.params=p;return this},async first(){return null},async run(){calls.push([this.sql,this.params]);return {}}}},async batch(items){calls.push(...items.map(x=>[x.sql,x.params]));}}};
 (async()=>{await ctx.syncFinancialRecords(env,{payload:JSON.stringify(state),version:2});await ctx.syncFinancialRecords(env,{payload:JSON.stringify({...state,orders:[{...base,logisticsFeeSnapshot:999}]}),version:1});
 fs.writeFileSync(require('node:path').join(require('node:os').tmpdir(),'finance-sql-test.json'),JSON.stringify({schema:fs.readFileSync('drizzle/0004_financial_reporting.sql','utf8'),calls}));

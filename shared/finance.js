@@ -1,6 +1,6 @@
 // Shared reporting rules. Source orders and payment/refund transactions are never rewritten.
 const FinancialReporting = (() => {
-  const ruleVersion = 161;
+  const ruleVersion = 162;
   const n = v => Number.isFinite(Number(v)) ? Number(v) : 0;
   const money = v => Math.round((n(v) + Number.EPSILON) * 100) / 100;
   const present = v => v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v));
@@ -8,31 +8,82 @@ const FinancialReporting = (() => {
   const codReceived = h => !!h.cod && (['approved','approved_credit','cod_verified'].includes(h.paymentReview) ||
     (h.paymentStatus==='已付款' && h.guaranteeStatus!=='已担保' && !['代收待到账','待付款审核'].includes(h.settlementStatus)));
   function balanceReturnPlan(orders, h, amount) {
-    const allocations = [], available = new Map();
+    const allocations = [], convertedSources = [], available = new Map(), closedRemaining = new Map();
     let unresolved = Math.max(0, money(amount));
     for (const [sources, shortfall] of [[h.codShortfallBalanceSources,true],[h.refundBalanceSources,false]]) {
       for (const entry of sources || []) {
         const source = orders.find(x => x.orderNo === entry.orderNo && x.distributor === h.distributor);
-        if (!source || source.orderNo === h.orderNo || voided(source)) continue;
-        if (source.settlementStatus !== '待返款' && !(source.refundSettledByBalance && source.settlementStatus === '无需返款')) continue;
+        if (!source?.cod || source.orderNo === h.orderNo) continue;
+        const open = !voided(source) && (source.settlementStatus === '待返款' ||
+          (source.refundSettledByBalance && source.settlementStatus === '无需返款'));
+        const cancelled = voided(source);
+        const closed = cancelled ? n(source.cancellationAppliedOut)>0 :
+          ['运营已返款','分销商已确认'].includes(source.settlementStatus) && present(source.actualRefundAmount);
+        if (!open && !closed) continue;
         const key = JSON.stringify([source.orderNo,shortfall]);
         const held = available.get(key) ?? (shortfall ? n(source.codShortfallBalanceAppliedOut) : money(n(source.balanceAppliedOut)-n(source.codShortfallBalanceAppliedOut)));
-        const amount = money(Math.min(held,n(entry.amount),unresolved));
+        const limit = cancelled ? closedRemaining.get(source.orderNo) ?? n(source.cancellationAppliedOut) : held;
+        const amount = money(Math.min(held,limit,n(entry.amount),unresolved));
         if (amount <= 0) continue;
-        allocations.push({orderNo:source.orderNo,shortfall,amount});
+        (open ? allocations : convertedSources).push({orderNo:source.orderNo,shortfall,amount});
         available.set(key,money(held-amount));
+        if (cancelled) closedRemaining.set(source.orderNo,money(limit-amount));
         unresolved = money(unresolved-amount);
       }
     }
-    return {allocations,restored:money(n(amount)-unresolved),creditRefund:unresolved};
+    return {allocations,convertedSources,unresolved,restored:money(allocations.reduce((s,a)=>s+a.amount,0)),
+      creditRefund:money(convertedSources.reduce((s,a)=>s+a.amount,0))};
+  }
+  function verifiedCancellationCash(h) {
+    if (h.cod) return codReceived(h) ? money(n(h.collectionAmount)+n(h.codShortfallPaid)) : 0;
+    if (h.paymentReview==='approved' || (h.paymentStatus==='已付款' && h.paymentReview!=='balance_credit')) return n(h.paidAmount);
+    return n(h.verifiedCashAmount);
   }
   function cancellationPlan(orders, h) {
-    const cash = h.cod ? (codReceived(h) ? money(n(h.collectionAmount) + n(h.codShortfallPaid)) : 0)
-      : h.paymentStatus === '已付款' && h.paymentReview !== 'balance_credit' ? n(h.paidAmount) : n(h.verifiedCashAmount);
+    const cash = verifiedCancellationCash(h);
     const appliedOut = h.cod ? n(h.balanceAppliedOut) : 0;
-    const returned = balanceReturnPlan(orders,h,h.refundBalanceUsed);
-    const creditRefund = money(returned.creditRefund + n(h.guaranteeRefundCredit));
-    return {...returned,cash,appliedOut,creditRefund,refund:Math.max(0,money(cash+creditRefund-appliedOut))};
+    const returned = balanceReturnPlan(orders,h,money(n(h.refundBalanceUsed)-n(h.codShortfallCollateralUsed)));
+    const carried=money(n(h.guaranteeRefundCredit)+n(h.codShortfallCollateralUsed));
+    if (carried>0) {
+      const hasRecordedSources=Array.isArray(h.guaranteeConvertedSources);
+      const held=balanceReturnPlan(orders,{...h,codShortfallBalanceSources:[],
+        refundBalanceSources:hasRecordedSources ? h.guaranteeConvertedSources : h.guaranteeBalanceSources},
+        hasRecordedSources ? carried : h.guaranteeAmount);
+      if (held.creditRefund===carried) {
+        returned.convertedSources.push(...held.convertedSources);
+        returned.creditRefund=money(returned.creditRefund+carried);
+      }
+      else returned.unresolved=money(returned.unresolved+carried);
+    }
+    const priorRefund = n(h.actualRefundAmount);
+    const guaranteeCreditReleased = h.guaranteeStatus==='已担保' ? n(h.guaranteeCreditUsed) : 0;
+    const debtVoided = Math.max(0,money(n(h.creditDebt)-guaranteeCreditReleased));
+    return {...returned,cash,supplement:n(h.codShortfallPaid),appliedOut,priorRefund,guaranteeCreditReleased,debtVoided,
+      refund:Math.max(0,money(cash+returned.creditRefund-appliedOut-priorRefund))};
+  }
+  function cancellationLedger(h) {
+    if (!['待退款','已取消','已退款'].includes(h.cancellationStatus)) return null;
+    const plan=h.cancellationFunding;
+    const due=n(h.cancellationRefundAmount), paid=n(h.cancellationRefundedAmount);
+    const transfers=h.cancellationRefunds || (h.cancellationRefundReference ? [{amount:paid,method:h.cancellationRefundMethod,
+      reference:h.cancellationRefundReference,voucher:h.cancellationRefundVoucher,note:h.cancellationRefundNote}] : []);
+    const restored=n(h.cancellationRestoredBalance), converted=n(h.cancellationCreditRefund), appliedOut=n(h.cancellationAppliedOut);
+    const cash=plan?.cash ?? verifiedCancellationCash(h), priorRefund=plan?.priorRefund ?? n(h.actualRefundAmount);
+    const totalTransferred=money(transfers.reduce((sum,t)=>sum+n(t.amount),0));
+    const references=new Set(transfers.map(t=>String(t.reference || '').trim().toLowerCase()));
+    const sum=entries=>money((entries || []).reduce((s,a)=>s+n(a.amount),0));
+    const fundingMatches=!plan || (plan.refund===due && plan.restored===restored && plan.creditRefund===converted &&
+      plan.appliedOut===appliedOut && sum(plan.allocations)===restored && sum(plan.convertedSources)===converted && !plan.unresolved);
+    const fundsReleased=!n(h.refundBalanceUsed) && !n(h.creditDebt) && !n(h.guaranteeCreditUsed) && !n(h.guaranteeBalanceUsed) && h.guaranteeStatus!=='已担保';
+    const balanced=fundingMatches && fundsReleased && present(h.cancellationRefundAmount) && due===money(cash+converted-appliedOut-priorRefund) &&
+      paid>=0 && paid<=due && paid===totalTransferred && references.size===transfers.length &&
+      transfers.every(t=>n(t.amount)>0 && n(t.amount)===money(t.amount) &&
+        [t.method,t.reference,t.voucher].every(value=>String(value || '').trim()));
+    const legacyBalanceUnverified=!plan && (restored>0 || converted>0 || h.guaranteeStatus || h.codShortfallMode==='credit');
+    const ready=balanced && !legacyBalanceUnverified && paid===due &&
+      (due>0 ? h.cancellationStatus==='已退款' : h.cancellationStatus==='已取消');
+    return {cash,due,paid,remaining:money(due-paid),restored,converted,priorRefund,appliedOut,transfers,ready,
+      status:h.financeCancellationReconciled && ready ? '已对账' : !balanced || legacyBalanceUnverified ? '待核对' : ready ? '待对账' : '待退款'};
   }
   function records(state) {
     const groups = new Map();
@@ -82,7 +133,7 @@ const FinancialReporting = (() => {
       const incomplete=costRecognized && issues.some(x=>/^(缺少采购价|缺少采购汇率|不支持采购币种)/.test(x));
       if(!costRecognized){issues.length=0;issues.push('未付款，不计成本及利润');}
       return {orderNo:h.orderNo,distributor:h.distributor,date:h.date,eligible,costRecognized,receiptsComplete,ruleVersion,
-        cashReceived:money(cash),balanceSettled:offsets,
+        cashReceived:money(cash),balanceSettled:offsets,...(voided(h) ? {cancellation:cancellationLedger(h)} : {}),
         products,operation,logisticsCharge,feeIncome:fee,receivable,settled,remaining,
         productCost,logistics:costRecognized?logistics:0,fees:costRecognized?fee:0,totalCost:costRecognized?money(productCost+logistics+fee):0,
         profit:!costRecognized||incomplete?null:money(receivable-productCost-logistics-fee),incomplete,
@@ -100,5 +151,5 @@ const FinancialReporting = (() => {
     out.profit=out.incomplete?null:money(paid.reduce((s,r)=>s+n(r.profit),0));
     return out;
   }
-  return {ruleVersion,records,totals,cancellationPlan,balanceReturnPlan};
+  return {ruleVersion,records,totals,cancellationPlan,balanceReturnPlan,cancellationLedger};
 })();

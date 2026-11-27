@@ -875,9 +875,16 @@ body:has(#workspace-content .permission-cards) .workspace{display:flex;flex-dire
 
 /* 概览同时包含指标、快捷操作和表格，各区块按内容高度排列并一起滚动。 */
 @media (min-width:721px) {
-  #workspace-content:has(.quick-grid) {
+  #workspace-content:has(.quick-grid),
+  #workspace-content:has(.distributor-workflow-overview) {
     display:block;
     overflow-y:auto;
+  }
+  #workspace-content:has(.distributor-workflow-overview) > * + * {
+    margin-top:8px;
+  }
+  #workspace-content:has(.distributor-workflow-overview) .panel > .distributor-order-scroll {
+    overflow-x:auto;
   }
   #workspace-content:has(.quick-grid) > .content-grid {
     grid-template-rows:auto;
