@@ -3329,12 +3329,22 @@ function statementReference(r) {
   const ref=r.internalReference ? `<span>内部结算记录</span> ${raw(r.reference)}` : raw(r.reference);
   const line=/^refund:(\d+)$/.exec(r.key || '');
   const slot=/^[a-zA-Z]+:(\d+)$/.exec(r.allocationKey || '');
-  const registration=line ? `<span>原退款登记</span> #${Number(line[1])+1}` : slot ? `<span>原抵扣明细</span> #${Number(slot[1])+1}` : '';
+  const registration=line ? `<span>原退款登记</span> #${Number(line[1])+1}` : slot ? `<span>原抵扣明细</span> #${r.originalNumber ?? Number(slot[1])+1}` : '';
   return [registration,raw(r.method),ref,raw(r.voucher),line && raw(r.at)].filter(Boolean).join(' · ') || '—';
 }
-function statementStatus(r) {
+function statementGapProgress(g,inDrawer) {
+  if (!g) return '';
+  const parts=g.parts.map(p=>`<div><small>${statementOrderLink(p.sourceOrderNo,inDrawer)} · ${money(p.amount)} · ${esc(p.state)}</small>
+    <small>补录前后差额 · ${money(p.beforeAmount)} → ${money(p.remaining)}</small>
+    <small>依据 · ${esc(p.evidence)} · ${esc(p.reason)}</small><small>${esc(p.by)} · ${esc(p.at)}</small>
+    ${p.confirmation ? '<small>对账确认 · '+esc(p.confirmation.by)+' · '+esc(p.confirmation.at)+'</small>' : ''}
+    ${p.reversal ? '<small>撤销依据 · '+esc(p.reversal.evidence)+' · '+esc(p.reversal.reason)+' · '+esc(p.reversal.by)+' · '+esc(p.reversal.at)+'</small>' : ''}</div>`).join('');
+  return `<details class="statement-progress" data-statement-gap="${esc(g.id)}"><summary>原抵扣修正进度 · ${esc(g.sourceOrderNo)} · ${money(g.amount)}</summary>
+    <small>待补录 ${money(g.remaining)} · 待确认 ${money(g.pending)} · 已对账 ${money(g.confirmed)}</small>${parts}</details>`;
+}
+function statementStatus(r,inDrawer=false) {
   const history=(r.reviews || []).map(e=>{
-    const change=e.action==='source' ? `${e.originalBooking ? '原始抵扣分配 #'+(Number(e.allocationKey.split(':')[1])+1) : '原缺少来源 '+money(e.beforeAmount)+' · 补录抵扣来源'} · ${esc(e.sourceOrderNo)} → ${esc(e.orderNo)} · ${money(e.amount)}` :
+    const change=e.action==='source' ? `${e.originalBooking ? '原始抵扣分配'+(e.originalNumber ? ' #'+e.originalNumber : '') : '原缺少来源 '+money(e.beforeAmount)+' · 补录抵扣来源'} · ${esc(e.sourceOrderNo)} → ${esc(e.orderNo)} · ${money(e.amount)}` :
       e.action==='duplicate' ? `重复登记已排除 · ${esc(e.orderNo)} · 原退款登记 #${Number(e.key.slice(7))+1} · ${esc(e.original)} · ${money(e.amount)}` :
         `更正流水 · ${esc(e.orderNo)} · ${esc(e.original)} → ${esc(e.reference)} · ${money(e.amount)}`;
     const confirmed=e.confirmation, reversed=e.reversal;
@@ -3343,7 +3353,7 @@ function statementStatus(r) {
       (reversed ? `<small>已撤销原处理 · ${esc(reversed.by)} · ${esc(reversed.at)}</small><small>撤销依据 · ${esc(reversed.evidence)} · ${esc(reversed.reason)}</small>` : '');
   }).join('');
   return status(r.state,['待核对','待对账'].includes(r.state) ? 'amber' : 'green') +
-    r.issues.map(i=>`<small>${esc(i)}</small>`).join('') + history;
+    r.issues.map(i=>`<small>${esc(i)}</small>`).join('') + history + statementGapProgress(r.gapProgress,inDrawer);
 }
 function distributorStatementPage() {
   const rows=(db.distributorStatement || []).filter(r=>inPeriod(r.date));
@@ -3367,7 +3377,7 @@ function distributorStatementDetail(no) {
     const other=r.sourceOrderNo===no ? r.orderNo : r.sourceOrderNo;
     const label=r.sourceOrderNo===no ? '抵扣目标单' : '抵扣来源单';
     const detail=r.kind==='跨单抵扣' || r.historyOnly ? `<small>${label} ${statementOrderLink(other,true)}</small>${r.allocationKey && !r.allocationReviewId ? '<small>'+statementReference(r)+'</small>' : ''}` : `<small>${statementReference(r)}</small>`;
-    return `<div class="detail-row"><span><span>${esc(r.kind)}</span> ${money(r.amount)}${detail}</span><strong>${statementStatus(r)}</strong></div>`;
+    return `<div class="detail-row"><span><span>${esc(r.kind)}</span> ${money(r.amount)}${detail}</span><strong>${statementStatus(r,true)}</strong></div>`;
   }).join('')}${targetHistory}</div>`;
 }
 function statementBalanceSummaries(endpoints,rows) {
@@ -3565,9 +3575,11 @@ function openStatementReview(button) {
   const caption={source:'补录抵扣来源',reference:'处理重复流水',duplicate:'标记重复登记',confirm:'确认往来账对账',reverse:'撤销原处理'}[action];
   let fields='';
   if (action==='source') {
-    const sources=[...new Set((key==='restored' ? db.orders.filter(o=>o.cod && o.distributor===r.distributor).map(o=>o.orderNo) :
-      all.filter(o=>o.distributor===r.distributor && !o.orderNo && o.sourceOrderNo).map(o=>o.sourceOrderNo)).filter(x=>x!==no))];
-    fields=`<label>抵扣来源单<select id="statement-source"><option value="">请选择凭证上的来源单</option>${sources.map(s=>`<option>${esc(s)}</option>`).join('')}</select></label><label>本次补录金额<input type="number" id="statement-amount" step="0.01" min="0.01" max="${r.amount}" value="${r.amount}"></label>`;
+    const held=new Map(all.filter(o=>o.distributor===r.distributor && !o.orderNo && o.sourceOrderNo).map(o=>[o.sourceOrderNo,o.amount]));
+    const sources=key==='restored' ? new Set(db.orders.filter(o=>o.cod && o.distributor===r.distributor).map(o=>o.orderNo)) : new Set(held.keys());
+    sources.delete(no);
+    const options=[...sources].map(s=>`<option value="${esc(s)}">${esc(s)}${key==='restored' ? '' : ' · 去向待核对 '+money(held.get(s))}</option>`);
+    fields=`<label>抵扣来源单<select id="statement-source"><option value="">请选择凭证上的来源单</option>${options.join('')}</select></label><label>本次补录金额<input type="number" id="statement-amount" step="0.01" min="0.01" max="${r.amount}" value="${r.amount}"></label>`;
   } else if (action==='reference') {
     fields=`<label>原登记流水<input disabled value="${esc(r.reference)}"></label><label>凭证上的正确流水号<input id="statement-reference"></label>`;
   }
@@ -3575,7 +3587,8 @@ function openStatementReview(button) {
   const selected=review && r.reviews.find(e=>e.id===review);
   const label=action==='confirm' ? '完成对账' : action==='reverse' ? '确认撤销原处理' : '保存修正';
   const endpoints=r.sourceOrderNo ? `<small>${esc(r.sourceOrderNo)} → ${esc(no)}</small>` : '';
-  showDrawer('FINANCE',caption,`<div class="drawer-section"><h4>${esc(no)} · ${esc(r.kind)} · ${money(selected ? selected.amount : r.amount)}</h4>${endpoints}${statementReference(r)}${statementStatus(selected ? {...r,reviews:[selected]} : r)}</div>${fields}<div class="drawer-actions"><button class="approve" data-save-statement="${action}" data-no="${esc(no)}" data-key="${esc(key)}" data-review="${esc(review || '')}" data-allocation="${esc(allocation || '')}" data-gap="${esc(gap || '')}" data-source="${esc(r.sourceOrderNo || '')}" data-amount="${r.amount}" data-original="${esc(r.reference || '')}" data-version="${serverVersion}" data-request="${crypto.randomUUID()}">${label}</button></div>`);
+  const statusHtml=statementStatus(selected ? {...r,reviews:[selected]} : r,true);
+  showDrawer('FINANCE',caption,`<div class="drawer-section"><h4>${esc(no)} · ${esc(r.kind)} · ${money(selected ? selected.amount : r.amount)}</h4>${endpoints}${statementReference(r)}${statusHtml}</div>${fields}<div class="drawer-actions"><button class="approve" data-save-statement="${action}" data-no="${esc(no)}" data-key="${esc(key)}" data-review="${esc(review || '')}" data-allocation="${esc(allocation || '')}" data-gap="${esc(gap || '')}" data-source="${esc(r.sourceOrderNo || '')}" data-amount="${r.amount}" data-original="${esc(r.reference || '')}" data-version="${serverVersion}" data-request="${crypto.randomUUID()}">${label}</button></div>`);
 }
 async function saveStatementReview(button) {
   const d=button.dataset;

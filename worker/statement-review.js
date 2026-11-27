@@ -92,7 +92,7 @@ async function identifyLegacyAllocations(env,order) {
     owner[field]=owner[field].map((a,i)=>i===index ? {...a,statementReviewId:id} : a);
   }
 }
-async function withdrawStatementSource(env,stored,review,selectedKey) {
+async function withdrawStatementSource(env,stored,review,selectedKey,entry) {
   const inPlan=['restored','converted'].includes(review.key), field=statementSourceField(stored,review);
   const owner=inPlan ? stored.cancellationFunding : stored;
   const list=owner?.[field] || [];
@@ -114,6 +114,7 @@ async function withdrawStatementSource(env,stored,review,selectedKey) {
     index=await legacyAllocationIndex(env,stored,review,field,list,inPlan);
   }
   if (index<0 || selectedKey && selectedKey!==field+':'+index && selectedKey!=='review:'+review.id) return changed;
+  entry.removedAllocationKey=field+':'+index;
   owner[field]=list.filter((_,i)=>i!==index);
   return null;
 }
@@ -199,7 +200,7 @@ async function statementReviewApi(req,env,u) {
         return json({error:'原抵扣分配已发生变化，请核对后再撤销'},409);
       if (body.amount!=null && Number(body.amount)!==review.amount || body.sourceOrderNo && body.sourceOrderNo!==review.sourceOrderNo)
         return json({error:'原抵扣分配已发生变化，请核对后再撤销'},409);
-      const error=await withdrawStatementSource(env,stored,review,body.allocationKey);
+      const error=await withdrawStatementSource(env,stored,review,body.allocationKey,entry);
       if (error) return json({error},409);
       entry.tracksGap=true;
       const field=statementSourceField(stored,review);

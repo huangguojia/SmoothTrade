@@ -79,6 +79,17 @@ const FinancialReporting = (() => {
     }
     return reference;
   }
+  function originalAllocationNumber(field,slot,history,end=history?.length || 0) {
+    if (!Number.isSafeInteger(slot) || slot<0) return null;
+    // Undo prior removals in reverse journal order to recover the registration position.
+    for (let i=end-1;i>=0;i--) {
+      const key=history[i].originalAllocation?.allocationKey || history[i].removedAllocationKey;
+      if (!key) continue;
+      const [removedField,index]=key.split(':');
+      if (removedField===field && Number(index)<=slot) slot++;
+    }
+    return slot+1;
+  }
   function statementCorrections(history=[]) {
     if (!history?.length) return [];
     const confirmed=new Map(), reversed=new Map();
@@ -87,9 +98,11 @@ const FinancialReporting = (() => {
       if (e.action==='reverse') reversed.set(e.reviewId,e);
     }
     const corrections=[];
-    for (const e of history) {
+    for (const [index,e] of history.entries()) {
       if (e.action==='reverse' && e.originalAllocation) {
-        corrections.push({...e.originalAllocation,id:e.id,action:'source',originalBooking:true,reversal:e});
+        const [field,slot]=String(e.originalAllocation.allocationKey || '').split(':');
+        corrections.push({...e.originalAllocation,id:e.id,action:'source',originalBooking:true,reversal:e,
+          originalNumber:originalAllocationNumber(field,Number(slot),history,index)});
       } else if (['source','duplicate','reference'].includes(e.action)) {
         corrections.push({...e,confirmation:confirmed.get(e.id),reversal:reversed.get(e.id)});
       }
@@ -278,7 +291,8 @@ const FinancialReporting = (() => {
         {key,duplicate,method:p.method,reference:p.reference,voucher:p.voucher,at:p.at});
 
       // Persisted source allocations identify the two orders. An unmatched amount has only one known endpoint.
-      const amounts=(list,field)=>(list || []).map((a,i)=>({...a,allocationKey:a?.statementReviewId ? 'review:'+a.statementReviewId : field+':'+i}));
+      const amounts=(list,field)=>(list || []).map((a,i)=>({...a,...(a?.statementReviewId ? {allocationKey:'review:'+a.statementReviewId} :
+        {allocationKey:field+':'+i,originalNumber:originalAllocationNumber(field,i,h.statementReviews)})}));
       function allocations(entries,expected,state,key) {
         let mapped=0;
         for (const a of entries || []) {
@@ -289,7 +303,7 @@ const FinancialReporting = (() => {
           }
           mapped=money(mapped+amount);
           add('跨单抵扣',amount,state,{sourceOrderNo:source.orderNo,key,allocationKey:a.allocationKey,
-            ...(a.statementReviewId ? {allocationReviewId:a.statementReviewId} : {})});
+            ...(a.statementReviewId ? {allocationReviewId:a.statementReviewId} : a.originalNumber ? {originalNumber:a.originalNumber} : {})});
         }
         if (expected<mapped) flag(no,'抵扣来源待核对');
         if (expected>mapped) {
@@ -372,6 +386,43 @@ const FinancialReporting = (() => {
       if (heads.get(e.sourceOrderNo)?.distributor!==distributor) continue;
       rows.push({kind:'抵扣修正历史',amount:0,state:'已撤销',date:heads.get(e.orderNo).date,orderNo:e.orderNo,
         sourceOrderNo:e.sourceOrderNo,key:'reversed:'+e.id,reviews:withPriorReviews([e],e.orderNo),issues:[],historyOnly:true});
+    }
+    // Show the same installment history from either endpoint, without creating another financial entry.
+    const booked=new Map(), progressByGap=new Map();
+    const installments=history.filter(e=>e.replacesReviewId && e.action==='source' &&
+      byId.get(e.replacesReviewId)?.orderNo===e.orderNo && heads.get(e.sourceOrderNo)?.distributor===distributor);
+    for (const r of rows) {
+      if (!r.orderNo || !r.sourceOrderNo || r.kind!=='跨单抵扣') continue;
+      for (const e of r.reviews || []) if (e.action==='source' && !e.reversal) {
+        if (!booked.has(e.id)) booked.set(e.id,[]);
+        booked.get(e.id).push(r);
+      }
+    }
+    function progressFor(root) {
+      if (progressByGap.has(root.id)) return progressByGap.get(root.id);
+      const members=new Set([root.id]),parts=[];
+      let confirmed=0,pending=0;
+      // Journal order puts a correction after its parent, including reversals of individual installments.
+      for (const e of installments) {
+        if (!members.has(e.replacesReviewId)) continue;
+        members.add(e.id);
+        const lines=booked.get(e.id) || [];
+        const linked=money(lines.reduce((sum,r)=>sum+r.amount,0));
+        const state=e.reversal ? '已撤销' : !lines.length || linked!==e.amount || lines.some(r=>r.issues.length) ? '待核对' :
+          e.confirmation ? '已对账' : '待对账';
+        parts.push({id:e.id,sourceOrderNo:e.sourceOrderNo,amount:e.amount,beforeAmount:e.beforeAmount,remaining:e.remaining,
+          evidence:e.evidence,reason:e.reason,by:e.by,at:e.at,confirmation:e.confirmation,reversal:e.reversal,state});
+        if (state==='已对账') confirmed=money(confirmed+linked);
+        else if (!e.reversal) pending=money(pending+linked);
+      }
+      const progress={id:root.id,sourceOrderNo:root.sourceOrderNo,amount:root.amount,remaining:money(root.amount-confirmed-pending),confirmed,pending,parts};
+      progressByGap.set(root.id,progress);
+      return progress;
+    }
+    for (const r of rows) {
+      const id=r.gapId || (r.historyOnly ? r.reviews.at(-1).id : byId.get(r.allocationReviewId)?.replacesReviewId);
+      const root=byId.get(id);
+      if (root?.reversal?.tracksGap) r.gapProgress=progressFor(root);
     }
     return rows.sort((a,b)=>String(b.date || '').localeCompare(String(a.date || '')) ||
       (b.orderNo || b.sourceOrderNo).localeCompare(a.orderNo || a.sourceOrderNo));

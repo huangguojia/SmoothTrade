@@ -1297,3 +1297,7 @@ SKU / 名称 / 规格 / 分类	SKU / name / specification / classification	SKU /
 请选择本次要补录的抵扣明细	Select the allocation to restore	Selecciona la asignación que deseas restablecer
 原抵扣明细待核对	Original allocation needs verification	Debe verificarse la asignación original
 原抵扣明细	Original allocation entry	Registro de asignación original
+原抵扣修正进度	Original allocation correction	Corrección de la asignación original
+补录前后差额	Gap before and after allocation	Diferencia antes y después de la asignación
+待补录	Still unallocated	Pendiente de asignar
+待确认	Awaiting confirmation	Pendiente de confirmación

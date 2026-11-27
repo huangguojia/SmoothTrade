@@ -1106,3 +1106,7 @@ textarea,option{color:var(--ink);font-family:inherit}
 
 /* 图标按钮宽度下限：仅图标的刷新按钮原约 24px 宽，点不准 */
 .table-refresh-button{min-width:32px}
+.statement-progress {margin-top:6px;font-size:var(--fs-1)}
+.statement-progress summary {cursor:pointer;color:var(--brand)}
+.statement-progress small {display:block}
+.statement-progress > div {margin-top:6px;border-top:1px solid var(--line-soft);padding-top:4px}

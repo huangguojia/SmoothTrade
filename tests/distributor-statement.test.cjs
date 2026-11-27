@@ -117,6 +117,29 @@ for (const no of ['S','T']) {
   assert(html.includes('已关联 $7.75 · 来源待核对 $4.25 · 剩余应付 $0.00'));
 }
 assert(ctx.distributorStatementDetail('T2').includes('已关联 $6.25 · 来源待核对 $0.00 · 剩余应付 $0.00'));
+const original=(id,sourceOrderNo)=>({id,action:'reverse',orderNo:'T',tracksGap:true,evidence:'UNDO-'+id,
+  originalAllocation:{orderNo:'T',sourceOrderNo,key:'offset',amount:6,allocationKey:'refundBalanceSources:0'}});
+const part=(id,parent,sourceOrderNo)=>({id,action:'source',orderNo:'T',sourceOrderNo,key:'offset',allocationField:'refundBalanceSources',
+  amount:2.25,beforeAmount:6,remaining:3.75,replacesReviewId:parent,reason:'凭证复核',evidence:'BANK-'+id});
+const c={...s1,orderNo:'S3',paymentReference:'S3-IN',balanceAppliedOut:3.75,collectionAmount:19};
+view({...s1,balanceAppliedOut:6,collectionAmount:20},{...s2,balanceAppliedOut:6,collectionAmount:23},c,
+  {...t1,refundBalanceSources:[{orderNo:'S2',amount:2.25,statementReviewId:'A1'},{orderNo:'S',amount:2.25,statementReviewId:'B1'}],
+    statementReviews:[original('gap-A','S'),original('gap-B','S2'),part('A1','gap-A','S2'),
+      {id:'confirmed-A1',action:'confirm',reviewId:'A1',by:'finance'},part('B1','gap-B','S')]});
+const canonical=ctx.db.distributorStatement.find(r=>r.gapId==='gap-A');
+const content=ctx.statementGapProgress(canonical.gapProgress,true);
+for (const no of ['S','T','S2']) {
+  const drawer=ctx.distributorStatementDetail(no);
+  assert(drawer.includes(content));
+  assert(drawer.includes('已关联 $2.25 · 去向待核对 $3.75 · 可用待返 '+(no==='S2' ? '$7.00' : '$4.00')));
+  assert(drawer.includes('已关联 $4.50 · 来源待核对 $7.50 · 剩余应付 $0.00'));
+}
+assert(content.includes('BANK-A1') && !content.includes('BANK-B1'));
+assert(content.includes('待补录 $3.75 · 待确认 $0.00 · 已对账 $2.25'));
+ctx.openStatementReview({dataset:{statementAction:'source',no:'T',key:'offset',gap:'gap-B'}});
+assert(ctx.drawer.html.includes('data-gap="gap-B"') && ctx.drawer.html.includes('BANK-B1') && !ctx.drawer.html.includes('BANK-A1'));
+assert(ctx.drawer.html.includes('<option value="S3">S3 · 去向待核对 $3.75</option>'));
+assert(!ctx.drawer.html.includes('可用待返'));
 const refreshed=[];
 Object.assign(ctx,{currentPage:7,syncing:false,pendingSync:false,hydrateState:async()=>{ctx.serverVersion=2;},
   renderRole:()=>refreshed.push('list'),openOrderDetail:no=>refreshed.push(no)});
