@@ -991,9 +991,9 @@ function codCalc(o) {
     head = lines[0],
     collected = Number(head.collectionAmount || 0),
     charges = orderCharges(lines),
-    fee =
+    fee = roundMoney(
       (collected * Number(head.feeRate || 0)) / 100 +
-      Number(head.fixedFee || 0),
+      Number(head.fixedFee || 0)),
     grossRefund = Number(head.codShortfall || 0) > 0 ? -Number(head.codShortfall) : roundMoney(collected - roundMoney(charges.total) - fee),
     applied = roundMoney(head.balanceAppliedOut);
   return {
@@ -1004,10 +1004,11 @@ function codCalc(o) {
     fee,
     grossRefund,
     applied,
+    returnedCollateral: Number(head.guaranteeRefundCredit || 0),
     refund:
       head.settlementStatus === "无需返款"
         ? 0
-        : roundMoney(grossRefund - applied + (grossRefund < 0 ? Number(head.codShortfallCovered || 0) : 0)),
+        : roundMoney(grossRefund - applied + Number(head.guaranteeRefundCredit || 0) + (grossRefund < 0 ? Number(head.codShortfallCovered || 0) : 0)),
   };
 }
 function refundableBalance(customerName, excludeOrderNo = "") {
@@ -1018,6 +1019,7 @@ function refundableBalance(customerName, excludeOrderNo = "") {
         o.cod &&
         o.orderNo !== excludeOrderNo &&
         !isVoidedOrder(o) &&
+        o.paymentStatus === "已付款" && o.cancellationStatus !== "待运营审核" &&
         o.settlementStatus === "待返款",
     ),
   ).reduce((n, g) => n + Math.max(0, codCalc(g).refund), 0);
@@ -1032,6 +1034,7 @@ function applyRefundBalance(customerName, targetOrderNo, amount) {
         o.cod &&
         o.orderNo !== targetOrderNo &&
         !isVoidedOrder(o) &&
+        o.paymentStatus === "已付款" && o.cancellationStatus !== "待运营审核" &&
         o.settlementStatus === "待返款",
     ),
   )) {
@@ -1197,6 +1200,8 @@ function fulfillmentBadge(o) {
   );
 }
 function logisticsBadge(o) {
+  if (isVoidedOrder(o)) return status("已取消","gray");
+  if (o.fulfillmentStatus === "待采购") return status("待补货","amber");
   return o.fulfillmentStatus === "已签收"
     ? status("已签收", "green")
     : o.trackingNo
@@ -1400,6 +1405,20 @@ function distributorRefundTotals(groups) {
   }
   for(const key of ['total','confirmed','pending','exception'])result[key]/=100;
   return result;
+}
+function codSettlementAmount(o,calc) {
+  if (o.cancellationStatus === '待退款') return ['待退余额',roundMoney(Number(o.cancellationRefundAmount || 0)-Number(o.cancellationRefundedAmount || 0))];
+  if (o.cancellationStatus === '已退款') return ['已退款',Number(o.cancellationRefundedAmount || 0)];
+  if (isVoidedOrder(o) || o.settlementStatus === '无需返款') return ['无需返款',0];
+  if (o.settlementStatus === '分销商已确认') return ['已确认到账',o.refundConfirmedAmount ?? o.actualRefundAmount ?? calc.refund];
+  if (o.settlementStatus === '运营已返款') return ['已返待确认',o.actualRefundAmount ?? calc.refund];
+  if (o.settlementStatus === '返款异常') return ['返款异常',o.actualRefundAmount ?? calc.refund];
+  if (calc.refund < 0) return ['需补差额',Math.abs(calc.refund)];
+  return [o.paymentStatus === '已付款' && o.guaranteeStatus !== '已担保' ? '待返' : '预计应返',calc.refund];
+}
+function codSettlementText(o,calc) {
+  const [label,value]=codSettlementAmount(o,calc);
+  return `${label} ${money(value)}`;
 }
 function distributorRefundMetric(groups) {
   const r=distributorRefundTotals(groups);
@@ -2233,7 +2252,7 @@ function operationsOrdersTable(groups) {
             ? `${money(charges.total)}<small>商品 ${money(charges.products)} · 操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</small>`
             : `<strong>默认操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong><small>待运营审核，可按单修改</small>`,
         refund = o.fxPending && cod ? "代收结算待核算" : cod
-          ? `<strong>代收 ${money(cod.collected)}</strong><small>手续费 ${money(cod.fee)} · ${cod.refund < 0 ? `需补差额 ${money(-cod.refund)}` : `待返 ${money(cod.refund)}`}</small><small>${esc(o.settlementStatus || "待订单审核")}</small>`
+          ? `<strong>代收 ${money(cod.collected)}</strong><small>手续费 ${money(cod.fee)} · ${codSettlementText(o,cod)}</small><small>${esc(o.settlementStatus || "待订单审核")}</small>`
           : "非代收",
         action =
           o.cancellationStatus === "待运营审核"
@@ -2828,8 +2847,6 @@ function distributorOrderNextStep(o) {
     return { label: "取消待退款", tone: "amber", flow: "exception" };
   if (["已取消", "已退款"].includes(o.cancellationStatus))
     return { label: o.cancellationStatus, tone: "gray", flow: "complete" };
-  if (o.cancellationStatus === "已驳回")
-    return { label: "取消申请已驳回", tone: "red", flow: "exception" };
   if (review === "审核驳回")
     return { label: "需修改订单", tone: "red", flow: "mine" };
   if (review === "待运营审核")
@@ -2958,7 +2975,7 @@ function distributorOrdersTable(groups) {
         charges = orderCharges(g),
         fees = o.fxPending ? "汇率待更新 · 美元金额待核算" :
           review === "已确认"
-            ? `<strong>操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong><small>${o.expedited ? "加急物流 · " : ""}${o.cod ? `代收${codCalc(g).refund < 0 ? `需补差额 ${money(-codCalc(g).refund)}` : `待返 ${money(codCalc(g).refund)}`}` : `待返抵扣 ${money(o.refundBalanceUsed || 0)} · 负余额 ${money(o.creditDebt || 0)} · 剩余应付 ${money(o.paymentDue ?? charges.total)}`}</small>`
+            ? `<strong>操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong><small>${o.expedited ? "加急物流 · " : ""}${o.cod ? codSettlementText(o,codCalc(g)) : `待返抵扣 ${money(o.refundBalanceUsed || 0)} · 负余额 ${money(o.creditDebt || 0)} · 剩余应付 ${money(o.paymentDue ?? charges.total)}`}</small>`
             : `<strong>默认操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong><small>待运营审核，可按单修改</small>`,
         address = `${esc(o.address1 || "—")} ${esc(o.address2 || "")}<small>${esc(o.city || "")}, ${esc(o.state || "")} ${esc(o.postalCode || "")} ${esc(o.country || "")}</small>`,
         action =
@@ -3112,13 +3129,11 @@ function openCancelReview(orderNo) {
   const o = db.orders.find((x) => x.orderNo === orderNo);
   if (!o || o.cancellationStatus !== "待运营审核")
     return toast("取消申请状态已变化");
-  const paid =
-      o.paymentStatus === "已付款" && o.paymentReview !== "balance_credit",
-    amount = Number(o.paidAmount || o.collectionAmount || 0);
+  const plan = FinancialReporting.cancellationPlan(db.orders,o);
   showDrawer(
     "CANCEL REVIEW",
     `审核取消申请 · ${esc(orderNo)}`,
-    `<div class="drawer-section"><div class="detail-row"><span>分销商</span><strong>${esc(o.distributor)}</strong></div><div class="detail-row"><span>申请原因</span><strong>${esc(o.cancellationReason || "—")}</strong></div><div class="detail-row"><span>当前付款状态</span><strong>${esc(o.paymentStatus || "—")}</strong></div>${paid ? `<div class="validation-alert">批准后订单将释放库存，并生成待退款 ${money(amount)}。</div>` : `<div class="validation-alert">批准后订单将直接关闭并释放库存；待返抵扣将自动恢复。</div>`}<label>运营审核说明<textarea id="cancel-review-note" placeholder="驳回时必须填写原因"></textarea></label></div><div class="drawer-actions"><button class="reject" data-decide-cancel="${esc(orderNo)}" data-cancel-decision="reject">驳回申请</button><button class="approve" data-decide-cancel="${esc(orderNo)}" data-cancel-decision="approve">批准取消</button></div>`,
+    `<div class="drawer-section"><div class="detail-row"><span>分销商</span><strong>${esc(o.distributor)}</strong></div><div class="detail-row"><span>申请原因</span><strong>${esc(o.cancellationReason || "—")}</strong></div><div class="detail-row"><span>当前付款状态</span><strong>${esc(o.paymentStatus || "—")}</strong></div><div class="detail-row"><span>已核实收款</span><strong>${money(plan.cash)}</strong></div><div class="detail-row"><span>已用于其他订单抵扣</span><strong>${money(plan.appliedOut)}</strong></div><div class="detail-row"><span>退回待返余额</span><strong>${money(plan.restored)}</strong></div>${plan.creditRefund ? `<div class="detail-row"><span>转入现金退款的抵扣额</span><strong>${money(plan.creditRefund)}</strong></div>` : ""}<div class="formula-total"><span>取消应退现金</span><strong>${money(plan.refund)}</strong></div><label>运营审核说明<textarea id="cancel-review-note" placeholder="驳回时必须填写原因"></textarea></label></div><div class="drawer-actions"><button class="reject" data-decide-cancel="${esc(orderNo)}" data-cancel-decision="reject">驳回申请</button><button class="approve" data-decide-cancel="${esc(orderNo)}" data-cancel-decision="approve">批准取消</button></div>`,
   );
 }
 async function decideCancel(orderNo, approved) {
@@ -3134,11 +3149,11 @@ function openCancelRefund(orderNo) {
   const o = db.orders.find((x) => x.orderNo === orderNo);
   if (!o || o.cancellationStatus !== "待退款")
     return toast("订单退款状态已变化");
-  const amount = Number(o.cancellationRefundAmount || 0);
+  const remaining = roundMoney(Number(o.cancellationRefundAmount || 0)-Number(o.cancellationRefundedAmount || 0));
   showDrawer(
     "CANCEL REFUND",
     `办理取消退款 · ${esc(orderNo)}`,
-    `<div class="drawer-section"><div class="formula-total"><span>应退金额</span><strong>${money(amount)}</strong></div><label>实际退款金额<input id="cancel-refund-amount" type="number" min="0" step="0.01" value="${amount.toFixed(2)}"></label><label>退款方式<select id="cancel-refund-method"><option>PayPal</option><option>Zelle</option><option>Bank Transfer</option><option>原路退回</option></select></label><label>退款流水号<input id="cancel-refund-reference" placeholder="必填"></label><label>退款凭证<input id="cancel-refund-voucher" placeholder="凭证编号或文件名"></label><label>退款说明<textarea id="cancel-refund-note" placeholder="金额有差异时必填"></textarea></label></div><div class="drawer-actions one"><button class="approve" data-complete-cancel-refund="${esc(orderNo)}">确认退款并关闭订单</button></div>`,
+    `<div class="drawer-section"><div class="formula-total"><span>待退余额</span><strong>${money(remaining)}</strong></div><label>实际退款金额<input id="cancel-refund-amount" type="number" min="0.01" max="${remaining.toFixed(2)}" step="0.01" value="${remaining.toFixed(2)}"></label><label>退款方式<select id="cancel-refund-method"><option>PayPal</option><option>Zelle</option><option>Bank Transfer</option><option>原路退回</option></select></label><label>退款流水号<input id="cancel-refund-reference" placeholder="必填"></label><label>退款凭证<input id="cancel-refund-voucher" placeholder="凭证编号或文件名"></label><label>退款说明<textarea id="cancel-refund-note" placeholder="部分退款请填写说明"></textarea></label></div><div class="drawer-actions one"><button class="approve" data-complete-cancel-refund="${esc(orderNo)}">登记本次退款</button></div>`,
   );
 }
 async function completeCancelRefund(orderNo) {
@@ -3159,7 +3174,7 @@ async function completeCancelRefund(orderNo) {
   )
     return;
   closeDrawer();
-  toast("取消退款已登记，订单已关闭");
+  toast(db.orders.find(x=>x.orderNo===orderNo)?.cancellationStatus==="已退款" ? "取消退款已结清" : "本次退款已登记，余款待退");
   renderRole("operations", 6);
 }
 function compactOrderDateControls() {
@@ -3297,6 +3312,9 @@ function financeNumbers() {
   return {...f,groups,paid:groups.filter(g=>g[0].paymentStatus === "已付款"),revenue:f.receivable,shippingIncome:f.operation+f.logisticsCharge,shippingCost:f.logistics,
     refundLiability:groups.filter(g=>g[0].cod && ["待返款","运营已返款","返款异常"].includes(g[0].settlementStatus)).reduce((n,g)=>n+Math.max(0,codCalc(g).refund),0)};
 }
+function canFinanceReviewRefund(o) {
+  return o.cod && !o.financeRefundReviewed && ["运营已返款","分销商已确认"].includes(o.settlementStatus);
+}
 function financeHome() {
   const f = financeNumbers(),
     exceptions = f.groups.filter(
@@ -3305,12 +3323,7 @@ function financeHome() {
         g[0].settlementStatus === "返款异常",
     ).length,
     unreconciled = f.paid.filter((g) => !g[0].financeReconciled).length,
-    refundReview = f.groups.filter(
-      (g) =>
-        g[0].cod &&
-        g[0].settlementStatus === "运营已返款" &&
-        !g[0].financeRefundReviewed,
-    ).length;
+    refundReview = f.groups.filter(g => canFinanceReviewRefund(g[0])).length;
   return `${financeHeader("财务控制中心", `${periodLabel()} · 财务负责复核、对账和报表，不替代运营付款审核。`, `<button class="primary-button" data-export-finance="summary">⇩ 导出财务明细</button>`)}${financeFxPanel()}<div class="finance-principle"><strong>资金口径</strong><span>代收货款不计入公司营业收入</span><span>应返分销商金额计入代收负债</span><span>成本＝采购价＋物流＋手续费；取消订单不计入</span></div><div class="metric-grid finance-metrics">${metric("订单总应收", money(f.revenue), `剩余应收 ${money(f.remaining)}`, "$")}${metric("商品与物流成本", f.incomplete ? "待核对" : money(f.totalCost), `采购 ${money(f.productCost)} · 物流 ${money(f.shippingCost)} · 手续费 ${money(f.fees)}`, "−")}${metric("预计公司利润", f.incomplete ? "待核对" : money(f.profit), financeProfitBreakdown(f), "↗", f.profit >= 0 ? "up" : "warn")}${collectionTotalMetric(f.groups, f.codCollected)}</div><div class="metric-grid">${metric("待返代收负债", money(f.refundLiability), "尚未由分销商确认", "↩", "warn")}${metric("待完成对账", unreconciled, "运营已确认、财务未对账", "✓", unreconciled ? "warn" : "up")}${metric("待复核返款", refundReview, "运营已返款、等待财务复核", "…", refundReview ? "warn" : "up")}${metric("异常事项", exceptions, "付款或返款差异", "!", exceptions ? "warn" : "up")}</div><div class="content-grid">${financeReceiptPanel(true)}${panel("财务待办", "所有金额状态保留独立审计轨迹", `<div class="quick-grid"><button data-page="1"><strong>收款对账</strong><span>${unreconciled} 笔待财务确认</span></button><button data-page="2"><strong>代收资金</strong><span>查看代收资产与负债</span></button><button data-page="3"><strong>返款复核</strong><span>${refundReview} 笔待复核</span></button><button data-page="6"><strong>异常与审计</strong><span>${exceptions} 个异常事项</span></button></div>`)}</div>`;
 }
 function financeReceiptPanel(compact = false) {
@@ -3434,9 +3447,9 @@ function financeRefundPage() {
           c = codCalc(g),
           actual = Number(o.actualRefundAmount ?? c.refund),
           diff = actual - c.refund,
-          action = o.financeRefundReviewed
-            ? `<button class="action-button secondary" disabled>已复核</button>`
-            : `<button class="action-button" data-review-refund-finance="${esc(o.orderNo)}">确认复核</button>`;
+          action = canFinanceReviewRefund(o)
+            ? `<button class="action-button" data-review-refund-finance="${esc(o.orderNo)}">确认复核</button>`
+            : `<button class="action-button secondary" disabled>${o.financeRefundReviewed ? "已复核" : "待运营处理"}</button>`;
         return [
           o.orderNo,
           o.distributor,
@@ -3449,7 +3462,7 @@ function financeRefundPage() {
           refundBadge(o.settlementStatus),
           o.financeRefundReviewed
             ? status("已复核", "green")
-            : status("待复核", "amber"),
+            : status(canFinanceReviewRefund(o) ? "待复核" : "待运营处理", "amber"),
           action,
         ];
       }),
@@ -5320,13 +5333,20 @@ async function submitDistributorPayment(orderNo) {
   );
   renderRole("distributor", 4);
 }
+function openRefundIssue(orderNo) {
+  showDrawer("COD SETTLEMENT", `报告返款问题 · ${esc(orderNo)}`,
+    `<label>问题说明<textarea id="refund-issue-reason" placeholder="请说明未到账或金额差异"></textarea></label><div class="drawer-actions one"><button class="approve" data-submit-refund-issue="${esc(orderNo)}">提交问题</button></div>`);
+}
 async function reportRefundIssue(orderNo) {
+  const reason = byId("refund-issue-reason")?.value.trim();
+  if (!reason) return toast("请说明未到账或金额差异");
   if (
     !(await persistOrderAction(orderNo, "report_refund_issue", {
-      reason: "分销商报告未到账或金额不符",
+      reason,
     }))
   )
     return;
+  closeDrawer();
   toast("返款问题已提交运营处理");
   renderRole("distributor", 5);
 }
@@ -5722,7 +5742,7 @@ async function decidePayment(orderNo, approved) {
     return toast(
       "代收金额不足以覆盖商品、操作、物流及代收手续费，暂不能审核通过",
     );
-  if (approved && Math.abs(due - paid) > 0.01) {
+  if (approved && roundMoney(due - paid) !== 0) {
     lines.forEach((x) =>
       Object.assign(x, {
         paymentStatus: "付款异常",
@@ -6039,6 +6059,11 @@ async function confirmGuaranteeShipping(orderNo) {
 openDistributorPayment = openDistributorPaymentV44;
 submitDistributorPayment = submitDistributorPaymentV44;
 openPaymentDrawer = openPaymentDrawerV44;
+function refundDeductions(c) {
+  const rows = [["商品金额", c.distribution], ["操作费", c.operation], ["物流费", c.logistics], ["代收手续费", c.fee]];
+  if (c.applied > 0) rows.push(["已用于其他订单抵扣", c.applied]);
+  return rows.map(([label,amount]) => `<div class="detail-row"><span>${label}</span><strong>− ${money(amount)}</strong></div>`).join("");
+}
 function openRefundDrawer(orderNo) {
   const lines = db.orders.filter((o) => o.orderNo === orderNo),
     o = lines[0];
@@ -6048,11 +6073,11 @@ function openRefundDrawer(orderNo) {
   showDrawer(
     "COD SETTLEMENT",
     `办理返款 · ${o.orderNo}`,
-    `<div class="drawer-section"><h4>返款核对</h4><div class="detail-row"><span>分销商</span><strong>${esc(o.distributor)}</strong></div><div class="detail-row"><span>代收货款</span><strong>${money(c.collected)}</strong></div><div class="detail-row"><span>分销金额 + 手续费</span><strong>− ${money(c.distribution + c.fee)}</strong></div><div class="formula-total"><span>系统应返金额</span><strong>${money(c.refund)}</strong></div></div><div class="payment-amounts"><label>实际返款金额<input id="refund-amount" type="number" step="0.01" value="${actual.toFixed(2)}"></label><label>返款方式<select id="refund-method"><option ${o.refundMethod === "PayPal" ? "selected" : ""}>PayPal</option><option ${o.refundMethod === "Zelle" ? "selected" : ""}>Zelle</option><option ${o.refundMethod === "Bank Transfer" ? "selected" : ""}>Bank Transfer</option></select></label></div><label>返款流水号<input id="refund-reference" value="${esc(o.refundReference || "")}" placeholder="必填，例如 TXN-20260923-001"></label><label>返款凭证编号/文件名<input id="refund-voucher" value="${esc(o.refundVoucher || "")}" placeholder="必填，例如 refund_001.jpg"></label><label>返款说明<textarea id="refund-note" placeholder="分销商、财务和运营均可查看；金额差异必须说明原因">${esc(o.refundNote || "")}</textarea></label><div class="drawer-actions one"><button class="approve" data-complete-refund="${esc(orderNo)}">登记并提交分销商确认</button></div>`,
+    `<div class="drawer-section"><h4>返款核对</h4><div class="detail-row"><span>分销商</span><strong>${esc(o.distributor)}</strong></div><div class="detail-row"><span>代收货款</span><strong>${money(c.collected)}</strong></div>${refundDeductions(c)}${c.returnedCollateral ? `<div class="detail-row"><span>退回的担保余额</span><strong>+ ${money(c.returnedCollateral)}</strong></div>` : ""}${o.refundIssue ? `<div class="detail-row"><span>问题说明</span><strong data-i18n-raw>${esc(o.refundIssue)}</strong></div>` : ""}<div class="formula-total"><span>系统应返金额</span><strong>${money(c.refund)}</strong></div></div><div class="payment-amounts"><label>实际返款金额<input id="refund-amount" type="number" step="0.01" value="${actual.toFixed(2)}"></label><label>返款方式<select id="refund-method"><option ${o.refundMethod === "PayPal" ? "selected" : ""}>PayPal</option><option ${o.refundMethod === "Zelle" ? "selected" : ""}>Zelle</option><option ${o.refundMethod === "Bank Transfer" ? "selected" : ""}>Bank Transfer</option></select></label></div><label>返款流水号<input id="refund-reference" value="${esc(o.refundReference || "")}" placeholder="必填，例如 TXN-20260923-001"></label><label>返款凭证编号/文件名<input id="refund-voucher" value="${esc(o.refundVoucher || "")}" placeholder="必填，例如 refund_001.jpg"></label><label>返款说明<textarea id="refund-note" placeholder="分销商、财务和运营均可查看；金额差异必须说明原因">${esc(o.refundNote || "")}</textarea></label><div class="drawer-actions one"><button class="approve" data-complete-refund="${esc(orderNo)}">登记并提交分销商确认</button></div>`,
   );
 }
 async function completeRefund(orderNo) {
-  const amount = Number(byId("refund-amount")?.value),
+  const amount = byId("refund-amount")?.value,
     method = byId("refund-method")?.value || "",
     reference = byId("refund-reference")?.value.trim() || "",
     voucher = byId("refund-voucher")?.value.trim() || "",
@@ -6269,7 +6294,7 @@ byId("workspace-content").addEventListener("click", (e) => {
     return openGuaranteeShipping(b.dataset.guaranteeShipping);
   if (b.dataset.refund) return openRefundDrawer(b.dataset.refund);
   if (b.dataset.confirmRefund) return confirmRefund(b.dataset.confirmRefund);
-  if (b.dataset.reportRefund) return reportRefundIssue(b.dataset.reportRefund);
+  if (b.dataset.reportRefund) return openRefundIssue(b.dataset.reportRefund);
   if (b.dataset.distributorPay)
     return openDistributorPayment(b.dataset.distributorPay);
   if (b.dataset.resetPassword) return toast("密码重置申请已提交给管理员");
@@ -6352,6 +6377,8 @@ byId("action-drawer").addEventListener("click", (e) => {
     );
   const refund = e.target.closest("[data-complete-refund]");
   if (refund) return completeRefund(refund.dataset.completeRefund);
+  const issue = e.target.closest("[data-submit-refund-issue]");
+  if (issue) return reportRefundIssue(issue.dataset.submitRefundIssue);
   const imageSave=e.target.closest('[data-save-sku-image]'),imageRemove=e.target.closest('[data-remove-sku-image]');
   if(imageSave)return saveSkuImage(imageSave.dataset.saveSkuImage);
   if(imageRemove)return saveSkuImage(imageRemove.dataset.removeSkuImage,true);
@@ -6783,20 +6810,27 @@ function refundNotePreview(o) {
   const note=String(o.refundNote);
   return `<small class="refund-note-preview"><span>返款说明</span>：<span data-i18n-raw>${esc(note.length > 70 ? note.slice(0,70)+"…" : note)}</span></small><button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看返款说明</button>`;
 }
+function cancellationRefundDetail(o) {
+  if (o.cancellationRefundAmount == null) return '';
+  const paid=Number(o.cancellationRefundedAmount || 0), total=Number(o.cancellationRefundAmount);
+  const transfers=o.cancellationRefunds || (o.cancellationRefundReference ? [{amount:paid,method:o.cancellationRefundMethod,reference:o.cancellationRefundReference,voucher:o.cancellationRefundVoucher,note:o.cancellationRefundNote}] : []);
+  return `<div class="detail-row"><span>应退金额</span><strong>${money(total)}</strong></div><div class="detail-row"><span>累计已退</span><strong>${money(paid)}</strong></div><div class="detail-row"><span>待退余额</span><strong>${money(Math.max(0,roundMoney(total-paid)))}</strong></div>${o.cancellationRestoredBalance ? `<div class="detail-row"><span>退回待返余额</span><strong>${money(o.cancellationRestoredBalance)}</strong></div>` : ''}${transfers.map(p=>`<div class="detail-row"><span>${esc(p.method)} · ${esc(p.reference)}<small>${esc(p.voucher || '')} ${esc(p.note || '')}</small></span><strong>${money(p.amount)}</strong></div>`).join('')}`;
+}
 function refundRecordDetail(o) {
   if (!o.refundNote && !o.refundReference && o.actualRefundAmount === undefined) return "";
-  return `<div class="drawer-section"><h4>返款记录</h4><div class="purchase-summary-grid"><div><span>返款方式</span><strong>${esc(o.refundMethod || "—")}</strong></div><div><span>返款流水号</span><strong data-i18n-raw>${esc(o.refundReference || "—")}</strong></div><div><span>办理人</span><strong data-i18n-raw>${esc(o.refundedBy || "—")}</strong></div><div><span>办理时间</span><strong>${esc(o.refundedAt || "—")}</strong></div></div><h4>返款说明</h4><div class="refund-note-full" data-i18n-raw>${esc(o.refundNote || "未填写返款说明")}</div></div>`;
+  return `<div class="drawer-section"><h4>返款记录</h4><div class="purchase-summary-grid"><div><span>返款方式</span><strong>${esc(o.refundMethod || "—")}</strong></div><div><span>返款流水号</span><strong data-i18n-raw>${esc(o.refundReference || "—")}</strong></div><div><span>办理人</span><strong data-i18n-raw>${esc(o.refundedBy || "—")}</strong></div><div><span>办理时间</span><strong>${esc(o.refundedAt || "—")}</strong></div></div><h4>返款说明</h4><div class="refund-note-full" data-i18n-raw>${esc(o.refundNote || "未填写返款说明")}</div>${o.refundIssue ? `<h4>问题说明</h4><div class="refund-note-full" data-i18n-raw>${esc(o.refundIssue)}</div>` : ""}</div>`;
 }
 function codOrderDetail(lines) {
   const o = lines[0],
     c = codCalc(lines),
+    summary = codSettlementAmount(o,c),
     charges = orderCharges(lines),
     rule = `${Number(o.feeRate || 0).toFixed(2)}% + ${money(o.fixedFee || 0)}`,
     actual =
       o.actualRefundAmount !== undefined
         ? `<div class="formula-row"><span>运营实际返款</span><strong>${money(o.actualRefundAmount)}</strong></div>`
         : "";
-  return `<div class="drawer-section"><h4>代收结算明细</h4><div class="purchase-summary-grid"><div><span>代收方式</span><strong>${esc(o.collectionMethod || "—")}</strong></div><div><span>手续费规则</span><strong>${rule}</strong></div><div><span>结算状态</span><strong>${esc(o.settlementStatus || "—")}</strong></div><div><span>代收流水号</span><strong>${esc(o.paymentReference || "—")}</strong></div></div><div class="cod-card purchase-cost-summary"><div class="formula-row"><span>代收金额</span><strong>${money(c.collected)}</strong></div><div class="formula-row"><span>扣除订单费用</span><strong>− ${money(charges.total)}</strong></div><div class="formula-row"><span>代收手续费</span><strong>− ${money(c.fee)}</strong></div><div class="formula-row"><span>${c.grossRefund < 0 ? "代收资金缺口" : "抵扣前应返金额"}</span><strong>${money(Math.abs(c.grossRefund))}</strong></div><div class="formula-row"><span>已用于其他订单抵扣</span><strong>− ${money(c.applied)}</strong></div>${o.codShortfall ? `<div class="formula-row"><span>补付金额</span><strong>${money(o.codShortfallPaid || 0)}</strong></div><div class="formula-row"><span>已由其他待返抵扣</span><strong>${money(o.codShortfallCovered || 0)}</strong></div><div class="formula-row"><span>待冲抵负余额</span><strong>${money(o.creditDebt || 0)}</strong></div>` : ""}${actual}<div class="formula-total"><span>${c.refund < 0 ? "剩余应补金额" : "当前待返金额"}</span><strong>${money(Math.abs(c.refund))}</strong></div></div></div>`;
+  return `<div class="drawer-section"><h4>代收结算明细</h4><div class="purchase-summary-grid"><div><span>代收方式</span><strong>${esc(o.collectionMethod || "—")}</strong></div><div><span>手续费规则</span><strong>${rule}</strong></div><div><span>结算状态</span><strong>${esc(o.settlementStatus || "—")}</strong></div><div><span>代收流水号</span><strong>${esc(o.paymentReference || "—")}</strong></div></div><div class="cod-card purchase-cost-summary"><div class="formula-row"><span>代收金额</span><strong>${money(c.collected)}</strong></div><div class="formula-row"><span>扣除订单费用</span><strong>− ${money(charges.total)}</strong></div><div class="formula-row"><span>代收手续费</span><strong>− ${money(c.fee)}</strong></div><div class="formula-row"><span>${c.grossRefund < 0 ? "代收资金缺口" : "抵扣前应返金额"}</span><strong>${money(Math.abs(c.grossRefund))}</strong></div><div class="formula-row"><span>已用于其他订单抵扣</span><strong>− ${money(c.applied)}</strong></div>${c.returnedCollateral ? `<div class="formula-row"><span>退回的担保余额</span><strong>+ ${money(c.returnedCollateral)}</strong></div>` : ""}${o.codShortfall ? `<div class="formula-row"><span>补付金额</span><strong>${money(o.codShortfallPaid || 0)}</strong></div><div class="formula-row"><span>已由其他待返抵扣</span><strong>${money(o.codShortfallCovered || 0)}</strong></div><div class="formula-row"><span>待冲抵负余额</span><strong>${money(o.creditDebt || 0)}</strong></div>` : ""}${actual}<div class="formula-total"><span>${summary[0]}</span><strong>${money(summary[1])}</strong></div></div></div>`;
 }
 function openOrderDetail(orderNo) {
   const lines = db.orders.filter((o) => o.orderNo === orderNo),
@@ -6823,7 +6857,7 @@ function openOrderDetail(orderNo) {
       .map(esc)
       .join("<br>"),
     cancellation = o.cancellationStatus
-      ? `<div class="drawer-section"><h4>取消订单流程</h4><div class="detail-row"><span>取消状态</span><strong>${esc(o.cancellationStatus)}</strong></div><div class="detail-row"><span>申请原因</span><strong>${esc(o.cancellationReason || "—")}</strong></div>${o.cancellationReviewNote ? `<div class="detail-row"><span>运营说明</span><strong>${esc(o.cancellationReviewNote)}</strong></div>` : ""}${o.cancellationRefundAmount ? `<div class="detail-row"><span>应退金额</span><strong>${money(o.cancellationRefundAmount)}</strong></div>` : ""}${o.cancellationRefundReference ? `<div class="detail-row"><span>退款流水号</span><strong>${esc(o.cancellationRefundReference)}</strong></div>` : ""}</div>`
+      ? `<div class="drawer-section"><h4>取消订单流程</h4><div class="detail-row"><span>取消状态</span><strong>${esc(o.cancellationStatus)}</strong></div><div class="detail-row"><span>申请原因</span><strong>${esc(o.cancellationReason || "—")}</strong></div>${o.cancellationReviewNote ? `<div class="detail-row"><span>运营说明</span><strong>${esc(o.cancellationReviewNote)}</strong></div>` : ""}${cancellationRefundDetail(o)}</div>`
       : "";
   showDrawer(
     "ORDER DETAIL",
@@ -7025,7 +7059,7 @@ decidePayment = async function (orderNo, approved) {
         roundMoney(shortage - Number(o.codShortfallCovered || 0)),
       ),
       amount = Number(o.supplementAmount || 0);
-    if (!o.supplementReference || Math.abs(remaining - amount) > 0.01)
+    if (!o.supplementReference || roundMoney(remaining - amount) !== 0)
       return toast(`补付金额应为 ${money(remaining)}，请核对差额凭证`);
     lines.forEach((x) =>
       Object.assign(x, {
@@ -7252,7 +7286,7 @@ submitDistributorPayment = async function (orderNo) {
   if (!reference || !file) return toast("请填写补付流水号并上传凭证");
   if (!paymentProofTypes.includes(file.type) || file.size > 10 * 1024 * 1024)
     return toast("凭证须为 10MB 内的图片或 PDF");
-  if (!Number.isFinite(amount) || Math.abs(amount - due) > 0.01)
+  if (!Number.isFinite(amount) || roundMoney(amount - due) !== 0)
     return toast(`补付金额应为 ${money(due)}`);
   const button = document.querySelector(
     `[data-submit-distributor-payment="${CSS.escape(orderNo)}"]`,

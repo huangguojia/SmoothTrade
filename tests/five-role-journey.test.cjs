@@ -1,62 +1,6 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const { once } = require('node:events');
 const { randomUUID } = require('node:crypto');
-const { spawn, execFileSync } = require('node:child_process');
-
-function waitForServer(server) {
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => finish(Error('Local test server did not start')), 15000);
-    let log = '';
-    function finish(error, origin) {
-      clearTimeout(timeout);
-      server.stdout.off('data', read);
-      server.off('exit', stopped);
-      server.off('error', finish);
-      if (error) reject(error); else resolve(origin);
-    }
-    function stopped(code) { finish(Error('Local test server exited with ' + code)); }
-    function read(chunk) {
-      log += chunk;
-      const match = log.match(/已监听 (http:\/\/127\.0\.0\.1:\d+)/);
-      if (match) finish(null, match[1]);
-    }
-    server.stdout.setEncoding('utf8').on('data', read);
-    server.once('exit', stopped);
-    server.once('error', finish);
-  });
-}
-
-async function signIn(origin, username, password) {
-  const login = await fetch(origin + '/api/login', {
-    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({username,password}),
-  });
-  assert.equal(login.status, 200, 'Login as ' + username);
-  const cookie = login.headers.getSetCookie().map(v => v.split(';')[0]).join('; ');
-  assert(cookie);
-  return async function api(endpoint, body) {
-    const headers = {cookie, origin};
-    const options = {method:body === undefined ? 'GET' : 'POST', headers, signal:AbortSignal.timeout(10000)};
-    if (body instanceof FormData) options.body = body;
-    else if (body !== undefined) {
-      headers['Content-Type'] = 'application/json';
-      options.body = JSON.stringify(body);
-    }
-    const response = await fetch(origin + '/api/' + endpoint, options);
-    const result = await response.json();
-    assert(response.ok, `${username} ${options.method} ${endpoint}: ${response.status} ${result.error || ''}`);
-    return result;
-  };
-}
-
-function proof(name, requestId) {
-  const data = new FormData();
-  data.append('file', new Blob(['%PDF-1.4\nSynthetic receipt: ', name, '\n%%EOF'], {type:'application/pdf'}), name + '.pdf');
-  if (requestId) data.append('requestId', requestId);
-  return data;
-}
+const { signIn, proof, runLocalSite } = require('./helpers/local-site.cjs');
 
 async function trade(origin, password) {
   const [admin, ops, buyer, finance] = await Promise.all(
@@ -175,26 +119,4 @@ async function trade(origin, password) {
   assert.notEqual(afterPause.fulfillmentSource, 'external', 'A disabled supplier cannot be the default route');
 }
 
-async function main() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'profitflow-five-roles-'));
-  let server, stopped;
-  try {
-    for (const item of ['src','shared','worker','drizzle','.openai/hosting.json','package.json','scripts/build.mjs','scripts/prod-server.mjs','scripts/lib/r2-fs.mjs']) {
-      fs.cpSync(path.resolve(__dirname,'..',item), path.join(root,item), {recursive:true});
-    }
-    execFileSync(process.execPath, ['scripts/build.mjs'], {cwd:root, windowsHide:true});
-    const password = 'Test!' + randomUUID() + '9';
-    server = spawn(process.execPath, ['--no-warnings','scripts/prod-server.mjs'], {cwd:root, windowsHide:true, stdio:['ignore','pipe','pipe'],
-      env:{...process.env, PF_HOST:'127.0.0.1', PF_PORT:'0', PF_DATA_DIR:path.join(root,'db'), PF_SEED_DIR:path.join(root,'empty'), PF_SEED:'1', PF_ADMIN_PASSWORD:password},
-    });
-    stopped = once(server, 'close');
-    let diagnostics = '';
-    server.stderr.setEncoding('utf8').on('data', chunk => { diagnostics = (diagnostics + chunk).slice(-2400); });
-    const origin = await waitForServer(server).catch(error => { throw Error(error.message + '\n' + diagnostics); });
-    await trade(origin, password);
-  } finally {
-    if (server) { server.kill(); await stopped; }
-    fs.rmSync(root, {recursive:true,force:true,maxRetries:4,retryDelay:100});
-  }
-}
-main().then(() => console.log('PASS five authenticated roles: quote, purchase, releases, shipping, reconciliation and split settlement')).catch(e => {console.error(e); process.exitCode=1;});
+runLocalSite(trade).then(() => console.log('PASS five authenticated roles: quote, purchase, releases, shipping, reconciliation and split settlement')).catch(e => {console.error(e); process.exitCode=1;});

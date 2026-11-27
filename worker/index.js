@@ -292,7 +292,8 @@ function normalizeState(state) {
       codEffectiveDate: c.codEffectiveDate || "",
       codApprovalReason: c.codApprovalReason || "",
     });
-  for (const o of state.orders || [])
+  const partialRefunds = new Set();
+  for (const o of state.orders || []) {
     if (o.cod && (!o.settlementStatus || o.settlementStatus === "非代收")) {
       o.settlementStatus =
         o.paymentStatus === "已付款"
@@ -302,6 +303,22 @@ function normalizeState(state) {
             : "待订单审核";
       o.refundStatus = o.settlementStatus;
     }
+    // Older refunds closed after a single transfer, even when it covered only part of the amount due.
+    if (o.cancellationStatus === "已退款" && !o.cancellationRefunds && o.cancellationRefundReference &&
+        o.cancellationRefundedAmount != null && Number(o.cancellationRefundedAmount) < Number(o.cancellationRefundAmount)) {
+      o.cancellationRefunds = [{amount:Number(o.cancellationRefundedAmount),method:o.cancellationRefundMethod,
+        reference:o.cancellationRefundReference,voucher:o.cancellationRefundVoucher,note:o.cancellationRefundNote || "",
+        at:o.cancellationRefundedAt,by:o.cancellationRefundedBy}];
+      partialRefunds.add(o.orderNo);
+    }
+  }
+  if (partialRefunds.size) {
+    for (const o of state.orders || []) {
+      if (!partialRefunds.has(o.orderNo)) continue;
+      Object.assign(o,{cancellationStatus:"待退款",paymentStatus:"已付款",orderStatus:"取消待退款",status:"取消待退款"});
+      if (o.cod) o.settlementStatus = o.refundStatus = "取消待退款";
+    }
+  }
   return state;
 }
 function correctCodSettlementHistory(state) {
@@ -1018,7 +1035,7 @@ function reconcileRestockedOrders(state){
   const groups=new Map();for(const x of state.orders||[]){if(!groups.has(x.orderNo))groups.set(x.orderNo,[]);groups.get(x.orderNo).push(x);}
   const inv=serverInventory(state),changed=[];
   for(const [no,lines] of [...groups].sort(([a],[b])=>a.localeCompare(b))){
-    if(lines.some(x=>x.orderReviewStatus!=='已确认'||x.fulfillmentStatus!=='待采购'||isVoidedOrder(x)||x.cancellationStatus||x.trackingNo||x.fulfillmentSource==='external'||x.fulfillmentMode==='supplier'))continue;
+    if(lines.some(x=>x.orderReviewStatus!=='已确认'||x.fulfillmentStatus!=='待采购'||isVoidedOrder(x)||x.cancellationStatus==='待运营审核'||x.trackingNo||x.fulfillmentSource==='external'||x.fulfillmentMode==='supplier'))continue;
     const needs=warehouseNeeds(lines);if(warehouseShort(needs,inv))continue;
     const reserve=lines.every(x=>x.paymentStatus==='已付款'||x.guaranteeStatus==='已担保');
     if(reserve)for(const [sku,q] of needs)inv[sku].available-=q;
@@ -1048,6 +1065,18 @@ function applyFulfillmentSource(lines, source, reason, username, stamp, mode = s
   if(source === "external") for(const x of lines)
     if(["待采购","已锁库"].includes(x.fulfillmentStatus) && x.paymentStatus === "已付款") x.fulfillmentStatus = "待发货";
   return null;
+}
+async function applyDefaultSupplierRouting(env,state,lines,u,stamp) {
+  if (!lines.length) return;
+  const bindings = await env.DB.prepare("SELECT c.category FROM supplier_categories c JOIN supplier_accounts a ON a.id=c.supplier_id WHERE a.status='正常'").all();
+  const skuBindings = await env.DB.prepare("SELECT b.sku,a.status FROM supplier_sku_bindings b JOIN supplier_accounts a ON a.id=b.supplier_id").all();
+  const activeBySku = new Map((skuBindings.results || []).map(b => [b.sku,b.status === '正常']));
+  const activeCategories = new Set((bindings.results || []).map(b => b.category));
+  const categoryBySku = new Map(state.skus.map(s => [s.sku,s.category]));
+  for (const line of lines) {
+    if (activeBySku.get(line.sku) ?? activeCategories.has(categoryBySku.get(line.sku)))
+      applyFulfillmentSource([line], 'external', '品类绑定供应商直发', u.username, stamp, 'supplier');
+  }
 }
 function validate(state, previous = null) {
   const errors = [];
@@ -1445,6 +1474,9 @@ const orderEventSnapshot = (o) =>
     cancellationStatus: o.cancellationStatus || "",
     cancellationReason: o.cancellationReason || "",
     cancellationRefundAmount: o.cancellationRefundAmount ?? null,
+    cancellationRefundedAmount: o.cancellationRefundedAmount ?? null,
+    cancellationRestoredBalance: o.cancellationRestoredBalance ?? null,
+    refundBalanceSources: o.refundBalanceSources || [],
     carrier: o.carrier || "",
     trackingNo: o.trackingNo || "",
     actualRefundAmount: o.actualRefundAmount ?? null,
@@ -1462,6 +1494,7 @@ const orderEventSnapshot = (o) =>
     supplementProofKey: o.supplementProofKey || "",
     refundReference: o.refundReference || "",
     refundNote: o.refundNote || "",
+    refundVoucher: o.refundVoucher || "",
     cancellationRefundReference: o.cancellationRefundReference || "",
     refundConfirmedAmount: o.refundConfirmedAmount ?? null,
     refundConfirmedBy: o.refundConfirmedBy || "",
@@ -1498,16 +1531,16 @@ function serverCodRefund(lines) {
       o.logisticsFeeSnapshot ??
         Math.max(0, Number(o.shipping || 0) - operation),
     ),
-    fee =
-      (Number(o.collectionAmount || 0) * Number(o.feeRate || 0)) / 100 +
-      Number(o.fixedFee || 0);
+    fee = orderMoney(
+      (Number(o.collectionAmount || 0) * Number(o.feeRate || 0)) / 100 + Number(o.fixedFee || 0),
+    );
   return orderMoney(
     Number(o.collectionAmount || 0) -
       products -
       operation -
       logistics -
       fee -
-      Number(o.balanceAppliedOut || 0),
+      Number(o.balanceAppliedOut || 0) + Number(o.guaranteeRefundCredit || 0),
   );
 }
 function serverInventory(state) {
@@ -1572,6 +1605,8 @@ function serverRefundableBalance(state, customer, exclude = "") {
       !x.cod ||
       x.orderNo === exclude ||
       isVoidedOrder(x) ||
+      x.paymentStatus !== "已付款" ||
+      x.cancellationStatus === "待运营审核" ||
       x.settlementStatus !== "待返款" ||
       seen.has(x.orderNo)
     )
@@ -1584,7 +1619,7 @@ function serverRefundableBalance(state, customer, exclude = "") {
   }
   return orderMoney(total);
 }
-function serverApplyRefundBalance(state, customer, target, amount, allocations = null) {
+function serverApplyRefundBalance(state, customer, target, amount, allocations = null, shortfall = !!allocations) {
   let remaining = Math.max(0, Number(amount || 0)),
     used = 0,
     seen = new Set();
@@ -1595,7 +1630,8 @@ function serverApplyRefundBalance(state, customer, target, amount, allocations =
       x.orderNo === target ||
       isVoidedOrder(x) ||
       x.settlementStatus !== "待返款" ||
-      (allocations && (x.paymentStatus !== "已付款" || x.cancellationStatus === "待运营审核")) ||
+      x.cancellationStatus === "待运营审核" ||
+      (allocations && x.paymentStatus !== "已付款") ||
       seen.has(x.orderNo) ||
       remaining <= 0
     )
@@ -1612,8 +1648,8 @@ function serverApplyRefundBalance(state, customer, target, amount, allocations =
           Number(o.balanceAppliedOut || 0) + take,
         )),
     );
-    if (allocations) {
-      allocations.push({ orderNo: x.orderNo, amount: take });
+    if (allocations) allocations.push({ orderNo: x.orderNo, amount: take });
+    if (shortfall) {
       for (const o of group)
         o.codShortfallBalanceAppliedOut = orderMoney(Number(o.codShortfallBalanceAppliedOut || 0) + take);
     }
@@ -1623,38 +1659,17 @@ function serverApplyRefundBalance(state, customer, target, amount, allocations =
   }
   return used;
 }
-function serverRestoreRefundBalance(state, customer, target, amount) {
-  let remaining = Math.max(0, Number(amount || 0)),
-    restored = 0,
-    seen = new Set();
-  const sources = (state.orders || [])
-    .filter(
-      (x) =>
-        x.distributor === customer &&
-        x.cod &&
-        x.orderNo !== target &&
-        !isVoidedOrder(x) &&
-        Number(x.balanceAppliedOut || 0) > 0,
-    )
-    .reverse();
-  for (const x of sources) {
-    if (seen.has(x.orderNo) || remaining <= 0) continue;
-    seen.add(x.orderNo);
-    const group = state.orders.filter((o) => o.orderNo === x.orderNo),
-      available = orderMoney(Number(group[0].balanceAppliedOut || 0) - Number(group[0].codShortfallBalanceAppliedOut || 0)),
-      take = orderMoney(Math.min(available, remaining));
-    if (take <= 0) continue;
-    group.forEach(
-      (o) =>
-        (o.balanceAppliedOut = orderMoney(
-          Math.max(0, Number(o.balanceAppliedOut || 0) - take),
-        )),
-    );
-    group.forEach((o) => (o.refundAmount = serverCodRefund(group)));
-    remaining = orderMoney(remaining - take);
-    restored = orderMoney(restored + take);
+function restoreBalanceAllocations(state, customer, allocations) {
+  for (const allocation of allocations) {
+    const source = state.orders.filter(x => x.distributor === customer && x.orderNo === allocation.orderNo);
+    for (const line of source) {
+      line.balanceAppliedOut = orderMoney(Number(line.balanceAppliedOut || 0) - allocation.amount);
+      if (allocation.shortfall)
+        line.codShortfallBalanceAppliedOut = orderMoney(Number(line.codShortfallBalanceAppliedOut || 0) - allocation.amount);
+    }
+    const refund = serverCodRefund(source);
+    for (const line of source) line.refundAmount = refund;
   }
-  return restored;
 }
 function serverCreditOutstanding(state, customer, exclude = "") {
   const seen = new Set();
@@ -1681,7 +1696,7 @@ function serverRefundReferenceOwner(state, reference, excludeOrderNo = "") {
   return (state.orders || []).find(
     (x) =>
       x.orderNo !== excludeOrderNo &&
-      [x.refundReference, x.cancellationRefundReference].some(
+      [x.refundReference, x.cancellationRefundReference, ...(x.cancellationRefunds || []).map(p => p.reference)].some(
         (value) =>
           String(value || "")
             .trim()
@@ -1710,9 +1725,11 @@ function serverReconcileCreditDebt(state, customer) {
     ),
   );
   for (const group of debts) {
+    const sources = [];
     const due = orderMoney(group[0].creditDebt),
-      used = serverApplyRefundBalance(state, customer, group[0].orderNo, due);
+      used = serverApplyRefundBalance(state, customer, group[0].orderNo, due, sources, false);
     if (!used) break;
+    group[0].refundBalanceSources = [...(group[0].refundBalanceSources || []), ...sources];
     group.forEach((x, i) => {
       x.creditDebt = i ? 0 : orderMoney(due - used);
       x.refundBalanceUsed = i
@@ -2255,18 +2272,8 @@ async function performOrderCollectionAction(env, u, action, body) {
       created.push({ orderNo, items: order.items.length });
     }
     try{for(const entry of created)await applyOrderFx(env,state,state.orders.filter(x=>x.orderNo===entry.orderNo));}catch(error){return {error:error.message,status:503};}
-    const supplierBindings=(await env.DB.prepare("SELECT c.category FROM supplier_categories c JOIN supplier_accounts a ON a.id=c.supplier_id WHERE a.status='正常'").all()).results||[];
-    const supplierSkuBindings=(await env.DB.prepare("SELECT b.sku,a.status FROM supplier_sku_bindings b JOIN supplier_accounts a ON a.id=b.supplier_id").all()).results||[];
-    const directSkus = new Map(supplierSkuBindings.map(b => [b.sku,b.status === '正常']));
-    const directCategories = new Set(supplierBindings.map(b => b.category));
-    for (const entry of created) {
-      for (const line of state.orders.filter(x => x.orderNo === entry.orderNo)) {
-        const category = state.skus.find(s => s.sku === line.sku)?.category;
-        if (directSkus.get(line.sku) ?? directCategories.has(category)) {
-          applyFulfillmentSource([line], 'external', '品类绑定供应商直发', u.username, stamp, 'supplier');
-        }
-      }
-    }
+    const createdNos = new Set(created.map(entry => entry.orderNo));
+    await applyDefaultSupplierRouting(env,state,state.orders.filter(x => createdNos.has(x.orderNo)),u,stamp);
     const errors = [...validate(state, JSON.parse(row.payload)), ...validateOrderStateMachine(state)];
     if (errors.length) return { error: errors[0], status: 422 };
     const label =
@@ -2437,7 +2444,7 @@ function applyPaymentReview(state, lines, u, body, stamp) {
           )
         )
           return { error: "该流水号已用于其他订单", status: 409 };
-        if(!supplement && o.cod && (!Number.isFinite(paid)||Math.abs(paid-Number(o.collectionAmount||0))>0.01))return {error:'核实代收金额与订单代收金额不一致，请核对后审核',status:422};
+        if(!supplement && o.cod && (!Number.isFinite(paid)||orderMoney(paid-Number(o.collectionAmount||0))!==0))return {error:'核实代收金额与订单代收金额不一致，请核对后审核',status:422};
         if (supplement) {
           const shortage = Math.max(0, -serverCodRefund(lines)),
             remaining = orderMoney(
@@ -2448,7 +2455,7 @@ function applyPaymentReview(state, lines, u, body, stamp) {
               ),
             ),
             amount = Number(o.supplementAmount || 0);
-          if (!o.supplementReference || Math.abs(remaining - amount) > 0.01)
+          if (!o.supplementReference || orderMoney(remaining - amount) !== 0)
             return { error: `补付金额应为 ${remaining}`, status: 422 };
           lines.forEach((x) =>
             Object.assign(x, {
@@ -2481,23 +2488,26 @@ function applyPaymentReview(state, lines, u, body, stamp) {
               ? Number(o.collectionAmount || 0)
               : charges - Number(o.refundBalanceUsed || 0),
           );
-          if (!Number.isFinite(paid) || Math.abs(due - paid) > 0.01) {
+          if (!Number.isFinite(paid) || orderMoney(due - paid) !== 0) {
             lines.forEach((x) =>
               Object.assign(x, {
                 paymentStatus: "付款异常",
                 paidAmount: paid,
+                verifiedCashAmount: o.cod ? 0 : paid,
                 paymentDifference: orderMoney(paid - due),
                 reviewNote: note,
               }),
             );
             detail = `应核销 ${due}，实际 ${paid}`;
           } else {
-            const guaranteed = o.guaranteeStatus === "已担保",
-              released = guaranteed && o.guaranteeMode === "balance"
-                ? serverRestoreRefundBalance(state, o.distributor, orderNo, Number(o.guaranteeBalanceUsed || 0))
-                : guaranteed
-                  ? Number(o.guaranteeCreditUsed || 0)
-                  : 0;
+            const guaranteed = o.guaranteeStatus === "已担保";
+            const balanceReleased = guaranteed ? Number(o.guaranteeBalanceUsed || 0) : 0;
+            if (balanceReleased) {
+              const plan = FinancialReporting.balanceReturnPlan(state.orders,o,balanceReleased);
+              restoreBalanceAllocations(state,o.distributor,plan.allocations);
+              // A closed source has already settled its net amount. Carry its collateral into this remittance.
+              for (const line of lines) line.guaranteeRefundCredit = plan.creditRefund;
+            }
             const short=!guaranteed&&warehouseShort(warehouseNeeds(lines),inv);
             const refund = o.cod ? serverCodRefund(lines) : 0;
             lines.forEach((x) =>
@@ -2528,8 +2538,8 @@ function applyPaymentReview(state, lines, u, body, stamp) {
                           Number(o.fixedFee || 0),
                       ),
                       refundAmount: refund,
-                      settlementStatus: "待返款",
-                      refundStatus: "待返款",
+                      settlementStatus: refund > 0 ? "待返款" : "无需返款",
+                      refundStatus: refund > 0 ? "待返款" : "无需返款",
                     }
                   : {}),
                 unitCostSnapshot: guaranteed
@@ -2542,7 +2552,7 @@ function applyPaymentReview(state, lines, u, body, stamp) {
                       guaranteeReleasedBy: u.username,
                       guaranteeBalanceUsed: 0,
                       guaranteeCreditUsed: 0,
-                      refundBalanceUsed: Math.max(0, Number(x.refundBalanceUsed || 0) - released),
+                      refundBalanceUsed: Math.max(0, orderMoney(Number(x.refundBalanceUsed || 0) - balanceReleased)),
                       creditDebt: 0,
                     }
                   : {}),
@@ -2552,7 +2562,7 @@ function applyPaymentReview(state, lines, u, body, stamp) {
               guaranteeEvent = {
                 eventType: "release",
                 source: o.guaranteeMode,
-                amount: Number(o.guaranteeAmount || released),
+                amount: Number(o.guaranteeAmount || balanceReleased),
                 note: "代收款审核到账，释放发货担保",
               };
             if (o.cod) {
@@ -2657,7 +2667,7 @@ async function performOrderAction(env, u, orderNo, action, body) {
           0,
         ),
         total = orderMoney(products + operation + logistics),
-        used =
+        balanceSources = [], used =
           approved && !o.cod && (!o.paymentProofKey || o.paymentUseBalance)
             ? serverApplyRefundBalance(
                 state,
@@ -2667,6 +2677,7 @@ async function performOrderAction(env, u, orderNo, action, body) {
                   o.paymentProofKey ? Math.max(0,total-Number(o.paidAmount||0)) : total,
                   serverRefundableBalance(state, o.distributor, orderNo),
                 ),
+                balanceSources, false,
               )
             : 0,
         debt = 0,
@@ -2680,6 +2691,7 @@ async function performOrderAction(env, u, orderNo, action, body) {
           expedited,
           shippingFeeNote,
           refundBalanceUsed: i ? 0 : used,
+          ...(i === 0 && used ? {refundBalanceSources:balanceSources} : {}),
           creditDebt: i ? 0 : debt,
           paymentDue: i ? 0 : orderMoney(Math.max(0, total - used)),
           orderReviewStatus: approved ? "已确认" : "审核驳回",
@@ -2754,14 +2766,15 @@ async function performOrderAction(env, u, orderNo, action, body) {
       if (!note) return { error: "担保发货必须填写审批原因", status: 422 };
       if (!['balance','credit'].includes(mode))
         return { error: "请选择代收可用余额或授信额度", status: 422 };
+      const balanceSources = [];
       let balanceUsed = 0,
         creditUsed = 0;
       if (mode === "balance") {
         const available = serverRefundableBalance(state, o.distributor, orderNo);
         if (available + 0.001 < amount)
           return { error: `代收可用余额不足：可用 ${available}，需要 ${amount}`, status: 422 };
-        balanceUsed = serverApplyRefundBalance(state, o.distributor, orderNo, amount);
-        if (Math.abs(balanceUsed - amount) > 0.01)
+        balanceUsed = serverApplyRefundBalance(state, o.distributor, orderNo, amount, balanceSources, false);
+        if (orderMoney(balanceUsed - amount) !== 0)
           return { error: "代收余额锁定失败，请刷新后重试", status: 409 };
       } else {
         const remaining = Number(c?.codShortfallCreditLimit || 0) - serverCreditOutstanding(state, o.distributor, orderNo);
@@ -2771,6 +2784,7 @@ async function performOrderAction(env, u, orderNo, action, body) {
       }
       lines.forEach((x, i) => Object.assign(x, {
         guaranteeStatus: "已担保",
+        ...(i === 0 && balanceUsed ? {refundBalanceSources:balanceSources} : {}),
         guaranteeMode: mode,
         guaranteeAmount: i ? 0 : amount,
         guaranteeBalanceUsed: i ? 0 : balanceUsed,
@@ -2890,7 +2904,7 @@ async function performOrderAction(env, u, orderNo, action, body) {
         !reference ||
         !method ||
         !Number.isFinite(amount) ||
-        Math.abs(amount - due) > 0.01
+        orderMoney(amount - due) !== 0
       )
         return {
           error: `补付金额应为 ${due}，并填写付款方式和流水号`,
@@ -2930,11 +2944,15 @@ async function performOrderAction(env, u, orderNo, action, body) {
         return { error: "仅分销商可以报告返款问题", status: 403 };
       if (!o.cod || o.settlementStatus !== "运营已返款")
         return { error: "当前返款状态不能报告异常", status: 409 };
-      const reason = String(body.reason || "未到账或金额不符").trim();
+      const reason = String(body.reason ?? "未到账或金额不符").trim();
+      if (!reason) return {error:"请说明未到账或金额差异",status:422};
       lines.forEach((x) =>
         Object.assign(x, {
           settlementStatus: "返款异常",
           refundStatus: "返款异常",
+          financeRefundReviewed: false,
+          financeRefundReviewedBy: "",
+          financeRefundReviewedAt: "",
           refundIssue: reason,
           refundIssueReportedAt: stamp,
           refundIssueReportedBy: u.username,
@@ -2984,34 +3002,11 @@ async function performOrderAction(env, u, orderNo, action, body) {
         );
         detail = `驳回：${note}`;
       } else {
-        const balanceOnly = o.paymentReview === "balance_credit";
-        let restored = balanceOnly
-          ? serverRestoreRefundBalance(state, o.distributor, orderNo, Number(o.refundBalanceUsed || 0))
-          : 0;
-        let cashOffsetRefund = 0;
-        for (const allocation of o.codShortfallBalanceSources || []) {
-          const source = state.orders.filter(x => x.distributor === o.distributor && x.orderNo === allocation.orderNo);
-          const head = source[0];
-          if (!head || isVoidedOrder(head) || head.settlementStatus !== "待返款" ||
-              Number(head.codShortfallBalanceAppliedOut || 0) < allocation.amount) {
-            cashOffsetRefund = orderMoney(cashOffsetRefund + allocation.amount);
-            continue;
-          }
-          for (const x of source) {
-            x.balanceAppliedOut = orderMoney(Number(x.balanceAppliedOut || 0) - allocation.amount);
-            x.codShortfallBalanceAppliedOut = orderMoney(Number(x.codShortfallBalanceAppliedOut || 0) - allocation.amount);
-          }
-          for (const x of source) x.refundAmount = serverCodRefund(source);
-          restored = orderMoney(restored + allocation.amount);
-        }
-        const codOffsetOrder = o.codShortfallBalanceSources?.length || Number(o.codShortfallBalanceAppliedOut || 0) > 0;
-        const refundAmount = codOffsetOrder
-          ? Math.max(0, orderMoney(Number(o.collectionAmount || 0) + Number(o.codShortfallPaid || 0) +
-              cashOffsetRefund - Number(o.codShortfallBalanceAppliedOut || 0)))
-          : o.paymentStatus === "已付款" && !balanceOnly
-            ? orderMoney(Number(o.paidAmount || o.collectionAmount || 0))
-            : 0;
-        const cashPaid = refundAmount > 0 || (!codOffsetOrder && o.paymentStatus === "已付款" && !balanceOnly);
+        const plan = FinancialReporting.cancellationPlan(state.orders,o);
+        restoreBalanceAllocations(state,o.distributor,plan.allocations);
+        const refundAmount = plan.refund, cashPaid = refundAmount > 0;
+        const guaranteed = hasActiveShippingGuarantee(o);
+        if (guaranteed) guaranteeEvent = {eventType:'release',source:o.guaranteeMode,amount:o.guaranteeAmount,note:'取消订单，释放发货担保'};
         lines.forEach((x, i) =>
           Object.assign(x, {
             cancellationStatus: cashPaid ? "待退款" : "已取消",
@@ -3032,36 +3027,45 @@ async function performOrderAction(env, u, orderNo, action, body) {
                   settlementStatus: x.cod ? "无需返款" : "非代收",
                   refundStatus: x.cod ? "无需返款" : "未生效",
                 }),
-            ...(balanceOnly
-              ? { refundBalanceUsed: 0, creditDebt: 0, paymentDue: 0 }
-              : {}),
+            cancellationRestoredBalance: i ? 0 : plan.restored,
+            cancellationCreditRefund: i ? 0 : plan.creditRefund,
+            cancellationAppliedOut: i ? 0 : plan.appliedOut,
+            refundBalanceUsed: 0, creditDebt: 0, paymentDue: 0,
+            ...(guaranteed ? {guaranteeStatus:'已释放',guaranteeReleasedAt:stamp,guaranteeReleasedBy:u.username,guaranteeCreditUsed:0,guaranteeBalanceUsed:0} : {}),
           }),
         );
-        detail = cashPaid
-          ? `批准取消；待退款 ${refundAmount}${restored ? `；恢复待返余额 ${restored}` : ""}`
-          : `批准取消；恢复待返余额 ${restored}`;
+        detail = JSON.stringify({note,received:plan.cash,appliedOut:plan.appliedOut,restored:plan.restored,sources:plan.allocations,creditRefund:plan.creditRefund,refundAmount});
       }
+      const reserved = reconcileRestockedOrders(state);
+      if (reserved.length) detail += '；重新核对库存：' + reserved.join(', ');
     } else if (action === "cancel_refund") {
       if (u.role !== "operations")
         return { error: "仅运营可以登记取消退款", status: 403 };
-      if (o.cancellationStatus !== "待退款")
-        return { error: "当前订单不在取消待退款状态", status: 409 };
       const amount = Number(body.amount),
         method = String(body.method || "").trim(),
         reference = String(body.reference || "").trim(),
         voucher = String(body.voucher || "").trim(),
         note = String(body.note || "").trim(),
-        expected = Number(o.cancellationRefundAmount || 0);
+        expected = Number(o.cancellationRefundAmount || 0),
+        previouslyPaid = Number(o.cancellationRefundedAmount || 0),
+        remaining = orderMoney(expected - previouslyPaid);
+      const prior = (o.cancellationRefunds || []).find(p => p.reference.toLowerCase() === reference.toLowerCase());
+      if (prior) {
+        if (prior.amount === amount && prior.method === method && prior.voucher === voucher && prior.note === note)
+          return {ok:true,version:row.version,state:publicState(state,u)};
+        return {error:"该退款流水已登记，请核对原记录",status:409};
+      }
+      if (o.cancellationStatus !== "待退款")
+        return { error: "当前订单不在取消待退款状态", status: 409 };
       if (
         !Number.isFinite(amount) ||
-        amount < 0 ||
+        amount <= 0 || orderMoney(amount) !== amount || amount > remaining ||
         !method ||
         !reference ||
         !voucher
       )
-        return { error: "请填写有效退款金额、方式、流水号和凭证", status: 422 };
-      if (Math.abs(amount - expected) > 0.01 && !note)
-        return { error: "退款金额与应退金额不一致时必须填写说明", status: 422 };
+        return { error: `请填写有效的方式、流水和凭证，退款金额须大于零且不超过剩余 ${remaining.toFixed(2)}`, status: 422 };
+      if (amount < remaining && !note) return {error:"部分退款请填写说明",status:422};
       const referenceOwner = serverRefundReferenceOwner(
         state,
         reference,
@@ -3072,24 +3076,24 @@ async function performOrderAction(env, u, orderNo, action, body) {
           error: `退款流水号已用于订单 ${referenceOwner.orderNo}`,
           status: 409,
         };
-      lines.forEach((x) =>
+      const totalPaid=orderMoney(previouslyPaid+amount), complete=totalPaid===expected;
+      const refunds=[...(o.cancellationRefunds||[]),{amount,method,reference,voucher,note,at:stamp,by:u.username}];
+      lines.forEach((x,i) =>
         Object.assign(x, {
-          cancellationStatus: "已退款",
-          cancellationRefundedAmount: amount,
+          cancellationStatus: complete ? "已退款" : "待退款",
+          cancellationRefundedAmount: i ? 0 : totalPaid,
+          ...(i ? {} : {cancellationRefunds:refunds}),
           cancellationRefundMethod: method,
           cancellationRefundReference: reference,
           cancellationRefundVoucher: voucher,
           cancellationRefundNote: note,
           cancellationRefundedAt: stamp,
           cancellationRefundedBy: u.username,
-          paymentStatus: "已退款",
-          orderStatus: "已取消",
-          status: "已取消",
-          settlementStatus: x.cod ? "无需返款" : "非代收",
-          refundStatus: x.cod ? "无需返款" : "未生效",
+          ...(complete ? {paymentStatus:"已退款",orderStatus:"已取消",status:"已取消",
+            settlementStatus:x.cod?"无需返款":"非代收",refundStatus:x.cod?"无需返款":"未生效"} : {}),
         }),
       );
-      detail = `取消退款 ${amount}；${reference}`;
+      detail = JSON.stringify({amount,method,reference,voucher,note,totalPaid,remaining:orderMoney(expected-totalPaid)});
     } else if (action === "shipment") {
       if(await env.DB.prepare("SELECT id FROM supplier_tasks WHERE order_no=? AND status!='已撤回' LIMIT 1").bind(orderNo).first())return {error:'供应商直发订单请在供应商直发模块登记各任务物流',status:409};
       if (u.role !== "operations")
@@ -3101,6 +3105,8 @@ async function performOrderAction(env, u, orderNo, action, body) {
         return { error: "订单正在取消流程中，不能发货", status: 409 };
       if (o.paymentStatus !== "已付款")
         return { error: "付款审核通过后才能上传物流", status: 409 };
+      if (lines.some(x => ['已发货','已签收','已取消'].includes(x.fulfillmentStatus)))
+        return {error:'订单已发货或已关闭，请刷新后核对物流',status:409};
       const carrier = String(body.carrier || "").trim(),
         trackingNo = String(body.trackingNo || "").trim(),
         note = String(body.note || "").trim();
@@ -3110,6 +3116,8 @@ async function performOrderAction(env, u, orderNo, action, body) {
         const error = applyFulfillmentSource(lines, body.source, note, u.username, stamp);
         if(error) return {error,status:422};
       }
+      if (lines.some(x => x.fulfillmentSource !== 'external' && x.fulfillmentStatus === '待采购'))
+        return {error:'本仓库存不足或尚未锁库，请完成补货后再发货',status:409};
       lines.forEach((x) =>
         Object.assign(x, {
           carrier,
@@ -3157,15 +3165,13 @@ async function performOrderAction(env, u, orderNo, action, body) {
         voucher = String(body.voucher || "").trim(),
         note = String(body.note || "").trim();
       if (
-        !Number.isFinite(amount) ||
-        amount < 0 ||
-        !method ||
-        !reference ||
-        !voucher
+        body.amount == null || String(body.amount).trim() === "" ||
+        !Number.isFinite(amount) || amount < 0 || amount !== orderMoney(amount) ||
+        !method || !reference || !voucher
       )
         return { error: "请填写有效返款金额、方式、流水号和凭证", status: 422 };
       const diff = orderMoney(amount - expected);
-      if (Math.abs(diff) > 0.01 && !note)
+      if (diff !== 0 && !note)
         return { error: "返款金额有差异时必须填写说明", status: 422 };
       const referenceOwner = serverRefundReferenceOwner(
         state,
@@ -3177,7 +3183,7 @@ async function performOrderAction(env, u, orderNo, action, body) {
           error: `返款流水号已用于订单 ${referenceOwner.orderNo}`,
           status: 409,
         };
-      const settlement = Math.abs(diff) > 0.01 ? "返款异常" : "运营已返款";
+      const settlement = diff !== 0 ? "返款异常" : "运营已返款";
       lines.forEach((x) =>
         Object.assign(x, {
           settlementStatus: settlement,
@@ -3189,6 +3195,9 @@ async function performOrderAction(env, u, orderNo, action, body) {
           refundReference: reference,
           refundVoucher: voucher,
           refundNote: note,
+          financeRefundReviewed: false,
+          financeRefundReviewedBy: "",
+          financeRefundReviewedAt: "",
           refundedBy: u.username,
           refundedAt: stamp,
         }),
@@ -3203,7 +3212,7 @@ async function performOrderAction(env, u, orderNo, action, body) {
         !o.refundReference ||
         !o.refundVoucher ||
         !Number.isFinite(Number(o.actualRefundAmount)) ||
-        Math.abs(Number(o.actualRefundAmount) - Number(o.refundAmount)) > 0.01
+        orderMoney(Number(o.actualRefundAmount) - Number(o.refundAmount)) !== 0
       )
         return {
           error: "返款记录不完整或金额不一致，不能确认到账",
@@ -3298,9 +3307,8 @@ async function performOrderAction(env, u, orderNo, action, body) {
       if(!await commitSupplierRouting(env,row,state,lines,u,supplierPlan,before,detail))continue;
       return {ok:true,version:row.version+1,state:publicState(state,u)};
     }
-    if (action === "apply_cod_shortfall_balance" ||
-        (action === "payment_review" && o.codShortfallBalanceSources?.length && !guaranteeEvent) ||
-        (action === "decide_cancel" && (o.codShortfallBalanceSources?.length || o.codShortfallBalanceAppliedOut))) {
+    if (["apply_cod_shortfall_balance","request_cancel","decide_cancel","cancel_refund","refund","confirm_refund","report_refund_issue","finance_refund"].includes(action) ||
+        (action === "payment_review" && o.codShortfallBalanceSources?.length && !guaranteeEvent)) {
       const now = new Date().toISOString(), writer = u.username + ":cod-offset:" + crypto.randomUUID();
       const guard = " WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)";
       const result = await env.DB.batch([
@@ -3310,6 +3318,8 @@ async function performOrderAction(env, u, orderNo, action, body) {
           .bind(orderNo, action, u.username, u.role, now, before, orderEventSnapshot(o), detail, row.version + 1, writer),
         env.DB.prepare("INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,?" + guard)
           .bind(now, u.username, u.role, labels[action], orderNo, detail, row.version + 1, writer),
+        ...(guaranteeEvent ? [env.DB.prepare("INSERT INTO order_guarantee_events(order_no,distributor,event_type,source,amount_cents,username,occurred_at,note) SELECT ?,?,?,?,?,?,?,?"+guard)
+          .bind(orderNo,o.distributor,guaranteeEvent.eventType,guaranteeEvent.source,Math.round(guaranteeEvent.amount*100),u.username,now,guaranteeEvent.note,row.version+1,writer)] : []),
       ]);
       if (!result[0]?.meta?.changes) continue;
       return { ok: true, version: row.version + 1, state: publicState(state, u) };
@@ -3417,28 +3427,36 @@ async function performRejectedOrderAction(env, u, orderNo, action, body) {
       const previous=lines.map(x=>({sku:x.sku,qty:x.qty})),items=body.items===undefined?lines.map(x=>({sku:x.sku,qty:Number(qtys[x.sku])})):body.items;
       if(!Array.isArray(items)||!items.length||items.length>500||items.some(x=>!x||typeof x.sku!=='string'||!Number.isSafeInteger(x.qty)||x.qty<1)||new Set(items.map(x=>x.sku)).size!==items.length)return {error:'请提交不重复的有效 SKU 和正整数数量',status:422};
       if(lines.some(x=>x.fxLockedAt||x.trackingNo||x.creditDebt||x.refundBalanceUsed||x.guaranteeStatus))return {error:'已有锁价、物流或资金记录，不能更换商品',status:409};
-      const replacement=[];
+      const replacement=[], newItems=[];
       for(const item of items){
         const sku=state.skus.find(s=>s.sku===item.sku);
         if(!sku||!customer.visibleCategories?.includes(sku.category))return {error:'商品不可采购',status:422};
         const unit=serverEffectivePrice(state,customer.name,sku.sku);
-        replacement.push({...o,sku:sku.sku,qty:item.qty,sourceCurrency:sku.currency||'USD',sourceUnitPrice:unit,paymentDue:0});
+        const original = lines.find(x => x.sku === item.sku);
+        const line = {...(original || o),sku:sku.sku,qty:item.qty,sourceCurrency:sku.currency||'USD',sourceUnitPrice:unit,paymentDue:0};
+        if (!original) {
+          delete line.supplierPurchaseSnapshot;
+          applyFulfillmentSource([line],'warehouse','更换商品后重新匹配发货来源',u.username,stamp);
+          newItems.push(line);
+        }
+        replacement.push(line);
       }
+      await applyDefaultSupplierRouting(env,state,newItems,u,stamp);
       state.orders=state.orders.filter(x=>x.orderNo!==orderNo).concat(replacement);
       lines.splice(0,lines.length,...replacement);
       let preset = { rate: 0, fixed: 0 };
       if (cod) {
         preset = state.collectionMethodConfig?.[method];
         if (
-          !customer.allowCod ||
-          !method ||
+          !customer.allowCod || ["暂停","待审核"].includes(customer.riskLevel) ||
+          !method || !preset ||
           !(customer.allowedCollectionMethods || []).some(
             (x) => x.toLocaleLowerCase() === method.toLocaleLowerCase(),
           )
         )
           return { error: "代收方式未获授权", status: 422 };
         if (
-          amount <= 0 ||
+          !Number.isFinite(amount) || amount <= 0 ||
           amount > Number(customer.codLimit || 0) ||
           serverCodOutstanding(state, customer.name) -
             Number(o.collectionAmount || 0) +
@@ -3460,7 +3478,7 @@ async function performRejectedOrderAction(env, u, orderNo, action, body) {
           fixedFee: cod ? Number(preset.fixed || 0) : 0,
           orderReviewStatus: "待运营审核",
           orderStatus: "待运营审核",
-          paymentStatus: "待付款",
+          paymentStatus: x.paymentProofKey ? "审核中" : "待付款",
           fulfillmentStatus: "待审核",
           settlementStatus: cod ? "待订单审核" : "非代收",
           refundStatus: cod ? "待订单审核" : "未生效",

@@ -5,6 +5,34 @@ const FinancialReporting = (() => {
   const money = v => Math.round((n(v) + Number.EPSILON) * 100) / 100;
   const present = v => v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v));
   const voided = o => o.fulfillmentStatus === '已取消' || ['待退款','已取消','已退款'].includes(o.cancellationStatus) || ['取消待退款','已取消'].includes(o.orderStatus);
+  const codReceived = h => !!h.cod && (['approved','approved_credit','cod_verified'].includes(h.paymentReview) ||
+    (h.paymentStatus==='已付款' && h.guaranteeStatus!=='已担保' && !['代收待到账','待付款审核'].includes(h.settlementStatus)));
+  function balanceReturnPlan(orders, h, amount) {
+    const allocations = [], available = new Map();
+    let unresolved = Math.max(0, money(amount));
+    for (const [sources, shortfall] of [[h.codShortfallBalanceSources,true],[h.refundBalanceSources,false]]) {
+      for (const entry of sources || []) {
+        const source = orders.find(x => x.orderNo === entry.orderNo && x.distributor === h.distributor);
+        if (!source || source.orderNo === h.orderNo || voided(source) || source.settlementStatus !== '待返款') continue;
+        const key = JSON.stringify([source.orderNo,shortfall]);
+        const held = available.get(key) ?? (shortfall ? n(source.codShortfallBalanceAppliedOut) : money(n(source.balanceAppliedOut)-n(source.codShortfallBalanceAppliedOut)));
+        const amount = money(Math.min(held,n(entry.amount),unresolved));
+        if (amount <= 0) continue;
+        allocations.push({orderNo:source.orderNo,shortfall,amount});
+        available.set(key,money(held-amount));
+        unresolved = money(unresolved-amount);
+      }
+    }
+    return {allocations,restored:money(n(amount)-unresolved),creditRefund:unresolved};
+  }
+  function cancellationPlan(orders, h) {
+    const cash = h.cod ? (codReceived(h) ? money(n(h.collectionAmount) + n(h.codShortfallPaid)) : 0)
+      : h.paymentStatus === '已付款' && h.paymentReview !== 'balance_credit' ? n(h.paidAmount) : n(h.verifiedCashAmount);
+    const appliedOut = h.cod ? n(h.balanceAppliedOut) : 0;
+    const returned = balanceReturnPlan(orders,h,h.refundBalanceUsed);
+    const creditRefund = money(returned.creditRefund + n(h.guaranteeRefundCredit));
+    return {...returned,cash,appliedOut,creditRefund,refund:Math.max(0,money(cash+creditRefund-appliedOut))};
+  }
   function records(state) {
     const groups = new Map();
     for (const o of state.orders || []) {
@@ -23,7 +51,7 @@ const FinancialReporting = (() => {
       const logistics = money(present(h.shippingCost) ? h.shippingCost : supplierLogistics ? h.supplierShippingCostSnapshot : present(h.logisticsFeeSnapshot) ? h.logisticsFeeSnapshot : present(h.shippingCostSnapshot) ? h.shippingCostSnapshot : present(h.shipping) && (present(h.operationFeeSnapshot)||present(h.warehouseProfitSnapshot)) ? Math.max(0,n(h.shipping)-operation) : 20);
       const logisticsSource = present(h.shippingCost) ? 'actual_shipping_cost' : supplierLogistics ? 'supplier_shipping_locked' : present(h.logisticsFeeSnapshot) ? 'logistics_snapshot' : present(h.shippingCostSnapshot) ? 'shipping_cost_snapshot' : present(h.shipping) && (present(h.operationFeeSnapshot)||present(h.warehouseProfitSnapshot)) ? 'split_shipping_charge' : 'default_20';
       if (logisticsSource === 'default_20') issues.push('物流成本使用默认20');
-      const codVerified = !!h.cod && (['approved','approved_credit','cod_verified'].includes(h.paymentReview) || (h.paymentStatus==='已付款' && h.guaranteeStatus!=='已担保' && !['代收待到账','待付款审核'].includes(h.settlementStatus)));
+      const codVerified = codReceived(h);
       const fee = h.cod ? money(present(h.collectionFee) && codVerified ? h.collectionFee : n(h.collectionAmount)*n(h.feeRate)/100+n(h.fixedFee)) : 0;
       // Existing COD rules charge the collection fee to the distributor. Show both sides.
       const baseReceivable=money(products+operation+logisticsCharge), receivable=money(baseReceivable+fee);
@@ -68,5 +96,5 @@ const FinancialReporting = (() => {
     out.profit=out.incomplete?null:money(paid.reduce((s,r)=>s+n(r.profit),0));
     return out;
   }
-  return {ruleVersion,records,totals};
+  return {ruleVersion,records,totals,cancellationPlan,balanceReturnPlan};
 })();

@@ -4,7 +4,7 @@ const base={categories:['A'],assignedCategories:['A'],skus:[{sku:'A1',category:'
 db.prepare('INSERT INTO app_state VALUES(1,?,1,?,?)').run(JSON.stringify(base),'now','test');
 db.exec(fs.readFileSync('drizzle/0022_normalized_orders.sql','utf8'));db.exec(fs.readFileSync('drizzle/0023_remove_order_compatibility_copy.sql','utf8'));
 const env={FILES:{head:async()=>({})},DB:{prepare(sql){return {args:[],bind(...a){this.args=a;return this},async first(){return db.prepare(sql).get(...this.args)||null},async all(){return {results:db.prepare(sql).all(...this.args)}},async run(){return {meta:{changes:db.prepare(sql).run(...this.args).changes}}}}},async batch(stmts){db.exec('BEGIN');try{const results=[];for(const s of stmts)results.push(await s.run());db.exec('COMMIT');return results;}catch(e){db.exec('ROLLBACK');throw e;}}}};
-const c={console,Date,crypto:require('crypto').webcrypto,structuredClone};vm.createContext(c);vm.runInContext(fs.readFileSync('worker/index.js','utf8').split('export default {')[0].replace('__HTML__','""').replace('__CSS__','""').replace('__APP__','""'),c);
+const c={console,Date,crypto:require('crypto').webcrypto,structuredClone};vm.createContext(c);vm.runInContext(fs.readFileSync('shared/finance.js','utf8'),c);vm.runInContext(fs.readFileSync('worker/index.js','utf8').split('export default {')[0].replace('__HTML__','""').replace('__CSS__','""').replace('__APP__','""'),c);
 const user={role:'distributor',username:'buyer',distributorId:'C'},ops={role:'operations',username:'ops'},get=()=>JSON.parse(db.prepare('SELECT payload FROM business_state').get().payload);
 const order={date:'2026-11-08',recipientName:'Test',address1:'Road',city:'Town',state:'CA',postalCode:'12345',country:'US',cod:false,items:[{sku:'A1',qty:2}]};
 async function create(n,cod=false,amount=25){const requestId='request-test-0000'+n;const body={requestId,order:{...order,cod,...(cod?{collectionMethod:'PayPal',collectionAmount:30}:{})},payment:{amount,method:'Bank Transfer',reference:'REF'+n,proof:{key:`payment-proofs/C/draft-${requestId}/file.pdf`,name:'file.pdf'}}};body.payment.proofs=[body.payment.proof,{...body.payment.proof,key:body.payment.proof.key.replace('file.pdf','second.png'),name:'second.png'}];const r=await c.performOrderCollectionAction(env,user,'create',body);assert(r.ok,JSON.stringify(r));const repeat=await c.performOrderCollectionAction(env,user,'create',body);assert.equal(repeat.orderNos[0],r.orderNos[0]);return r.orderNos[0];}
@@ -91,6 +91,26 @@ assert.equal(head.refundBalanceUsed,7.77);
 assert.equal(head.creditDebt,0);
 assert.equal(head.paymentStatus,'已付款');
 console.log('PASS COD shortfall full and partial offsets, cross-account isolation, top-up, credit selection, cancellation and atomic rollback');
+// Legacy cancellations stored one transfer and marked a partially paid refund as closed.
+const history=get();
+const legacyRefund={...history.orders.find(x=>x.orderNo==='COD-LEGACY'),orderNo:'CN-OLD',cancellationStatus:'已退款',
+  cancellationRefundAmount:20,cancellationRefundedAmount:7,cancellationRefundReference:'CN-OLD-1',
+  cancellationRefundMethod:'PayPal',cancellationRefundVoucher:'old.pdf',cancellationRefundNote:'First payment',
+  paymentStatus:'已退款',settlementStatus:'无需返款',orderStatus:'已取消',status:'已取消'};
+history.orders.push(legacyRefund);
+db.prepare('UPDATE app_state SET payload=?,version=version+1').run(JSON.stringify(history));
+const legacyView=c.publicState(get(),ops).orders.find(x=>x.orderNo==='CN-OLD');
+assert.equal(legacyView.cancellationStatus,'待退款');
+const lastTransfer={amount:13,reference:'CN-OLD-2',method:'PayPal',voucher:'last.pdf',note:'Remaining refund'};
+db.exec("CREATE TRIGGER fail_refund BEFORE INSERT ON order_events WHEN NEW.order_no='CN-OLD' BEGIN SELECT RAISE(ABORT,'test refund failure'); END");
+await assert.rejects(()=>c.performOrderAction(env,ops,'CN-OLD','cancel_refund',lastTransfer));
+assert.equal(get().orders.find(x=>x.orderNo==='CN-OLD').cancellationRefundedAmount,7);
+db.exec('DROP TRIGGER fail_refund');
+r=await c.performOrderAction(env,ops,'CN-OLD','cancel_refund',lastTransfer);
+assert(r.ok,JSON.stringify(r));
+const settled=get().orders.find(x=>x.orderNo==='CN-OLD');
+assert.deepEqual(settled.cancellationRefunds.map(p=>p.reference),['CN-OLD-1','CN-OLD-2']);
+assert.deepEqual([settled.cancellationStatus,settled.cancellationRefundedAmount],['已退款',20]);
 // An event write failure must roll back the entire create, including attached proof.
 const prior=get().orders.length;db.exec("CREATE TRIGGER fail_creation BEFORE INSERT ON order_events WHEN NEW.action='create_order' BEGIN SELECT RAISE(ABORT,'test failure'); END");await assert.rejects(()=>create(5));assert.equal(get().orders.length,prior);
 console.log('PASS combined create/proof atomicity, owner scope, retry idempotency, order-before-payment gate, combined payment/FX lock, no double balance debit, mismatched amount holds shipment, deferred review, COD refund and rollback');
