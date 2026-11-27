@@ -62,10 +62,28 @@ const FinancialReporting = (() => {
     return {...returned,cash,supplement:n(h.codShortfallPaid),appliedOut,priorRefund,guaranteeCreditReleased,debtVoided,
       refund:Math.max(0,money(cash+returned.creditRefund-appliedOut-priorRefund))};
   }
-  function cancellationTransfers(h) {
+  function originalCancellationTransfers(h) {
     return h.cancellationRefunds || (h.cancellationRefundReference ? [{amount:n(h.cancellationRefundedAmount),method:h.cancellationRefundMethod,
       reference:h.cancellationRefundReference,voucher:h.cancellationRefundVoucher,note:h.cancellationRefundNote,
       by:h.cancellationRefundedBy,at:h.cancellationRefundedAt}] : []);
+  }
+  function reviewedReference(h,key,original) {
+    let reference=original;
+    for (const change of h.statementReviews || []) {
+      if (change.action==='reference' && change.key===key && change.original===reference) reference=change.reference;
+    }
+    return reference;
+  }
+  function cancellationTransferEntries(h) {
+    return originalCancellationTransfers(h).map((p,i)=>{
+      const key='refund:'+i, reference=reviewedReference(h,key,p.reference);
+      const duplicate=(h.statementReviews || []).some(e=>e.action==='duplicate' && e.key===key && e.original===p.reference &&
+        e.amount===p.amount && e.method===p.method && e.voucher===p.voucher);
+      return {key,duplicate,transfer:reference===p.reference ? p : {...p,originalReference:p.reference,reference}};
+    });
+  }
+  function cancellationTransfers(h) {
+    return cancellationTransferEntries(h).filter(r=>!r.duplicate).map(r=>r.transfer);
   }
   function cancellationContext(orders) {
     const heads=new Map(), issues=new Map(), appliedTo=new Map(), references=new Map();
@@ -87,13 +105,18 @@ const FinancialReporting = (() => {
     for (const h of heads.values()) {
       const cash=h.cancellationFunding?.cash ?? verifiedCancellationCash(h);
       for (const p of cancellationReceipts(h,cash,n(h.codShortfallPaid))) registerReference(p.reference,h.orderNo,'收款',p.internalReference);
-      registerReference(h.refundReference,h.orderNo,'退款');
+      registerReference(reviewedReference(h,'payout',h.refundReference),h.orderNo,'退款');
       const transfers=cancellationTransfers(h);
       for (const t of transfers) registerReference(t.reference,h.orderNo,'退款');
       if (h.cancellationRefundReference && h.cancellationRefunds?.length) {
-        const latest=referenceKey(h.cancellationRefundReference), refs=transfers.map(t=>referenceKey(t.reference));
-        if (refs.at(-1)!==latest) flag(h.orderNo,'退款流水与登记记录不符');
-        if (!refs.includes(latest)) registerReference(latest,h.orderNo,'退款');
+        const last=cancellationTransferEntries(h).at(-1);
+        const original=last.transfer.originalReference ?? last.transfer.reference;
+        const latest=referenceKey(original)===referenceKey(h.cancellationRefundReference) ? referenceKey(last.transfer.reference) : referenceKey(h.cancellationRefundReference);
+        const refs=transfers.map(t=>referenceKey(t.reference));
+        if (!(last.duplicate && latest===referenceKey(last.transfer.reference))) {
+          if (refs.at(-1)!==latest) flag(h.orderNo,'退款流水与登记记录不符');
+          if (!refs.includes(latest)) registerReference(latest,h.orderNo,'退款');
+        }
       }
       // A restored offset can be used again. Only outstanding offsets and conversions still claim the source.
       const active=voided(h) ? [] : [...(h.refundBalanceSources || []),...(h.codShortfallBalanceSources || [])];
@@ -122,7 +145,14 @@ const FinancialReporting = (() => {
         for (const no of targets?.keys() || []) flag(no,'跨单抵扣金额不符');
       }
     }
-    return {issues,appliedTo};
+    const pendingReviews=new Set();
+    for (const h of heads.values()) {
+      const history=h.statementReviews || [], completed=new Set(history.filter(e=>e.action==='confirm').map(e=>e.reviewId));
+      for (const e of history.filter(e=>e.action!=='confirm' && !completed.has(e.id))) {
+        for (const no of [h.orderNo,e.sourceOrderNo,...(e.peers || []).map(p=>p.orderNo)]) if (no) pendingReviews.add(no);
+      }
+    }
+    return {issues,appliedTo,pendingReviews};
   }
   function cancellationReceipts(h,cash,supplement) {
     const receipts=[];
@@ -135,6 +165,7 @@ const FinancialReporting = (() => {
     }
     if (supplement>0) receipts.push({kind:'supplement',amount:supplement,method:h.supplementMethod || '',
       reference:h.supplementReference || '',proofs:h.supplementProofKey || h.supplementProof ? [{key:h.supplementProofKey || '',name:h.supplementProof || ''}] : []});
+    for (const p of receipts) p.reference=reviewedReference(h,p.kind,p.reference);
     return receipts;
   }
   function cancellationLedger(h,context) {
@@ -166,7 +197,7 @@ const FinancialReporting = (() => {
       (due>0 ? h.cancellationStatus==='已退款' : h.cancellationStatus==='已取消');
     const appliedTo=Array.from(context?.appliedTo.get(h.orderNo) || [],([orderNo,amount])=>({orderNo,amount}));
     return {cash,due,paid,remaining:money(due-paid),restored,converted,priorRefund,appliedOut,appliedTo,receipts,transfers,issues,ready,
-      status:h.financeCancellationReconciled && ready ? '已对账' : !balanced || legacyBalanceUnverified ? '待核对' : ready ? '待对账' : '待退款'};
+      status:h.financeCancellationReconciled && ready && !context?.pendingReviews?.has(h.orderNo) ? '已对账' : !balanced || legacyBalanceUnverified ? '待核对' : ready ? '待对账' : '待退款'};
   }
   function distributorStatement(orders,distributor) {
     if (!distributor) return [];
@@ -188,18 +219,19 @@ const FinancialReporting = (() => {
         if (!referenceKey(p.reference)) flag(no,'缺少收款流水');
         if (p.internalReference && !p.proofs.length) flag(no,'缺少收款凭证');
         add(p.kind==='payment' ? '原收款' : '补差收款',p.amount,h.financeReconciled ? '已对账' : '已核实',
-          {method:p.method,reference:p.reference,internalReference:!!p.internalReference,voucher:p.proofs.map(f=>f.name).filter(Boolean).join('、')});
+          {key:p.kind,method:p.method,reference:p.reference,internalReference:!!p.internalReference,voucher:p.proofs.map(f=>f.name).filter(Boolean).join('、')});
       }
       if (n(h.actualRefundAmount)>0) {
         if (!referenceKey(h.refundReference)) flag(no,'缺少退款流水');
         add('代收返款',n(h.actualRefundAmount),h.settlementStatus || '已登记',
-          {method:h.refundMethod,reference:h.refundReference,voucher:h.refundVoucher,at:h.refundedAt});
+          {key:'payout',method:h.refundMethod,reference:reviewedReference(h,'payout',h.refundReference),voucher:h.refundVoucher,at:h.refundedAt});
       }
-      for (const p of cancellationTransfers(h)) add('取消退款',n(p.amount),ledger?.status==='已对账' ? '已对账' : '已登记',
-        {method:p.method,reference:p.reference,voucher:p.voucher,at:p.at});
+      for (const {key,duplicate,transfer:p} of cancellationTransferEntries(h)) add(duplicate ? '重复退款登记' : '取消退款',n(p.amount),
+        duplicate ? '已排除重复登记' : ledger?.status==='已对账' ? '已对账' : '已登记',
+        {key,duplicate,method:p.method,reference:p.reference,voucher:p.voucher,at:p.at});
 
       // Persisted source allocations identify the two orders. An unmatched amount has only one known endpoint.
-      function allocations(entries,expected,state) {
+      function allocations(entries,expected,state,key) {
         let mapped=0;
         for (const a of entries || []) {
           const source=heads.get(a?.orderNo), amount=Number(a?.amount);
@@ -208,18 +240,18 @@ const FinancialReporting = (() => {
             continue;
           }
           mapped=money(mapped+amount);
-          add('跨单抵扣',amount,state,{sourceOrderNo:source.orderNo});
+          add('跨单抵扣',amount,state,{sourceOrderNo:source.orderNo,key});
         }
         if (expected!==mapped) flag(no,'抵扣来源待核对');
-        if (expected>mapped) add('跨单抵扣',money(expected-mapped),'待核对');
+        if (expected>mapped) add('跨单抵扣',money(expected-mapped),'待核对',{key});
       }
       if (voided(h)) {
-        allocations(h.cancellationFunding?.allocations,n(h.cancellationRestoredBalance),'已退回原单');
-        allocations(h.cancellationFunding?.convertedSources,n(h.cancellationCreditRefund),'已转入现金退款');
+        allocations(h.cancellationFunding?.allocations,n(h.cancellationRestoredBalance),'已退回原单','restored');
+        allocations(h.cancellationFunding?.convertedSources,n(h.cancellationCreditRefund),'已转入现金退款','converted');
       } else {
         allocations([...(h.refundBalanceSources || []),...(h.codShortfallBalanceSources || [])],
-          money(n(h.refundBalanceUsed)-n(h.codShortfallCollateralUsed)),h.guaranteeStatus==='已担保' ? '担保占用' : '已抵扣');
-        allocations(h.guaranteeConvertedSources,money(n(h.codShortfallCollateralUsed)+n(h.guaranteeRefundCredit)),'担保转入余额');
+          money(n(h.refundBalanceUsed)-n(h.codShortfallCollateralUsed)),h.guaranteeStatus==='已担保' ? '担保占用' : '已抵扣','offset');
+        allocations(h.guaranteeConvertedSources,money(n(h.codShortfallCollateralUsed)+n(h.guaranteeRefundCredit)),'担保转入余额','collateral');
       }
       // A released hold can predate a later cancellation. Keep the returned part visible at both orders.
       if (h.guaranteeBalanceSources?.length && h.guaranteeStatus==='已释放') {
@@ -242,8 +274,21 @@ const FinancialReporting = (() => {
       }
       if (checks.issues.has(no) && rows.length===start) add('账目核对',0,'待核对');
     }
+    const history=[...heads.values()].filter(h=>h.distributor===distributor).flatMap(h=>h.statementReviews || []);
+    const confirmations=new Map(history.filter(e=>e.action==='confirm').map(e=>[e.reviewId,e]));
     for (const r of rows) {
       r.issues=[...new Set([...(checks.issues.get(r.orderNo) || []),...(checks.issues.get(r.sourceOrderNo) || [])])];
+      const reviews=history.filter(e=>e.action==='source' ? e.orderNo===r.orderNo && e.sourceOrderNo===r.sourceOrderNo &&
+        (e.key===r.key || e.key==='offset' && ['restored','converted'].includes(r.key)) :
+        ['reference','duplicate'].includes(e.action) && (e.orderNo===r.orderNo && e.key===r.key || (e.peers || []).some(p=>p.orderNo===r.orderNo && p.key===r.key)));
+      if (reviews.length) {
+        r.businessState=r.state;
+        r.reviews=reviews.map(e=>({...e,confirmation:confirmations.get(e.id)}));
+        r.state=r.reviews.every(e=>e.confirmation) ? '已对账' : '待对账';
+        const last=reviews.filter(e=>e.orderNo===r.orderNo && e.key===r.key && e.action==='reference').at(-1);
+        if (last && (last.reference!==r.reference || last.amount!==r.amount || last.voucher!==r.voucher || last.method!==r.method))
+          r.issues.push('收付记录与修正依据不符');
+      }
       if (r.issues.length) r.state='待核对';
     }
     return rows.sort((a,b)=>String(b.date || '').localeCompare(String(a.date || '')) ||
@@ -316,5 +361,5 @@ const FinancialReporting = (() => {
     out.profit=out.incomplete?null:money(paid.reduce((s,r)=>s+n(r.profit),0));
     return out;
   }
-  return {ruleVersion,records,totals,cancellationPlan,balanceReturnPlan,cancellationContext,cancellationLedger,cancellationTransfers,distributorStatement};
+  return {ruleVersion,records,totals,cancellationPlan,balanceReturnPlan,cancellationContext,cancellationLedger,cancellationTransfers,originalCancellationTransfers,reviewedReference,distributorStatement};
 })();

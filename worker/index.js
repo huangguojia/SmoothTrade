@@ -1744,7 +1744,7 @@ function serverCreditOutstanding(state, customer, exclude = "") {
 function paymentReferenceOwner(state,reference,orderNo="",ownField="paymentReference") {
   const key=String(reference || "").trim().toLowerCase();
   if (!key) return null;
-  return (state.orders || []).find(line=>["paymentReference","supplementReference"].some(field=>
+  return (state.orders || []).find(line=>(line.statementReviews || []).some(e=>e.action==='reference' && String(e.reference).trim().toLowerCase()===key) || ["paymentReference","supplementReference"].some(field=>
     (line.orderNo !== orderNo || field !== ownField) && String(line[field] || "").trim().toLowerCase()===key));
 }
 function serverRefundReferenceOwner(state, reference, orderNo, action) {
@@ -1753,7 +1753,7 @@ function serverRefundReferenceOwner(state, reference, orderNo, action) {
     .toLocaleLowerCase();
   if (!normalized) return null;
   return (state.orders || []).find(x=>{
-    const refs=[];
+    const refs=(x.statementReviews || []).filter(e=>e.action==='reference').map(e=>e.reference);
     if (x.orderNo!==orderNo || action==='cancel_refund') refs.push(x.refundReference);
     if (x.orderNo!==orderNo || action==='refund') refs.push(x.cancellationRefundReference,...(x.cancellationRefunds || []).map(p=>p.reference));
     return refs.some(value=>String(value || '').trim().toLocaleLowerCase()===normalized);
@@ -2677,6 +2677,14 @@ async function performOrderAction(env, u, orderNo, action, body) {
       lines = (state.orders || []).filter((o) => o.orderNo === orderNo),
       o = lines[0];
     if (!o) return { error: "订单不存在", status: 404 };
+    if (u.role==='finance' && ['finance_reconcile','finance_cancel_reconcile','finance_refund'].includes(action)) {
+      const snapshot={...state,orders:state.orders.map(line=>({...line}))};
+      await loadCancellationEvidence(env,snapshot);
+      const entries=FinancialReporting.distributorStatement(snapshot.orders,o.distributor).filter(r=>r.orderNo===orderNo || r.sourceOrderNo===orderNo);
+      const reasons=[...new Set(entries.flatMap(r=>r.issues).filter(reason=>/抵扣|流水重复/.test(reason)))];
+      if (reasons.length || entries.some(r=>r.reviews?.some(e=>!e.confirmation)))
+        return {error:reasons.join('、') || '请先完成往来账修正的对账确认',status:409};
+    }
     const customer = (state.customers || []).find(
       (c) => c.id === u.distributorId,
     );
@@ -3186,7 +3194,7 @@ async function performOrderAction(env, u, orderNo, action, body) {
           status: 409,
         };
       const totalPaid=orderMoney(previouslyPaid+amount), complete=totalPaid===expected;
-      const refunds=[...FinancialReporting.cancellationTransfers(o),{amount,method,reference,voucher,note,at:stamp,by:u.username}];
+      const refunds=[...FinancialReporting.originalCancellationTransfers(o),{amount,method,reference,voucher,note,at:stamp,by:u.username}];
       lines.forEach((x,i) =>
         Object.assign(x, {
           cancellationStatus: complete ? "已退款" : "待退款",
@@ -3357,7 +3365,8 @@ async function performOrderAction(env, u, orderNo, action, body) {
         }),
       );
       detail = JSON.stringify({receivable:receipt.receivable,cash:receipt.cashReceived,offsets:receipt.balanceSettled,
-        remaining:receipt.remaining,reference:o.paymentReference || o.settlementRecordId || "",supplementReference:o.supplementReference || ""});
+        remaining:receipt.remaining,reference:FinancialReporting.reviewedReference(o,'payment',o.paymentReference || o.settlementRecordId || ""),
+        supplementReference:FinancialReporting.reviewedReference(o,'supplement',o.supplementReference || "")});
     } else if (action === "finance_cancel_reconcile") {
       if (u.role!=="finance") return {error:"仅财务可以确认取消退款对账",status:403};
       const {ledger,orders,issues}=await cancellationReview(env,state,o);
@@ -3659,7 +3668,7 @@ async function loadCancellationEvidence(env,state,lines=state.orders) {
     seen.add(o.orderNo);
     if (o.cancellationRefundAmount==null || !isVoidedOrder(o)) continue;
     if (!o.cancellationFunding) legacy.set(o.orderNo,o);
-    if (!o.financeCancellationReconciled) pendingTransfers.set(o.orderNo,o);
+    if (!o.financeCancellationReconciled || o.statementReviews?.length) pendingTransfers.set(o.orderNo,o);
   }
   const nos=[...new Set([...legacy.keys(),...pendingTransfers.keys()])], journal=new Map();
   for (let i=0;i<nos.length;i+=60) {
@@ -3689,7 +3698,9 @@ async function loadCancellationEvidence(env,state,lines=state.orders) {
       if (d.received>0 && pendingTransfers.has(e.order_no)) {
         const keys=['paymentReference','paymentProofKey','settlementRecordId'];
         if (Number(before.codShortfallPaid)>0) keys.push('supplementReference','supplementProofKey');
-        if (keys.some(k=>before[k] && before[k]!==o[k])) o.cancellationAuditIssue="原收款与取消记录不符";
+        const receiptKeys={paymentReference:'payment',supplementReference:'supplement'};
+        if (keys.some(k=>before[k] && before[k]!==o[k] &&
+            !(receiptKeys[k] && FinancialReporting.reviewedReference(o,receiptKeys[k],o[k])===before[k]))) o.cancellationAuditIssue="原收款与取消记录不符";
       }
       if (!legacy.has(e.order_no)) continue;
       if (!d.sources.every(a=>a?.orderNo && a.orderNo!==o.orderNo && Number.isFinite(a.amount) && a.amount>0 && orderMoney(a.amount)===a.amount &&
@@ -3737,7 +3748,8 @@ function refundJournalMatches(order,events) {
       const posted=legacy ? {amount:Number(legacy[1]),reference:legacy[2]} : JSON.parse(event.detail), transfer=transfers[index++];
       const fields=legacy ? ['reference'] : ['method','reference','voucher'];
       if (!transfer || posted.amount!==Number(transfer.amount) ||
-          fields.some(k=>String(posted[k] || '').trim()!==String(transfer[k] || '').trim())) return false;
+          fields.some(k=>String(posted[k] || '').trim()!==String(transfer[k] || '').trim() &&
+            !(k==='reference' && transfer.originalReference && String(posted[k] || '').trim()===String(transfer.originalReference).trim()))) return false;
       total=orderMoney(total+posted.amount);
       if ((posted.totalPaid!=null && posted.totalPaid!==total) ||
           (posted.remaining!=null && posted.remaining!==orderMoney(order.cancellationRefundAmount-total))) return false;
@@ -4081,6 +4093,7 @@ async function api(req, env, url, ctx) {
   }
   const u = await session(req, env);
   if (!u) return json({ error: "登录已失效" }, 401);
+  if (url.pathname==='/api/finance/statement-review' && req.method==='POST') return statementReviewApi(req,env,u);
   if (url.pathname === '/api/fx/order') return orderFxApi(req, env, u, url);
   if (url.pathname === '/api/state' && req.method === 'GET' && ['operations','finance'].includes(u.role) &&
       Date.now() - fxWarmAt >= fxHour / 4) {
@@ -4590,6 +4603,10 @@ async function api(req, env, url, ctx) {
       );
     let next = body.state,
       submittedAudit = next?.auditLogs;
+    const reviewedOrders=new Map((oldState?.orders || []).filter(o=>o.statementReviews?.length).map(o=>[o.orderNo,o.statementReviews]));
+    const nextReviews=new Map((next?.orders || []).filter(o=>o.statementReviews?.length).map(o=>[o.orderNo,o.statementReviews]));
+    if (reviewedOrders.size!==nextReviews.size || [...nextReviews].some(([no,history])=>!equal(reviewedOrders.get(no),history)))
+      return json({error:'往来账处理记录只能通过财务对账登记'},403);
     if (row && u.role === "distributor") {
       const name = (oldState.customers || []).find(
           (c) => c.id === u.distributorId,

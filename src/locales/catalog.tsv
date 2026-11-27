@@ -1245,3 +1245,36 @@ SKU / 名称 / 规格 / 分类	SKU / name / specification / classification	SKU /
 账目核对	Account review	Revisión de movimientos
 抵扣去向待核对	Offset target needs verification	Destino de la compensación pendiente de verificar
 缺少收款凭证	Missing receipt voucher	Falta el comprobante de cobro
+往来账异常处理	Statement exceptions	Incidencias del estado de cuenta
+按原始凭证补录或更正，核平后确认对账。	Use the original voucher to make a correction, then confirm the balanced entries.	Corrige con el comprobante original y confirma cuando cuadren los movimientos.
+补录抵扣来源	Record offset source	Registrar origen de la compensación
+处理重复流水	Correct duplicate reference	Corregir referencia duplicada
+标记重复登记	Mark duplicate entry	Marcar registro duplicado
+确认往来账对账	Review statement correction	Revisar corrección del estado de cuenta
+刷新对账结果	Refresh reconciliation	Actualizar conciliación
+请选择凭证上的来源单	Select the source order on the voucher	Selecciona el pedido de origen del comprobante
+本次补录金额	Amount to allocate	Importe por asignar
+原登记流水	Originally recorded reference	Referencia registrada originalmente
+凭证上的正确流水号	Correct reference on voucher	Referencia correcta del comprobante
+凭证编号或档案索引	Voucher or archive reference	Número de comprobante o de archivo
+处理原因	Reason for correction	Motivo de la corrección
+完成对账	Complete reconciliation	Completar conciliación
+保存修正	Save correction	Guardar corrección
+已完成往来账对账	Statement reconciliation complete	Conciliación del estado de cuenta completada
+已保存修正记录	Correction recorded	Corrección registrada
+重复退款登记	Duplicate refund entry	Registro de reembolso duplicado
+已排除重复登记	Duplicate entry excluded	Registro duplicado excluido
+往来账待确认	Statement review pending	Estado de cuenta pendiente de confirmar
+原缺少来源	Previously unallocated	Anteriormente sin asignar
+依据	Evidence	Comprobante
+对账确认	Reconciliation confirmed	Conciliación confirmada
+更正流水	Reference corrected	Referencia corregida
+重复登记已排除	Duplicate entry excluded	Registro duplicado excluido
+账目已更新，请刷新后重新核对	Entries have changed. Refresh and review again.	Los movimientos han cambiado. Actualiza y vuelve a revisarlos.
+请填写处理原因和凭证编号	Enter a reason and a voucher reference	Indica el motivo y el número del comprobante
+更正流水号已被使用	The replacement reference is already in use	La referencia de sustitución ya está en uso
+金额超过来源单尚未关联的抵扣额	Amount exceeds the unallocated offset on the source order	El importe supera el saldo sin asignar del pedido de origen
+金额超过目标单缺少来源的抵扣额	Amount exceeds the unresolved offset on the target order	El importe supera la compensación pendiente del pedido de destino
+关联订单退款尚未核平	Refunds on the linked order are still outstanding	Los reembolsos del pedido vinculado aún no cuadran
+付款、返款及往来账差异	Payment, payout and statement discrepancies	Diferencias en pagos, devoluciones y estados de cuenta
+收付记录与修正依据不符	Transaction differs from the correction evidence	El movimiento difiere del comprobante de corrección
