@@ -74,4 +74,40 @@ assert(rows.filter(r=>r.kind==='取消退款').every(r=>r.state==='待核对' &&
 rows=view({orderNo:'HOLD',distributor:'Buyer',cod:true,collectionAmount:50,paymentStatus:'已付款',
   guaranteeStatus:'已担保',guaranteeMode:'credit',creditDebt:20});
 assert.equal(rows.length,0);
-console.log('PASS distributor statement links, partial and foreign allocations, duplicate receipts, released collateral and drawer states');
+const correction={id:'wrong',action:'source',key:'offset',orderNo:'T',sourceOrderNo:'S',amount:20,beforeAmount:20,evidence:'OLD-1'};
+const confirm={id:'first',action:'confirm',reviewId:'wrong',by:'first-finance',at:'first-date'};
+const reverse={id:'undo',action:'reverse',reviewId:'wrong',reason:'原单有误',evidence:'BANK-2',by:'second-finance',at:'second-date'};
+const replacement={...correction,id:'new',sourceOrderNo:'S2',evidence:'BANK-3'};
+const corrected={...target,refundBalanceSources:[{orderNo:'S2',amount:20,statementReviewId:'new'}],
+  statementReviews:[correction,confirm,reverse,replacement]};
+const newSource={...source,orderNo:'S2',paymentReference:'S2-IN'};
+rows=view({...source,balanceAppliedOut:0},newSource,corrected);
+assert.equal(rows.find(r=>r.historyOnly).amount,0);
+for (const [no,other] of [['S2','T'],['T','S2']]) {
+  const detail=ctx.distributorStatementDetail(no);
+  for (const value of ['data-funding-order="'+other+'"','$20.00','待对账','OLD-1','BANK-2','BANK-3','first-finance','second-finance'])
+    assert(detail.includes(value),value);
+}
+assert(ctx.distributorStatementDetail('S').includes('已撤销'));
+assert(ctx.distributorStatementDetail('S').includes('data-funding-order="T"'));
+vm.runInContext(app.slice(app.indexOf('function financeStatementRows('),app.indexOf('async function saveStatementReview(')),ctx);
+Object.assign(ctx,{currentCustomer:'ALL',currentCategory:'ALL',serverVersion:1,crypto:require('node:crypto').webcrypto,
+  showDrawer:(_role,title,html)=>{ctx.drawer={title,html};}});
+const buttons=()=>ctx.financeStatementPanel();
+assert(!buttons().includes('data-review="wrong"'));
+assert(buttons().includes('data-statement-action="confirm"'));
+corrected.statementReviews.push({...confirm,id:'second',reviewId:'new'});
+view({...source,balanceAppliedOut:0},newSource,corrected);
+assert(buttons().includes('data-statement-action="reverse"'));
+assert(!buttons().includes('data-statement-action="confirm"'));
+ctx.openStatementReview({dataset:{statementAction:'reverse',no:'T',key:'offset',review:'new'}});
+assert.equal(ctx.drawer.title,'撤销原处理');
+for (const key of ['BANK-3','statement-evidence','statement-reason','确认撤销原处理']) assert(ctx.drawer.html.includes(key),key);
+assert(!ctx.drawer.html.includes('OLD-1'));
+const refreshed=[];
+Object.assign(ctx,{currentPage:7,syncing:false,pendingSync:false,hydrateState:async()=>{ctx.serverVersion=2;},
+  renderRole:()=>refreshed.push('list'),openOrderDetail:no=>refreshed.push(no)});
+ctx.openLatestStatementOrder('T').then(()=>{
+  assert.deepEqual(refreshed,['list','T']);
+  console.log('PASS statement links, reversal actions and refreshed list and drawer');
+}).catch(e=>{console.error(e);process.exitCode=1;});

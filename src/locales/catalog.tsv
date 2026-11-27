@@ -1278,3 +1278,12 @@ SKU / 名称 / 规格 / 分类	SKU / name / specification / classification	SKU /
 关联订单退款尚未核平	Refunds on the linked order are still outstanding	Los reembolsos del pedido vinculado aún no cuadran
 付款、返款及往来账差异	Payment, payout and statement discrepancies	Diferencias en pagos, devoluciones y estados de cuenta
 收付记录与修正依据不符	Transaction differs from the correction evidence	El movimiento difiere del comprobante de corrección
+撤销原处理	Reverse correction	Revertir corrección
+确认撤销原处理	Confirm reversal	Confirmar reversión
+已撤销原处理	Correction reversed	Corrección revertida
+撤销依据	Reversal evidence	Comprobante de reversión
+已撤销	Reversed	Revertido
+抵扣修正历史	Offset correction history	Historial de correcciones de compensación
+原退款登记	Original refund entry	Registro original de reembolso
+只能撤销仍生效的已对账来源补录或重复登记标记	Only an active reconciled allocation or duplicate flag can be reversed	Solo se puede revertir una asignación o marca de duplicado conciliada y vigente
+原抵扣分配已发生变化，请核对后再撤销	The original allocation has changed. Verify it before reversing.	La asignación original ha cambiado. Verifícala antes de revertirla.

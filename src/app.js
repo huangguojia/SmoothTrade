@@ -3320,25 +3320,30 @@ function statementOrderLink(no,drawer) {
 }
 async function openLatestStatementOrder(no) {
   if (syncing || pendingSync) return toast('数据正在同步，请稍候');
-  const role=currentRole,page=currentPage;
+  const role=currentRole,page=currentPage,version=serverVersion;
   try {
     await hydrateState();
-    if (currentRole===role && currentPage===page) openOrderDetail(no);
+    if (currentRole!==role || currentPage!==page) return;
+    if (role==='distributor' && page===7 && serverVersion!==version) renderRole(role,page);
+    openOrderDetail(no);
   } catch (error) {toast(error.message || '读取数据库失败');}
 }
 function statementReference(r) {
   const raw=v=>v ? `<span data-i18n-raw>${esc(v)}</span>` : '';
   const ref=r.internalReference ? `<span>内部结算记录</span> ${raw(r.reference)}` : raw(r.reference);
-  return [raw(r.method),ref,raw(r.voucher)].filter(Boolean).join(' · ') || '—';
+  const line=/^refund:(\d+)$/.exec(r.key || '');
+  const registration=line ? `<span>原退款登记</span> #${Number(line[1])+1}` : '';
+  return [registration,raw(r.method),ref,raw(r.voucher),line && raw(r.at)].filter(Boolean).join(' · ') || '—';
 }
 function statementStatus(r) {
   const history=(r.reviews || []).map(e=>{
     const change=e.action==='source' ? `原缺少来源 ${money(e.beforeAmount)} · 补录抵扣来源 · ${esc(e.sourceOrderNo)} → ${esc(e.orderNo)} · ${money(e.amount)}` :
-      e.action==='duplicate' ? `重复登记已排除 · ${esc(e.original)} · ${money(e.amount)}` :
-        `更正流水 · ${esc(e.orderNo)} · ${esc(e.original)} → ${esc(e.reference)}`;
-    const confirmed=e.confirmation;
+      e.action==='duplicate' ? `重复登记已排除 · ${esc(e.orderNo)} · 原退款登记 #${Number(e.key.slice(7))+1} · ${esc(e.original)} · ${money(e.amount)}` :
+        `更正流水 · ${esc(e.orderNo)} · ${esc(e.original)} → ${esc(e.reference)} · ${money(e.amount)}`;
+    const confirmed=e.confirmation, reversed=e.reversal;
     return `<small>${change}</small><small>依据 · ${esc(e.evidence)} · ${esc(e.reason)}</small><small>${esc(e.by)} · ${esc(e.at)}</small>`+
-      (confirmed ? `<small>对账确认 · ${esc(confirmed.by)} · ${esc(confirmed.at)}</small>` : '');
+      (confirmed ? `<small>对账确认 · ${esc(confirmed.by)} · ${esc(confirmed.at)}</small>` : '')+
+      (reversed ? `<small>已撤销原处理 · ${esc(reversed.by)} · ${esc(reversed.at)}</small><small>撤销依据 · ${esc(reversed.evidence)} · ${esc(reversed.reason)}</small>` : '');
   }).join('');
   return status(r.state,['待核对','待对账'].includes(r.state) ? 'amber' : 'green') +
     r.issues.map(i=>`<small>${esc(i)}</small>`).join('') + history;
@@ -3357,7 +3362,7 @@ function distributorStatementDetail(no) {
   return `<div class="drawer-section"><h4>分销商往来账</h4><button class="action-button secondary" data-reload-statement="${esc(no)}">刷新对账结果</button>${rows.map(r=>{
     const other=r.sourceOrderNo===no ? r.orderNo : r.sourceOrderNo;
     const label=r.sourceOrderNo===no ? '抵扣目标单' : '抵扣来源单';
-    const detail=r.kind==='跨单抵扣' ? `<small>${label} ${statementOrderLink(other,true)}</small>` : `<small>${statementReference(r)}</small>`;
+    const detail=r.kind==='跨单抵扣' || r.historyOnly ? `<small>${label} ${statementOrderLink(other,true)}</small>` : `<small>${statementReference(r)}</small>`;
     return `<div class="detail-row"><span><span>${esc(r.kind)}</span> ${money(r.amount)}${detail}</span><strong>${statementStatus(r)}</strong></div>`;
   }).join('')}</div>`;
 }
@@ -3487,7 +3492,7 @@ function financeStatementInScope(r) {
     o.orderNo===(r.orderNo || r.sourceOrderNo) && db.skus.some(s=>s.sku===o.sku && s.category===currentCategory)));
 }
 function financeStatementPanel(all=financeStatementRows()) {
-  const counts=new Map(), confirmed=new Set();
+  const counts=new Map(), offered=new Set();
   for (const r of all.filter(r=>r.reference && !r.internalReference && !r.duplicate)) {
     const ref=r.reference.trim().toLowerCase();
     counts.set(ref,(counts.get(ref) || 0)+1);
@@ -3506,9 +3511,14 @@ function financeStatementPanel(all=financeStatementRows()) {
           actions.push(button('duplicate',r,'标记重复登记'));
       }
       for (const e of r.reviews || []) {
-        if (e.orderNo!==r.orderNo || e.confirmation || confirmed.has(e.id) || all.some(x=>x.reviews?.some(v=>v.id===e.id) && x.issues.length)) continue;
-        confirmed.add(e.id);
-        actions.push(button('confirm',r,'确认往来账对账',e.id));
+        if (e.orderNo!==r.orderNo || r.historyOnly || e.reversal || offered.has(e.id)) continue;
+        if (e.action==='source' ? e.sourceOrderNo!==r.sourceOrderNo : e.key!==r.key) continue;
+        if (e.confirmation) {
+          if (['source','duplicate'].includes(e.action)) actions.push(button('reverse',r,'撤销原处理',e.id));
+        } else if (!all.some(x=>x.reviews?.some(v=>v.id===e.id && !v.reversal) && x.issues.length)) {
+          actions.push(button('confirm',r,'确认往来账对账',e.id));
+        }
+        offered.add(e.id);
       }
       return [esc(r.distributor),statementOrderLink(r.orderNo,false),statementOrderLink(r.sourceOrderNo,false),esc(r.kind),money(r.amount),
         statementReference(r),statementStatus(r),actions.join(' ')];
@@ -3516,9 +3526,10 @@ function financeStatementPanel(all=financeStatementRows()) {
 }
 function openStatementReview(button) {
   const {statementAction:action,no,key,review}=button.dataset;
-  const all=financeStatementRows(),r=all.find(x=>x.orderNo===no && x.key===key && (action!=='source' || !x.sourceOrderNo));
+  const all=financeStatementRows(),r=all.find(x=>x.orderNo===no && x.key===key && (review ? x.reviews?.some(e=>e.id===review && !e.reversal) :
+    action!=='source' || !x.sourceOrderNo));
   if (!r) return toast('账目已更新，请刷新后重新核对');
-  const caption={source:'补录抵扣来源',reference:'处理重复流水',duplicate:'标记重复登记',confirm:'确认往来账对账'}[action];
+  const caption={source:'补录抵扣来源',reference:'处理重复流水',duplicate:'标记重复登记',confirm:'确认往来账对账',reverse:'撤销原处理'}[action];
   let fields='';
   if (action==='source') {
     const sources=[...new Set((key==='restored' ? db.orders.filter(o=>o.cod && o.distributor===r.distributor).map(o=>o.orderNo) :
@@ -3528,7 +3539,9 @@ function openStatementReview(button) {
     fields=`<label>原登记流水<input disabled value="${esc(r.reference)}"></label><label>凭证上的正确流水号<input id="statement-reference"></label>`;
   }
   if (action!=='confirm') fields+='<label>凭证编号或档案索引<input id="statement-evidence" maxlength="250"></label><label>处理原因<textarea id="statement-reason" maxlength="500"></textarea></label>';
-  showDrawer('FINANCE',caption,`<div class="drawer-section"><h4>${esc(no)} · ${esc(r.kind)} · ${money(r.amount)}</h4>${statementReference(r)}${statementStatus(r)}</div>${fields}<div class="drawer-actions"><button class="approve" data-save-statement="${action}" data-no="${esc(no)}" data-key="${esc(key)}" data-review="${esc(review)}" data-original="${esc(r.reference || '')}" data-version="${serverVersion}" data-request="${crypto.randomUUID()}">${action==='confirm' ? '完成对账' : '保存修正'}</button></div>`);
+  const selected=review && r.reviews.find(e=>e.id===review);
+  const label=action==='confirm' ? '完成对账' : action==='reverse' ? '确认撤销原处理' : '保存修正';
+  showDrawer('FINANCE',caption,`<div class="drawer-section"><h4>${esc(no)} · ${esc(r.kind)} · ${money(selected ? selected.amount : r.amount)}</h4>${statementReference(r)}${statementStatus(selected ? {...r,reviews:[selected]} : r)}</div>${fields}<div class="drawer-actions"><button class="approve" data-save-statement="${action}" data-no="${esc(no)}" data-key="${esc(key)}" data-review="${esc(review)}" data-original="${esc(r.reference || '')}" data-version="${serverVersion}" data-request="${crypto.randomUUID()}">${label}</button></div>`);
 }
 async function saveStatementReview(button) {
   const d=button.dataset;

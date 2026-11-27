@@ -75,6 +75,21 @@ async function run(origin,password,root) {
     assert.equal(single.filter(r=>r.kind==='取消退款').length,1);
     assert.equal(single.find(r=>r.kind==='重复退款登记').state,'已对账');
     assert.equal(raw().orders.find(o=>o.orderNo==='DOUBLE-IMPORT').cancellationRefunds.length,2);
+    // The imported copy had been retained in place of the original. Reopen, then exclude the copy.
+    const undo=await request('reverse',{orderNo:'DOUBLE-IMPORT',reviewId:duplicate.requestId});
+    await finance(endpoint,undo);
+    let reopened=(await read()).state.distributorStatement.filter(r=>r.orderNo==='DOUBLE-IMPORT');
+    assert.equal(reopened.filter(r=>r.kind==='取消退款').length,2);
+    assert(reopened.every(r=>r.state==='待核对'));
+    await finance('orders/DOUBLE-IMPORT/actions/finance_cancel_reconcile',{},409);
+    const correctDuplicate=await request('duplicate',{orderNo:'DOUBLE-IMPORT',original:'BANK-SINGLE',key:'refund:0'});
+    await finance(endpoint,correctDuplicate);
+    await finance(endpoint,await request('confirm',{orderNo:'DOUBLE-IMPORT',reviewId:correctDuplicate.requestId}));
+    reopened=(await read()).state.distributorStatement.filter(r=>r.orderNo==='DOUBLE-IMPORT');
+    assert.equal(reopened.find(r=>r.kind==='取消退款').key,'refund:1');
+    assert.equal(reopened.find(r=>r.kind==='重复退款登记').key,'refund:0');
+    assert(reopened.filter(r=>r.key.startsWith('refund:')).every(r=>r.state==='已对账'));
+    assert.deepEqual(raw().orders.find(o=>o.orderNo==='DOUBLE-IMPORT').cancellationRefunds,[repeated,repeated]);
     const unbalanced=raw();
     unbalanced.orders.push({...base,orderNo:'SHORT',paidAmount:20,paymentReference:'IN-SHORT',cancellationRefundAmount:20,
       cancellationRefundedAmount:20,cancellationRefundReference:'OUT-SHORT',

@@ -26,7 +26,8 @@ const FinancialReporting = (() => {
         const limit = cancelled ? closedRemaining.get(source.orderNo) ?? n(source.cancellationAppliedOut) : held;
         const amount = money(Math.min(held,limit,n(entry.amount),unresolved));
         if (amount <= 0) continue;
-        (open ? allocations : convertedSources).push({orderNo:source.orderNo,shortfall,amount});
+        (open ? allocations : convertedSources).push({orderNo:source.orderNo,shortfall,amount,
+          ...(entry.statementReviewId ? {statementReviewId:entry.statementReviewId} : {})});
         available.set(key,money(held-amount));
         if (cancelled) closedRemaining.set(source.orderNo,money(limit-amount));
         unresolved = money(unresolved-amount);
@@ -74,10 +75,22 @@ const FinancialReporting = (() => {
     }
     return reference;
   }
+  function statementCorrections(history=[]) {
+    if (!history?.length) return [];
+    const confirmed=new Map(), reversed=new Map();
+    for (const e of history) {
+      if (e.action==='confirm') confirmed.set(e.reviewId,e);
+      if (e.action==='reverse') reversed.set(e.reviewId,e);
+    }
+    return history.filter(e=>['source','duplicate','reference'].includes(e.action)).map(e=>({
+      ...e,confirmation:confirmed.get(e.id),reversal:reversed.get(e.id)
+    }));
+  }
   function cancellationTransferEntries(h) {
+    const duplicates=statementCorrections(h.statementReviews).filter(e=>e.action==='duplicate' && !e.reversal);
     return originalCancellationTransfers(h).map((p,i)=>{
       const key='refund:'+i, reference=reviewedReference(h,key,p.reference);
-      const duplicate=(h.statementReviews || []).some(e=>e.action==='duplicate' && e.key===key && e.original===p.reference &&
+      const duplicate=duplicates.some(e=>e.key===key && e.original===reference &&
         e.amount===p.amount && e.method===p.method && e.voucher===p.voucher);
       return {key,duplicate,transfer:reference===p.reference ? p : {...p,originalReference:p.reference,reference}};
     });
@@ -147,8 +160,7 @@ const FinancialReporting = (() => {
     }
     const pendingReviews=new Set();
     for (const h of heads.values()) {
-      const history=h.statementReviews || [], completed=new Set(history.filter(e=>e.action==='confirm').map(e=>e.reviewId));
-      for (const e of history.filter(e=>e.action!=='confirm' && !completed.has(e.id))) {
+      for (const e of statementCorrections(h.statementReviews).filter(e=>!e.confirmation && !e.reversal)) {
         for (const no of [h.orderNo,e.sourceOrderNo,...(e.peers || []).map(p=>p.orderNo)]) if (no) pendingReviews.add(no);
       }
     }
@@ -240,7 +252,7 @@ const FinancialReporting = (() => {
             continue;
           }
           mapped=money(mapped+amount);
-          add('跨单抵扣',amount,state,{sourceOrderNo:source.orderNo,key});
+          add('跨单抵扣',amount,state,{sourceOrderNo:source.orderNo,key,...(a.statementReviewId ? {allocationReviewId:a.statementReviewId} : {})});
         }
         if (expected!==mapped) flag(no,'抵扣来源待核对');
         if (expected>mapped) add('跨单抵扣',money(expected-mapped),'待核对',{key});
@@ -274,22 +286,32 @@ const FinancialReporting = (() => {
       }
       if (checks.issues.has(no) && rows.length===start) add('账目核对',0,'待核对');
     }
-    const history=[...heads.values()].filter(h=>h.distributor===distributor).flatMap(h=>h.statementReviews || []);
-    const confirmations=new Map(history.filter(e=>e.action==='confirm').map(e=>[e.reviewId,e]));
+    const history=[...heads.values()].filter(h=>h.distributor===distributor).flatMap(h=>statementCorrections(h.statementReviews));
     for (const r of rows) {
       r.issues=[...new Set([...(checks.issues.get(r.orderNo) || []),...(checks.issues.get(r.sourceOrderNo) || [])])];
-      const reviews=history.filter(e=>e.action==='source' ? e.orderNo===r.orderNo && e.sourceOrderNo===r.sourceOrderNo &&
+      const reviews=history.filter(e=>e.action==='source' ? e.orderNo===r.orderNo && r.kind==='跨单抵扣' &&
+        (e.reversal || e.sourceOrderNo===r.sourceOrderNo && (r.allocationReviewId ? r.allocationReviewId===e.id :
+          !e.allocationField && (e.amount===r.amount || e.key!==r.key))) &&
         (e.key===r.key || e.key==='offset' && ['restored','converted'].includes(r.key)) :
-        ['reference','duplicate'].includes(e.action) && (e.orderNo===r.orderNo && e.key===r.key || (e.peers || []).some(p=>p.orderNo===r.orderNo && p.key===r.key)));
+        ['reference','duplicate'].includes(e.action) && (e.orderNo===r.orderNo && e.key===r.key ||
+          (e.peers || []).some(p=>p.orderNo===r.orderNo && p.key===r.key) ||
+          r.kind==='跨单抵扣' && r.orderNo && r.sourceOrderNo && [r.orderNo,r.sourceOrderNo].includes(e.orderNo)));
       if (reviews.length) {
         r.businessState=r.state;
-        r.reviews=reviews.map(e=>({...e,confirmation:confirmations.get(e.id)}));
-        r.state=r.reviews.every(e=>e.confirmation) ? '已对账' : '待对账';
+        r.reviews=reviews;
+        const active=reviews.filter(e=>!e.reversal);
+        if (active.length) r.state=active.every(e=>e.confirmation) ? '已对账' : '待对账';
         const last=reviews.filter(e=>e.orderNo===r.orderNo && e.key===r.key && e.action==='reference').at(-1);
         if (last && (last.reference!==r.reference || last.amount!==r.amount || last.voucher!==r.voucher || last.method!==r.method))
           r.issues.push('收付记录与修正依据不符');
       }
       if (r.issues.length) r.state='待核对';
+    }
+    // Keep the former source reachable without counting the withdrawn allocation as money.
+    for (const e of history.filter(e=>e.action==='source' && e.reversal)) {
+      if (heads.get(e.sourceOrderNo)?.distributor!==distributor) continue;
+      rows.push({kind:'抵扣修正历史',amount:0,state:'已撤销',date:heads.get(e.orderNo).date,orderNo:e.orderNo,
+        sourceOrderNo:e.sourceOrderNo,key:'reversed:'+e.id,reviews:[e],issues:[],historyOnly:true});
     }
     return rows.sort((a,b)=>String(b.date || '').localeCompare(String(a.date || '')) ||
       (b.orderNo || b.sourceOrderNo).localeCompare(a.orderNo || a.sourceOrderNo));
@@ -361,5 +383,5 @@ const FinancialReporting = (() => {
     out.profit=out.incomplete?null:money(paid.reduce((s,r)=>s+n(r.profit),0));
     return out;
   }
-  return {ruleVersion,records,totals,cancellationPlan,balanceReturnPlan,cancellationContext,cancellationLedger,cancellationTransfers,originalCancellationTransfers,reviewedReference,distributorStatement};
+  return {ruleVersion,records,totals,cancellationPlan,balanceReturnPlan,cancellationContext,cancellationLedger,cancellationTransfers,originalCancellationTransfers,reviewedReference,statementCorrections,distributorStatement};
 })();
