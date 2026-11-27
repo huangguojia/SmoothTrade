@@ -1,0 +1,2 @@
+# SmoothTrade
+make trade smoothtrade
