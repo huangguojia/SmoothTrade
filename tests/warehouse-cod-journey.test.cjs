@@ -1,8 +1,81 @@
 const assert = require('node:assert/strict');
 const {randomUUID} = require('node:crypto');
+const {join} = require('node:path');
+const {DatabaseSync} = require('node:sqlite');
 const {signIn,proof,runLocalSite} = require('./helpers/local-site.cjs');
 
-async function run(origin,password) {
+async function verifyArchivedRefunds(root,finance,source,target) {
+  const db=new DatabaseSync(join(root,'db','profitflow.db'));
+  const read=()=>JSON.parse(db.prepare('SELECT payload FROM business_state WHERE id=1').get().payload);
+  const save=state=>db.prepare('UPDATE app_state SET payload=?,version=version+1 WHERE id=1').run(JSON.stringify(state));
+  const head=(state,no)=>state.orders.find(o=>o.orderNo===no);
+  const confirm=(no,status)=>finance('orders/'+no+'/actions/finance_cancel_reconcile',{},status);
+  const reports=async()=>new Map((await finance('finance/records')).records.map(r=>[r.orderNo,r.cancellation]));
+  const posted=()=>db.prepare("SELECT id,order_no,detail FROM order_events WHERE action='cancel_refund' AND order_no IN (?,?) ORDER BY id").all(source,target);
+  try {
+    const originalEvents=posted(), archive=read();
+    for (const no of [source,target]) delete head(archive,no).cancellationFunding;
+    save(archive);
+    const initial=await reports();
+    assert.deepEqual(initial.get(source).appliedTo,[{orderNo:target,amount:20}]);
+    assert.deepEqual([initial.get(source).cash,initial.get(target).cash],[40,5]);
+    assert.deepEqual([initial.get(source).status,initial.get(target).status],['待对账','待对账']);
+
+    const duplicate=structuredClone(archive), second=head(duplicate,target);
+    second.cancellationRefunds[0].reference=' cn-1 ';
+    save(duplicate);
+    const conflicts=await reports();
+    for (const no of [source,target]) {
+      assert(conflicts.get(no).issues.includes('退款流水重复'));await confirm(no,409);
+    }
+    const mismatched=structuredClone(archive);
+    head(mismatched,source).cancellationRefunds[0].amount=8;
+    head(mismatched,source).cancellationRefunds[1].amount=12;
+    save(mismatched);
+    assert((await reports()).get(source).issues.includes('退款流水与登记记录不符'));
+    await confirm(source,409);
+    const wrongCash=structuredClone(archive);
+    head(wrongCash,target).paidAmount=25;
+    save(wrongCash);
+    assert((await reports()).get(target).issues.includes('原收款与取消记录不符'));await confirm(target,409);
+    const wrongReceipt=structuredClone(archive);
+    head(wrongReceipt,target).paymentReference='DIFFERENT-RECEIPT';
+    save(wrongReceipt);
+    assert((await reports()).get(target).issues.includes('原收款与取消记录不符'));await confirm(target,409);
+
+    const overclaimed=structuredClone(archive), extra=structuredClone(head(archive,target));
+    extra.orderNo+='-EXTRA';extra.paymentReference='EXTRA-IN';extra.cancellationRefundReference='EXTRA-OUT';
+    extra.cancellationRefunds[0].reference='EXTRA-OUT';
+    extra.cancellationFunding={cash:5,appliedOut:0,priorRefund:0,refund:25,restored:0,creditRefund:20,
+      allocations:[],convertedSources:[{orderNo:source,shortfall:false,amount:20}]};
+    overclaimed.orders.push(extra);save(overclaimed);
+    const over=await reports();
+    for (const no of [source,target,extra.orderNo]) {
+      assert(over.get(no).issues.includes('跨单抵扣金额不符'));await confirm(no,409);
+    }
+
+    save(archive);
+    const after=await confirm(source);
+    assert.equal(head(after.state,target).cancellationFunding.convertedSources[0].orderNo,source);
+    assert.equal(head(read(),target).cancellationFunding,undefined);
+    await Promise.all([confirm(target),confirm(target)]);await confirm(source);
+    const confirmations=db.prepare("SELECT order_no,detail FROM order_events WHERE action='finance_cancel_reconcile' AND order_no IN (?,?) ORDER BY id").all(source,target);
+    assert.deepEqual(confirmations.map(e=>e.order_no),[source,target]);
+    const [one,two]=confirmations.map(e=>JSON.parse(e.detail));
+    assert.deepEqual(one.appliedTo,[{orderNo:target,amount:20}]);
+    assert.deepEqual(two.convertedSources,[{orderNo:source,shortfall:false,amount:20}]);
+    assert.deepEqual([one,two].map(d=>d.receipts.map(p=>[p.method,p.reference,p.amount])),
+      [[['PayPal','IN-CANCEL-COD',40]],[['Bank Transfer','IN-CANCEL-MIXED',5]]]);
+    for (const d of [one,two]) assert(d.receipts[0].proofs[0].key);
+    assert.deepEqual([...one.transfers,...two.transfers].map(t=>[t.reference,t.amount,t.voucher]),
+      [['CN-1',7,'CN-1.pdf'],['CN-2',13,'CN-2.pdf'],['CN-3',25,'CN-3.pdf']]);
+    assert.deepEqual(posted(),originalEvents);
+    const final=await reports();
+    assert.deepEqual([final.get(source).status,final.get(target).status],['已对账','已对账']);
+  } finally {db.close();}
+}
+
+async function run(origin,password,root) {
   const [admin,ops,buyer,finance] = await Promise.all(['admin','operations','distributor','finance'].map(u=>signIn(origin,u,password)));
   const {state} = await admin('state'), customer=state.customers[0];
   const categories=['仓库','直发'], sku='WH', other='DIRECT', date=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'});
@@ -112,6 +185,7 @@ async function run(origin,password) {
   await ops(action(c,'cancel_refund'),payment(25,'CN-1'),409);
   await ops(action(c,'cancel_refund'),payment(25,'CN-3'));
   assert.equal(await available(),2);
+  await verifyArchivedRefunds(root,finance,b,c);
 
   // An open source is restored to its original order. A guarantee is collateral and has no cash receipt.
   const source=await create('OPEN-SOURCE',sku,1,50,50);

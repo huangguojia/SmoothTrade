@@ -44,8 +44,23 @@ assert.equal(ctx.F.cancellationLedger({...paid,cancellationRefunds:[transfer]}).
 for(const change of [{amount:17.999},{reference:' '},{method:' '},{voucher:''}]) {
   assert.equal(ctx.F.cancellationLedger({...paid,cancellationRefunds:[{...transfer,...change}]}).status,'待核对');
 }
+// Repeated header fields on SKU lines and the last-refund alias describe one transfer.
+const header={...paid,cancellationRefundReference:'REF-1',cancellationRefunds:[transfer]};
+const multi=ctx.F.cancellationContext([header,{...header,sku:'SECOND'}]);
+assert(!multi.issues.get(header.orderNo)?.has('退款流水重复'));
+const reused=ctx.F.cancellationContext([{...header,refundReference:' ref-1 '}]);
+assert(reused.issues.get(header.orderNo).has('退款流水重复'));
+const mismatchedAlias=ctx.F.cancellationContext([{...header,cancellationRefundReference:'ANOTHER'}]);
+assert(mismatchedAlias.issues.get(header.orderNo).has('退款流水与登记记录不符'));
 // Execute actual prepared SQL against SQLite, including repeated and stale rebuilds.
 const worker=fs.readFileSync('worker/index.js','utf8');vm.runInContext(worker.slice(worker.indexOf('async function loadCancellationEvidence'),worker.indexOf('async function api(')),ctx);
+ctx.orderMoney=n=>Math.round(n*100)/100;
+const earlier={...transfer,reference:'OLD',amount:7}, later={...transfer,reference:'FINAL',amount:13};
+const archived={cancellationRefundAmount:20,cancellationRefundedAmount:20,cancellationRefunds:[earlier,later]};
+const audit=[{before_state:'{}',detail:'取消退款 7；OLD'},{before_state:'{"cancellationRefundedAmount":7}',detail:JSON.stringify({...later,totalPaid:20,remaining:0})}];
+assert.equal(ctx.refundJournalMatches(archived,audit),true);
+assert.equal(ctx.refundJournalMatches(archived,audit.slice(1)),true);
+assert.equal(ctx.refundJournalMatches(archived,[audit[0],audit[0]]),false);
 const calls=[];const env={DB:{prepare(sql){return {sql,params:[],bind(...p){this.params=p;return this},async first(){return null},async run(){calls.push([this.sql,this.params]);return {}}}},async batch(items){calls.push(...items.map(x=>[x.sql,x.params]));}}};
 (async()=>{await ctx.syncFinancialRecords(env,{payload:JSON.stringify(state),version:2});await ctx.syncFinancialRecords(env,{payload:JSON.stringify({...state,orders:[{...base,logisticsFeeSnapshot:999}]}),version:1});
 fs.writeFileSync(require('node:path').join(require('node:os').tmpdir(),'finance-sql-test.json'),JSON.stringify({schema:fs.readFileSync('drizzle/0004_financial_reporting.sql','utf8'),calls}));

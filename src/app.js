@@ -3331,7 +3331,8 @@ function financeGroups(filter = () => true, cancelled = false) {
 function financeNumbers() {
   const groups=financeGroups(), records=financialRows(groups), f=FinancialReporting.totals(records);
   const ready=new Set(records.filter(r=>r.receiptsComplete).map(r=>r.orderNo));
-  const cancellations=financeGroups(o=>!o.financeCancellationReconciled && FinancialReporting.cancellationLedger(o)?.ready,true);
+  const cancellationChecks=FinancialReporting.cancellationContext(db.orders);
+  const cancellations=financeGroups(o=>!o.financeCancellationReconciled && FinancialReporting.cancellationLedger(o,cancellationChecks)?.ready,true);
   return {...f,groups,unreconciled:groups.filter(g=>ready.has(g[0].orderNo) && !g[0].financeReconciled && g[0].cancellationStatus!=="待运营审核").length+cancellations.length,revenue:f.receivable,shippingIncome:f.operation+f.logisticsCharge,shippingCost:f.logistics,
     refundLiability:groups.filter(g=>g[0].cod && ["待返款","运营已返款","返款异常"].includes(g[0].settlementStatus)).reduce((n,g)=>n+Math.max(0,codCalc(g).refund),0)};
 }
@@ -3403,8 +3404,9 @@ function financeReceiptPanel(compact = false) {
   );
 }
 function financeCancellationPanel() {
+  const checks=FinancialReporting.cancellationContext(db.orders);
   const rows=financeGroups(o=>!!o.cancellationStatus,true).map(([o])=>{
-    const ledger=FinancialReporting.cancellationLedger(o);
+    const ledger=FinancialReporting.cancellationLedger(o,checks);
     if (!ledger) return null;
     const detail=`<button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看明细</button>`;
     const confirm=ledger.ready && !o.financeCancellationReconciled ?
@@ -3412,7 +3414,7 @@ function financeCancellationPanel() {
     const credit=o.cancellationFunding;
     return [esc(o.orderNo),esc(o.distributor),money(ledger.cash),money(ledger.restored),money(ledger.converted),
       credit ? money(credit.guaranteeCreditReleased+credit.debtVoided) : "—",money(ledger.due),money(ledger.paid),money(ledger.remaining),
-      status(ledger.status,ledger.status==="已对账" ? "green" : "amber"),detail+confirm];
+      status(ledger.status,ledger.status==="已对账" ? "green" : "amber")+ledger.issues.map(reason=>`<small>${esc(reason)}</small>`).join(""),detail+confirm];
   }).filter(Boolean);
   return panel("取消退款对账","核对原收款、余额退回和退款流水",table(
     ["订单号","分销商","已核实收款","退回待返余额","转入现金退款的抵扣额","本次恢复授信","应退金额","累计已退","待退余额","财务对账","操作"],rows));
@@ -6867,18 +6869,21 @@ function refundNotePreview(o) {
   const note=String(o.refundNote);
   return `<small class="refund-note-preview"><span>返款说明</span>：<span data-i18n-raw>${esc(note.length > 70 ? note.slice(0,70)+"…" : note)}</span></small><button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看返款说明</button>`;
 }
-function cancellationRefundDetail(o) {
+function cancellationRefundDetail(o,context) {
   if (o.cancellationRefundAmount == null) return '';
   const paid=Number(o.cancellationRefundedAmount || 0), total=Number(o.cancellationRefundAmount);
-  const transfers=o.cancellationRefunds || (o.cancellationRefundReference ? [{amount:paid,method:o.cancellationRefundMethod,reference:o.cancellationRefundReference,voucher:o.cancellationRefundVoucher,note:o.cancellationRefundNote}] : []);
+  const ledger=FinancialReporting.cancellationLedger(o,context), transfers=FinancialReporting.cancellationTransfers(o);
   const row=(label,value)=>`<div class="detail-row"><span>${label}</span><strong>${value}</strong></div>`;
   const review=(by,when)=>[by,when].filter(Boolean).map(esc).join(" · ") || "—";
   const funding=o.cancellationFunding ? cancellationFundingRows(o.cancellationFunding) :
     o.cancellationRestoredBalance ? row("退回待返余额",money(o.cancellationRestoredBalance)) : "";
-  return [row("应退金额",money(total)),row("累计已退",money(paid)),row("待退余额",money(Math.max(0,roundMoney(total-paid)))),funding,
+  const receiptRows=(ledger?.receipts || []).map(p=>row(p.kind==="supplement" ? "补款流水号" : "原收款流水",
+    `${money(p.amount)}<small data-i18n-raw>${esc(p.method)} · ${esc(p.reference || "—")}</small>`));
+  return [row("应退金额",money(total)),row("累计已退",money(paid)),row("待退余额",money(Math.max(0,roundMoney(total-paid)))),funding,...receiptRows,
+    ...(ledger?.issues || []).map(reason=>row("待核对",esc(reason))),
     o.financeReconciled ? row("原收款已对账",review(o.financeReconciledBy,o.financeReconciledAt)) : "",
     o.financeCancellationReconciled ? row("取消退款已对账",review(o.financeCancellationReconciledBy,o.financeCancellationReconciledAt)) : "",
-    ...transfers.map(p=>row(`${esc(p.method)} · ${esc(p.reference)}<small>${esc(p.voucher || '')} ${esc(p.note || '')}</small>`,money(p.amount)))].join("");
+    ...transfers.map(p=>row(`<span data-i18n-raw>${esc(p.method)} · ${esc(p.reference)}</span><small>退款凭证 · ${esc(p.voucher || "—")}</small><small data-i18n-raw>${review(p.by,p.at)} ${esc(p.note || "")}</small>`,money(p.amount)))].join("");
 }
 function cancellationFundingRows(plan) {
   if (!plan) return "";
@@ -6966,7 +6971,7 @@ function openOrderDetail(orderNo) {
       .map(esc)
       .join("<br>"),
     cancellation = o.cancellationStatus
-      ? `<div class="drawer-section"><h4>取消订单流程</h4><div class="detail-row"><span>取消状态</span><strong>${esc(o.cancellationStatus)}</strong></div><div class="detail-row"><span>申请原因</span><strong>${esc(o.cancellationReason || "—")}</strong></div>${o.cancellationReviewNote ? `<div class="detail-row"><span>运营说明</span><strong>${esc(o.cancellationReviewNote)}</strong></div>` : ""}${cancellationRefundDetail(o)}</div>`
+      ? `<div class="drawer-section"><h4>取消订单流程</h4><div class="detail-row"><span>取消状态</span><strong>${esc(o.cancellationStatus)}</strong></div><div class="detail-row"><span>申请原因</span><strong>${esc(o.cancellationReason || "—")}</strong></div>${o.cancellationReviewNote ? `<div class="detail-row"><span>运营说明</span><strong>${esc(o.cancellationReviewNote)}</strong></div>` : ""}${cancellationRefundDetail(o,currentRole === "finance" ? FinancialReporting.cancellationContext(db.orders) : undefined)}</div>`
       : "";
   showDrawer(
     "ORDER DETAIL",

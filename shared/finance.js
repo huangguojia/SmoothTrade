@@ -1,10 +1,13 @@
 // Shared reporting rules. Source orders and payment/refund transactions are never rewritten.
 const FinancialReporting = (() => {
-  const ruleVersion = 162;
+  const ruleVersion = 163;
   const n = v => Number.isFinite(Number(v)) ? Number(v) : 0;
   const money = v => Math.round((n(v) + Number.EPSILON) * 100) / 100;
   const present = v => v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v));
   const voided = o => o.fulfillmentStatus === '已取消' || ['待退款','已取消','已退款'].includes(o.cancellationStatus) || ['取消待退款','已取消'].includes(o.orderStatus);
+  const closedBalanceSource = o => voided(o) ? n(o.cancellationAppliedOut)>0 :
+    ['运营已返款','分销商已确认'].includes(o.settlementStatus) && present(o.actualRefundAmount);
+  const referenceKey = value => String(value || '').trim().toLowerCase();
   const codReceived = h => !!h.cod && (['approved','approved_credit','cod_verified'].includes(h.paymentReview) ||
     (h.paymentStatus==='已付款' && h.guaranteeStatus!=='已担保' && !['代收待到账','待付款审核'].includes(h.settlementStatus)));
   function balanceReturnPlan(orders, h, amount) {
@@ -17,9 +20,7 @@ const FinancialReporting = (() => {
         const open = !voided(source) && (source.settlementStatus === '待返款' ||
           (source.refundSettledByBalance && source.settlementStatus === '无需返款'));
         const cancelled = voided(source);
-        const closed = cancelled ? n(source.cancellationAppliedOut)>0 :
-          ['运营已返款','分销商已确认'].includes(source.settlementStatus) && present(source.actualRefundAmount);
-        if (!open && !closed) continue;
+        if (!open && !closedBalanceSource(source)) continue;
         const key = JSON.stringify([source.orderNo,shortfall]);
         const held = available.get(key) ?? (shortfall ? n(source.codShortfallBalanceAppliedOut) : money(n(source.balanceAppliedOut)-n(source.codShortfallBalanceAppliedOut)));
         const limit = cancelled ? closedRemaining.get(source.orderNo) ?? n(source.cancellationAppliedOut) : held;
@@ -61,32 +62,109 @@ const FinancialReporting = (() => {
     return {...returned,cash,supplement:n(h.codShortfallPaid),appliedOut,priorRefund,guaranteeCreditReleased,debtVoided,
       refund:Math.max(0,money(cash+returned.creditRefund-appliedOut-priorRefund))};
   }
-  function cancellationLedger(h) {
+  function cancellationTransfers(h) {
+    return h.cancellationRefunds || (h.cancellationRefundReference ? [{amount:n(h.cancellationRefundedAmount),method:h.cancellationRefundMethod,
+      reference:h.cancellationRefundReference,voucher:h.cancellationRefundVoucher,note:h.cancellationRefundNote,
+      by:h.cancellationRefundedBy,at:h.cancellationRefundedAt}] : []);
+  }
+  function cancellationContext(orders) {
+    const heads=new Map(), issues=new Map(), appliedTo=new Map(), references=new Map();
+    for (const order of orders || []) if (!heads.has(order.orderNo)) heads.set(order.orderNo,order);
+    function flag(no,reason) {
+      if (!issues.has(no)) issues.set(no,new Set());
+      issues.get(no).add(reason);
+    }
+    function registerReference(reference,no) {
+      const key=referenceKey(reference);
+      if (!key) return;
+      if (references.has(key)) {
+        flag(no,'退款流水重复');
+        flag(references.get(key),'退款流水重复');
+      } else references.set(key,no);
+    }
+    for (const h of heads.values()) {
+      registerReference(h.refundReference,h.orderNo);
+      const transfers=cancellationTransfers(h);
+      for (const t of transfers) registerReference(t.reference,h.orderNo);
+      if (h.cancellationRefundReference && h.cancellationRefunds?.length) {
+        const latest=referenceKey(h.cancellationRefundReference), refs=transfers.map(t=>referenceKey(t.reference));
+        if (refs.at(-1)!==latest) flag(h.orderNo,'退款流水与登记记录不符');
+        if (!refs.includes(latest)) registerReference(latest,h.orderNo);
+      }
+      // A restored offset can be used again. Only outstanding offsets and conversions still claim the source.
+      const active=voided(h) ? [] : [...(h.refundBalanceSources || []),...(h.codShortfallBalanceSources || [])];
+      const converted=(voided(h) ? h.cancellationFunding?.convertedSources : h.guaranteeConvertedSources) || [];
+      for (const [entries,isConversion] of [[active,false],[converted,true]]) {
+        for (const use of entries) {
+          const source=heads.get(use?.orderNo), amount=Number(use?.amount);
+          if (!source?.cod || source.distributor!==h.distributor || source===h || !(amount>0 && money(amount)===amount) ||
+              (isConversion && !closedBalanceSource(source))) {
+            flag(h.orderNo,'抵扣来源待核对');
+            continue;
+          }
+          if (!appliedTo.has(source.orderNo)) appliedTo.set(source.orderNo,new Map());
+          const targets=appliedTo.get(source.orderNo);
+          targets.set(h.orderNo,money((targets.get(h.orderNo) || 0)+amount));
+        }
+      }
+    }
+    for (const source of heads.values()) {
+      const cancelled=voided(source), targets=appliedTo.get(source.orderNo);
+      if (!source.cod || (!cancelled && !targets)) continue;
+      const withheld=n(cancelled ? source.cancellationAppliedOut : source.balanceAppliedOut);
+      const total=money([...(targets?.values() || [])].reduce((s,amount)=>s+amount,0));
+      if (total>withheld || (cancelled && total!==withheld)) {
+        flag(source.orderNo,'跨单抵扣金额不符');
+        for (const no of targets?.keys() || []) flag(no,'跨单抵扣金额不符');
+      }
+    }
+    return {issues,appliedTo};
+  }
+  function cancellationReceipts(h,cash,supplement) {
+    const receipts=[];
+    if (cash>supplement) {
+      const proofs=h.paymentProofs?.length ? h.paymentProofs : [{key:h.paymentProofKey,name:h.paymentProof}];
+      receipts.push({kind:'payment',amount:money(cash-supplement),method:(h.cod ? h.collectionMethod : '') || h.paymentMethod || '',
+        reference:h.paymentReference || h.settlementRecordId || '',proofs:proofs.filter(p=>p.key || p.name).map(p=>({key:p.key || '',name:p.name || ''}))});
+    }
+    if (supplement>0) receipts.push({kind:'supplement',amount:supplement,method:h.supplementMethod || '',
+      reference:h.supplementReference || '',proofs:h.supplementProofKey || h.supplementProof ? [{key:h.supplementProofKey || '',name:h.supplementProof || ''}] : []});
+    return receipts;
+  }
+  function cancellationLedger(h,context) {
     if (!['待退款','已取消','已退款'].includes(h.cancellationStatus)) return null;
     const plan=h.cancellationFunding;
     const due=n(h.cancellationRefundAmount), paid=n(h.cancellationRefundedAmount);
-    const transfers=h.cancellationRefunds || (h.cancellationRefundReference ? [{amount:paid,method:h.cancellationRefundMethod,
-      reference:h.cancellationRefundReference,voucher:h.cancellationRefundVoucher,note:h.cancellationRefundNote}] : []);
+    const transfers=cancellationTransfers(h), issues=[...(context?.issues.get(h.orderNo) || [])];
+    if (h.cancellationAuditIssue && !issues.includes(h.cancellationAuditIssue)) issues.push(h.cancellationAuditIssue);
     const restored=n(h.cancellationRestoredBalance), converted=n(h.cancellationCreditRefund), appliedOut=n(h.cancellationAppliedOut);
     const cash=plan?.cash ?? verifiedCancellationCash(h), priorRefund=plan?.priorRefund ?? n(h.actualRefundAmount);
+    const supplement=plan?.supplement ?? n(h.codShortfallPaid);
+    const verified=h.cod ? codReceived(h) && present(h.collectionAmount) :
+      present(h.verifiedCashAmount) || (present(h.paidAmount) && (h.paymentReview==='approved' || h.paymentStatus==='已付款'));
+    if ((supplement<0 || supplement>cash || (verified && (cash!==verifiedCancellationCash(h) || supplement!==n(h.codShortfallPaid)))) &&
+        !issues.includes('原收款与取消记录不符')) issues.push('原收款与取消记录不符');
+    const receipts=cancellationReceipts(h,cash,supplement);
     const totalTransferred=money(transfers.reduce((sum,t)=>sum+n(t.amount),0));
-    const references=new Set(transfers.map(t=>String(t.reference || '').trim().toLowerCase()));
+    const references=new Set(transfers.map(t=>referenceKey(t.reference)));
     const sum=entries=>money((entries || []).reduce((s,a)=>s+n(a.amount),0));
     const fundingMatches=!plan || (plan.refund===due && plan.restored===restored && plan.creditRefund===converted &&
       plan.appliedOut===appliedOut && sum(plan.allocations)===restored && sum(plan.convertedSources)===converted && !plan.unresolved);
     const fundsReleased=!n(h.refundBalanceUsed) && !n(h.creditDebt) && !n(h.guaranteeCreditUsed) && !n(h.guaranteeBalanceUsed) && h.guaranteeStatus!=='已担保';
-    const balanced=fundingMatches && fundsReleased && present(h.cancellationRefundAmount) && due===money(cash+converted-appliedOut-priorRefund) &&
+    const balanced=!issues.length && fundingMatches && fundsReleased && present(h.cancellationRefundAmount) && due===money(cash+converted-appliedOut-priorRefund) &&
       paid>=0 && paid<=due && paid===totalTransferred && references.size===transfers.length &&
       transfers.every(t=>n(t.amount)>0 && n(t.amount)===money(t.amount) &&
         [t.method,t.reference,t.voucher].every(value=>String(value || '').trim()));
     const legacyBalanceUnverified=!plan && (restored>0 || converted>0 || h.guaranteeStatus || h.codShortfallMode==='credit');
     const ready=balanced && !legacyBalanceUnverified && paid===due &&
       (due>0 ? h.cancellationStatus==='已退款' : h.cancellationStatus==='已取消');
-    return {cash,due,paid,remaining:money(due-paid),restored,converted,priorRefund,appliedOut,transfers,ready,
+    const appliedTo=Array.from(context?.appliedTo.get(h.orderNo) || [],([orderNo,amount])=>({orderNo,amount}));
+    return {cash,due,paid,remaining:money(due-paid),restored,converted,priorRefund,appliedOut,appliedTo,receipts,transfers,issues,ready,
       status:h.financeCancellationReconciled && ready ? '已对账' : !balanced || legacyBalanceUnverified ? '待核对' : ready ? '待对账' : '待退款'};
   }
   function records(state) {
     const groups = new Map();
+    const cancellationChecks=cancellationContext(state.orders);
     for (const o of state.orders || []) {
       const key = JSON.stringify([o.distributor,o.orderNo]);
       if (!groups.has(key)) groups.set(key, []);
@@ -133,7 +211,7 @@ const FinancialReporting = (() => {
       const incomplete=costRecognized && issues.some(x=>/^(缺少采购价|缺少采购汇率|不支持采购币种)/.test(x));
       if(!costRecognized){issues.length=0;issues.push('未付款，不计成本及利润');}
       return {orderNo:h.orderNo,distributor:h.distributor,date:h.date,eligible,costRecognized,receiptsComplete,ruleVersion,
-        cashReceived:money(cash),balanceSettled:offsets,...(voided(h) ? {cancellation:cancellationLedger(h)} : {}),
+        cashReceived:money(cash),balanceSettled:offsets,...(voided(h) ? {cancellation:cancellationLedger(h,cancellationChecks)} : {}),
         products,operation,logisticsCharge,feeIncome:fee,receivable,settled,remaining,
         productCost,logistics:costRecognized?logistics:0,fees:costRecognized?fee:0,totalCost:costRecognized?money(productCost+logistics+fee):0,
         profit:!costRecognized||incomplete?null:money(receivable-productCost-logistics-fee),incomplete,
@@ -151,5 +229,5 @@ const FinancialReporting = (() => {
     out.profit=out.incomplete?null:money(paid.reduce((s,r)=>s+n(r.profit),0));
     return out;
   }
-  return {ruleVersion,records,totals,cancellationPlan,balanceReturnPlan,cancellationLedger};
+  return {ruleVersion,records,totals,cancellationPlan,balanceReturnPlan,cancellationContext,cancellationLedger,cancellationTransfers};
 })();

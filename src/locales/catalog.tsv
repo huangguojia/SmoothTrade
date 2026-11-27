@@ -1203,6 +1203,11 @@ SKU / 名称 / 规格 / 分类	SKU / name / specification / classification	SKU /
 本次恢复授信	Credit restored on cancellation	Crédito restituido en la cancelación
 取消退款已对账	Cancellation refund reconciled	Reembolso de cancelación conciliado
 原收款已对账	Original receipt reconciled	Cobro original conciliado
+原收款流水	Original payment reference	Referencia del cobro original
+退款流水重复	Duplicate payout reference	Referencia de reembolso duplicada
+跨单抵扣金额不符	Cross-order offsets do not match	Los saldos aplicados entre pedidos no coinciden
+原收款与取消记录不符	Receipt amount differs from the cancellation record	El cobro no coincide con el registro de cancelación
+退款流水与登记记录不符	Refund transfers differ from the audit log	Los reembolsos no coinciden con el registro de auditoría
 转入关联单现金退款	Included in the linked order’s cash refund	Incluido en el reembolso en efectivo del pedido vinculado
 其中已核实补款	Verified top-up included	Pago adicional verificado incluido
 退回原单	Restored to source order	Restituido al pedido de origen
