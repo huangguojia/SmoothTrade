@@ -410,7 +410,7 @@ const FinancialReporting = (() => {
         const linked=money(lines.reduce((sum,r)=>sum+r.amount,0));
         const state=e.reversal ? '已撤销' : !lines.length || linked!==e.amount || lines.some(r=>r.issues.length) ? '待核对' :
           e.confirmation ? '已对账' : '待对账';
-        parts.push({id:e.id,sourceOrderNo:e.sourceOrderNo,amount:e.amount,beforeAmount:e.beforeAmount,remaining:e.remaining,
+        parts.push({id:e.id,replacesReviewId:e.replacesReviewId,sourceOrderNo:e.sourceOrderNo,amount:e.amount,beforeAmount:e.beforeAmount,remaining:e.remaining,
           evidence:e.evidence,reason:e.reason,by:e.by,at:e.at,confirmation:e.confirmation,reversal:e.reversal,state});
         if (state==='已对账') confirmed=money(confirmed+linked);
         else if (!e.reversal) pending=money(pending+linked);
@@ -420,9 +420,9 @@ const FinancialReporting = (() => {
       return progress;
     }
     for (const r of rows) {
-      const id=r.gapId || (r.historyOnly ? r.reviews.at(-1).id : byId.get(r.allocationReviewId)?.replacesReviewId);
-      const root=byId.get(id);
-      if (root?.reversal?.tracksGap) r.gapProgress=progressFor(root);
+      // The first withdrawal in this explicit lineage owns the group's history. The actionable gapId stays on its installment.
+      const root=r.reviews?.find(e=>e.action==='source' && e.reversal?.tracksGap);
+      if (root) r.gapProgress=progressFor(root);
     }
     return rows.sort((a,b)=>String(b.date || '').localeCompare(String(a.date || '')) ||
       (b.orderNo || b.sourceOrderNo).localeCompare(a.orderNo || a.sourceOrderNo));

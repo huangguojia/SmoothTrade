@@ -3334,12 +3334,18 @@ function statementReference(r) {
 }
 function statementGapProgress(g,inDrawer) {
   if (!g) return '';
-  const parts=g.parts.map(p=>`<div><small>${statementOrderLink(p.sourceOrderNo,inDrawer)} · ${money(p.amount)} · ${esc(p.state)}</small>
+  const byId=new Map(g.parts.map(p=>[p.id,p]));
+  const parts=g.parts.map(p=>{
+    const previous=byId.get(p.replacesReviewId);
+    return `<div><small>${statementOrderLink(p.sourceOrderNo,inDrawer)} · ${money(p.amount)} · ${esc(p.state)}</small>
+    ${previous ? '<small>替代已撤销补录 · '+statementOrderLink(previous.sourceOrderNo,inDrawer)+' · '+esc(previous.evidence)+'</small>' : ''}
     <small>补录前后差额 · ${money(p.beforeAmount)} → ${money(p.remaining)}</small>
     <small>依据 · ${esc(p.evidence)} · ${esc(p.reason)}</small><small>${esc(p.by)} · ${esc(p.at)}</small>
     ${p.confirmation ? '<small>对账确认 · '+esc(p.confirmation.by)+' · '+esc(p.confirmation.at)+'</small>' : ''}
-    ${p.reversal ? '<small>撤销依据 · '+esc(p.reversal.evidence)+' · '+esc(p.reversal.reason)+' · '+esc(p.reversal.by)+' · '+esc(p.reversal.at)+'</small>' : ''}</div>`).join('');
+    ${p.reversal ? '<small>撤销依据 · '+esc(p.reversal.evidence)+' · '+esc(p.reversal.reason)+' · '+esc(p.reversal.by)+' · '+esc(p.reversal.at)+'</small>' : ''}</div>`;
+  }).join('');
   return `<details class="statement-progress" data-statement-gap="${esc(g.id)}"><summary>原抵扣修正进度 · ${esc(g.sourceOrderNo)} · ${money(g.amount)}</summary>
+    <small>抵扣来源单 ${statementOrderLink(g.sourceOrderNo,inDrawer)}</small>
     <small>待补录 ${money(g.remaining)} · 待确认 ${money(g.pending)} · 已对账 ${money(g.confirmed)}</small>${parts}</details>`;
 }
 function statementStatus(r,inDrawer=false) {
@@ -3371,7 +3377,16 @@ function distributorStatementDetail(no) {
   const archived=db.distributorStatement.filter(r=>r.historyOnly && !rows.includes(r) && targets.has(r.orderNo) &&
     r.reviews.some(e=>!e.reversal?.tracksGap));
   const targetHistory=archived.map(r=>`<div class="detail-row"><span>目标单修正历史 ${statementOrderLink(r.orderNo,true)}</span><strong>${statementStatus(r)}</strong></div>`).join('');
-  const endpoints=new Set([no,...rows.filter(r=>r.kind==='跨单抵扣' || r.historyOnly).flatMap(r=>[r.sourceOrderNo,r.orderNo]).filter(Boolean)]);
+  const endpoints=new Set([no]);
+  for (const r of rows) {
+    if (r.kind!=='跨单抵扣' && !r.historyOnly) continue;
+    if (r.orderNo) endpoints.add(r.orderNo);
+    if (r.sourceOrderNo) endpoints.add(r.sourceOrderNo);
+    if (r.gapProgress) {
+      endpoints.add(r.gapProgress.sourceOrderNo);
+      for (const part of r.gapProgress.parts) endpoints.add(part.sourceOrderNo);
+    }
+  }
   const summaries=statementBalanceSummaries(endpoints,db.distributorStatement);
   return `<div class="drawer-section"><h4>分销商往来账</h4><button class="action-button secondary" data-reload-statement="${esc(no)}">刷新对账结果</button>${summaries}${rows.map(r=>{
     const other=r.sourceOrderNo===no ? r.orderNo : r.sourceOrderNo;

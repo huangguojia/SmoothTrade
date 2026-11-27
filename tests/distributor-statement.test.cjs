@@ -1,16 +1,7 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const vm = require('node:vm');
-
-const ctx=vm.createContext({structuredClone});
-const finance=fs.readFileSync('shared/finance.js','utf8');
-const worker=fs.readFileSync('worker/index.js','utf8').split('export default {')[0];
-vm.runInContext(finance+'\n'+worker.replace('__HTML__','""').replace('__CSS__','""').replace('__APP__','""'),ctx);
-const app=fs.readFileSync('src/app.js','utf8');
-vm.runInContext(app.slice(app.indexOf('function orderCharges('),app.indexOf('function refundableBalance(')),ctx);
-vm.runInContext(app.slice(app.indexOf('function statementOrderLink('),app.indexOf('function distributorAccountPage(')),ctx);
-Object.assign(ctx,{currentRole:'distributor',inPeriod:()=>true,esc:String,money:n=>'$'+n.toFixed(2),status:String,
-  distributorHeader:String,panel:(_title,_desc,body)=>body,table:(_headers,rows)=>rows.flat().join(' ')});
+const {app,statementView}=require('./helpers/statement-view.cjs');
+const ctx=statementView();
 
 const source={orderNo:'S',distributor:'Buyer',date:'2026-11-27',cod:true,collectionAmount:40,
   collectionMethod:'PayPal',paymentReview:'approved',paymentReference:'BANK-IN',balanceAppliedOut:20};
