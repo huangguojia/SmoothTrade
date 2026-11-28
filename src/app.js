@@ -4503,7 +4503,7 @@ function renderRole(role, page = 0) {
           ? financeViews[page]()
           : adminViews[page]();
   if(role==='operations'&&page!==9)setTimeout(prefetchSupplierOperations,0);
-  if(['supplier','operations','finance'].includes(role)&&!byId('settlement-content'))setTimeout(prefetchSettlements,0);
+  if(['supplier','operations','finance'].includes(role)&&!byId('settlement-content')&&!byId('settlement-bill-list'))setTimeout(prefetchSettlements,0);
   if (
     role !== "distributor" &&
     ((role === "operations" && page === 1) ||
@@ -6414,7 +6414,7 @@ async function withFeedback(button, fn, opts = {}) {
 }
 async function logout(message = "") {
   skuCatalog=null;skuSupplierFilter="";
-  closeDrawer();resetSettlementCache();resetSupplierResources();supplierCache={accounts:[],tasks:[]};supplierProducts=[];supplierSkuBindingRows=[];supplierFinanceRecords=[];supplierFinanceReview=false;
+  closeDrawer();resetSettlementCache();resetSupplierResources();supplierCache={accounts:[],tasks:[]};supplierProducts=[];supplierSkuBindingRows=[];supplierFinanceRecords=[];
   customerQuoteDraft = null;
   historySelected=null;historyTrialPending=null;historySaveIds.clear();historyState={query:"",before:null,stack:[],next:null};
   try {

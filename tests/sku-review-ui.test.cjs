@@ -19,7 +19,7 @@ const exec=s=>vm.runInContext(s,ui);
   ui.supplierRequest=()=>new Promise(resolve=>{resolveCatalog=resolve;});
   const fulfillment=ui.supplierOperationsPage(),admin=ui.supplierAdminPage();
   assert(!/data-page="6"|data-legacy-inventory|data-supplier-prices|data-supplier-bindings/.test(fulfillment));
-  assert.match(fulfillment,/data-shipping-rules/);assert.match(admin,/data-supplier-bindings/);assert(!admin.includes('data-supplier-prices'));
+  assert.doesNotMatch(fulfillment,/data-shipping-rules|货款核对/);assert.match(admin,/data-shipping-rules/);assert.match(admin,/data-supplier-bindings/);assert(!admin.includes('data-supplier-prices'));
   const row={items:[],shortages:[],orderNo:'OLD',route:'legacy'};
   assert.match(ui.fulfillmentTableRow(row,false),/data-legacy-inventory="OLD"/);
   assert(!ui.fulfillmentTableRow({...row,route:'supplier'},false).includes('data-legacy-inventory'));

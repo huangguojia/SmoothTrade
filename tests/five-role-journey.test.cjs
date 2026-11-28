@@ -23,8 +23,8 @@ async function trade(origin, password,supplierType) {
     originPrices:{[dispatchOrigin]:{currency:'USD',unitPrice:8,version:0},[otherOrigin]:{currency:'USD',unitPrice:55,version:0}}});
   await ops('suppliers/sku-requests/'+priceRequest+'/review',{decision:'approve',customerPrice:15});
   const price = {sku, supplierId, currency:'USD', origin:dispatchOrigin, version:0};
-  await ops('suppliers/prices', {...price, kind:'shipping', shipping:3});
-  await ops('suppliers/prices', {...price, origin:otherOrigin, currency:'USD', kind:'shipping', shipping:22});
+  await admin('suppliers/shipping-rates', {...price, shipping:3});
+  await admin('suppliers/shipping-rates', {...price, origin:otherOrigin, currency:'USD', shipping:22});
 
   const date = new Date().toLocaleDateString('sv-SE', {timeZone:'Asia/Shanghai'});
   const {state:catalog} = await buyer('state');
@@ -76,7 +76,11 @@ async function trade(origin, password,supplierType) {
   const {records:bills} = await supplier('suppliers/finance');
   const bill = bills.find(b => b.taskId === task.id).bill;
   assert.equal(bill.origin,dispatchOrigin);assert.equal(bill.total_cents,1900);
+  assert.equal(bills.find(b=>b.taskId===task.id).status,'待供应商核对','分销商付款通过后，供应商仍须核对本方应收');
   await supplier('suppliers/finance/' + task.id, {action:'acknowledge', version:bill.version});
+  const payable=(await ops('suppliers/finance')).records.find(r=>r.taskId===task.id);
+  assert.equal(payable.status,'已确认','锁价账单双方无差异时无需重复审核');assert.equal(payable.payment,null);
+  assert.equal(line(await buyer('state')).paymentStatus,released.paymentStatus);
   const beforeShipping = await supplier('supplier-settlements');
   assert(!beforeShipping.available.some(r => r.orderNo === orderNo));
   const shipping={action:'ship',version:(await tasks())[0].version,carrier:'UPS',trackingNo:'TEST-FLOW-01'};

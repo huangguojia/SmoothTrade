@@ -1445,3 +1445,10 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 商品币种	Product currency	Moneda del producto
 沿用原币种	Keep current currency	Conservar la moneda actual
 该发货地点尚未定价，请在 SKU 管理中编辑对应采购价	Set the purchase price for this shipping origin in SKU management	Define el precio para este origen en Gestión de SKU
+应付货款核对	Supplier payable reconciliation	Conciliación de cuentas por pagar a proveedores
+按供应商和订单核对平台应付货款，处理货款差异和缺少计价依据的历史账单。	Review payables by supplier and order, resolve discrepancies and verify historical bills missing pricing evidence.	Revisa los importes por proveedor y pedido, resuelve discrepancias y verifica facturas históricas sin base de precio.
+正在读取供应商应付账单…	Loading supplier payables…	Cargando facturas de proveedores…
+仅管理员可管理供应商运费规则	Only administrators can manage supplier shipping rates	Solo los administradores pueden gestionar las tarifas de envío de los proveedores
+请先在供应商管理中新增供应商。	Add a supplier in Supplier management first.	Añade primero un proveedor en Gestión de proveedores.
+请联系管理员在供应商管理中设置与采购价币种一致的运费	Ask an administrator to set freight in the purchase price currency in Supplier management	Pide al administrador que configure el flete en la moneda de compra en Gestión de proveedores
+运费未设置，请联系管理员在供应商管理中配置	Shipping rate missing. Ask an administrator to configure it in Supplier management.	Falta la tarifa de envío. Pide al administrador que la configure en Gestión de proveedores.

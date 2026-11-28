@@ -47,7 +47,7 @@ async function supplierPricesApi(req,env,u,url,state){
  const prices=(await env.DB.prepare('SELECT * FROM supplier_purchase_prices').all()).results||[],shippingRates=(await env.DB.prepare('SELECT * FROM supplier_shipping_rates').all()).results||[];
  if(req.method==='GET')return json({products:catalog.map(s=>({...s,shippingRates:shippingRates.filter(r=>r.supplier_id===s.supplierId),prices:prices.filter(p=>p.sku===s.sku&&p.supplier_id===s.supplierId)}))});
  if(req.method!=='POST')return json({error:'不支持的操作'},404);
- const b=await req.json();if(b.kind==='shipping')return supplierShippingRateUpdate(env,u,b,catalog);
+ const b=await req.json();if(b.kind==='shipping')return supplierShippingRateUpdate(env,u,b);
  const product=catalog.find(s=>s.sku===b.sku&&s.supplierId===b.supplierId);if(!product)return json({error:'SKU 不存在或无权维护'},403);
  if(!['国内发货','国外发货'].includes(b.origin)||!['CNY','USD'].includes(b.currency)||!Number.isInteger(b.version)||b.version<0)return json({error:'价格参数无效'},422);
  let cents;try{cents=supplierBillMoney(b.unitPrice);}catch(e){return json({error:e.message},422);}
@@ -82,8 +82,18 @@ async function backfillSupplierBills(env,state,row,tasks){
  }
 }
 
-async function supplierShippingRateUpdate(env,u,b,catalog){
- if(!catalog.some(p=>p.supplierId===b.supplierId))return json({error:'无权维护该供应商运费'},403);
+async function supplierShippingRatesApi(req,env,u){
+ if(u.role!=='admin')return json({error:'仅管理员可管理供应商运费规则'},403);
+ if(req.method==='POST')return supplierShippingRateUpdate(env,u,await req.json());
+ if(req.method!=='GET')return json({error:'不支持的操作'},405);
+ const accounts=await env.DB.prepare('SELECT id,name FROM supplier_accounts ORDER BY name,id').all();
+ const rates=await env.DB.prepare('SELECT supplier_id,origin,currency,shipping_cents,version FROM supplier_shipping_rates').all();
+ return json({suppliers:accounts.results.map(a=>({supplierId:a.id,supplierName:a.name,shippingRates:rates.results.filter(r=>r.supplier_id===a.id)}))});
+}
+async function supplierShippingRateUpdate(env,u,b){
+ if(u.role!=='admin')return json({error:'仅管理员可管理供应商运费规则'},403);
+ if(typeof b.supplierId!=='string'||!await env.DB.prepare('SELECT id FROM supplier_accounts WHERE id=?').bind(b.supplierId).first())
+   return json({error:'供应商不存在'},404);
  if(!['国内发货','国外发货'].includes(b.origin)||!['CNY','USD'].includes(b.currency)||!Number.isInteger(b.version)||b.version<0)return json({error:'运费参数无效'},422);
  let cents;try{cents=supplierBillMoney(b.shipping);}catch(e){return json({error:e.message},422);}
  const stamp=new Date().toISOString(),token=crypto.randomUUID(),actor=u.username+':'+token;
