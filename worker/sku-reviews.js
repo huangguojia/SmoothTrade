@@ -64,7 +64,7 @@ async function submitSkuRequest(req,env,u,state,version) {
   const classifications=[...new Set((Array.isArray(b.classifications)?b.classifications:String(b.classifications||'').split(/[、,，;；|]/)).map(s=>String(s).trim()).filter(Boolean))];
   if(!name||name.length>200||!(state.categories||[]).includes(category)||!['USD','CNY'].includes(currency)||
      (original && original.currency!==currency)||!Number.isFinite(price)||price<0||specType.length>80||
-     classifications.length>10||classifications.some(s=>s.length>40))return json({error:'请核对名称、品类、采购价、币种和规格分类'},422);
+     classifications.length>10||classifications.some(s=>s.length>40))return json({error:'请核对名称、品类、供货价、币种和规格分类'},422);
   const proposed={name,category,currency,supplyPrice:price,specType,classifications};
   if(original && !file && Object.keys(proposed).every(k=>JSON.stringify(proposed[k])===JSON.stringify(original[k])))
     return json({error:'商品资料没有变化'},422);

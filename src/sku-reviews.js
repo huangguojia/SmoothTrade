@@ -1,5 +1,5 @@
 const skuRequestPath='suppliers/sku-requests';
-const skuReviewLabels={name:'产品名称',category:'品类',currency:'币种',supplyPrice:'采购价',specType:'规格类型',classifications:'分类'};
+const skuReviewLabels={name:'产品名称',category:'品类',currency:'币种',supplyPrice:'供货价',specType:'规格类型',classifications:'分类'};
 let skuRequestRows=[],skuProposalBase=null;
 
 async function loadOperationsSkuStock(catalog){
@@ -45,7 +45,7 @@ async function openSkuProposal(code='',retry=null){
     '<label>产品名称<input name="name" maxlength="200" required value="'+esc(value.name||'')+'"></label>'+
     '<div class="payment-amounts"><label>品类<select name="category" required><option value="">请选择</option>'+categories.map(c=>'<option value="'+esc(c)+'" '+(value.category===c?'selected':'')+'>'+esc(c)+'</option>').join('')+'</select></label>'+
     '<label>币种<select name="currency" '+(p?'disabled':'')+'>'+['USD','CNY'].map(c=>'<option value="'+c+'" '+(value.currency===c?'selected':'')+'>'+c+'</option>').join('')+'</select></label></div>'+
-    '<label>采购价<input name="supplyPrice" type="number" min="0" step="0.01" required value="'+esc(value.supplyPrice??'')+'"></label>'+
+    '<label>供货价<input name="supplyPrice" type="number" min="0" step="0.01" required value="'+esc(value.supplyPrice??'')+'"></label>'+
     '<label>规格类型<input name="specType" maxlength="80" value="'+esc(value.specType||'')+'"></label>'+
     '<label>分类<input name="classifications" maxlength="410" placeholder="多个分类用顿号分隔" value="'+esc((value.classifications||[]).join('、'))+'"></label>'+
     '<label>产品主图（选填）<input name="image" type="file" accept="image/jpeg,image/png,image/webp"></label>'+
@@ -84,7 +84,7 @@ function prepareSupplierSkuRows(sheet,products,categories,pending){
     const sku=text(fields.sku).toUpperCase(),base=own.get(sku),image=sheet.images.get(sku);
     const request={kind:base?'edit':'create',sku,name:text(fields.name)||base?.name||'',
       category:text(fields.category)||base?.category||'',currency:text(fields.currency).toUpperCase()||base?.currency||'',
-      supplyPrice:text(fields.channel1)===''?(base?.supplyPrice??null):Number(fields.channel1),
+      supplyPrice:text(fields.supplyPrice)===''?(base?.supplyPrice??null):Number(fields.supplyPrice),
       specType:text(fields.specType)||base?.specType||'',
       classifications:text(fields.classifications)?[...new Set(text(fields.classifications).split(/[、,，;；|]/).map(s=>s.trim()).filter(Boolean))]:(base?.classifications||[])};
     if(base)request.expected=skuProposalExpected(base);
@@ -92,12 +92,12 @@ function prepareSupplierSkuRows(sheet,products,categories,pending){
     if(!sku||sku.length>100||/[<>&"'\x00-\x1f]/.test(sku))error='请填写有效的 SKU 编码';
     else if(counts.get(sku)>1)error='表内编码重复';
     else if(pending.has(sku))error='此 SKU 已有待审核申请';
-    else if(text(fields.customerPrice)||text(fields.lowStock)||Object.keys(raw).some(k=>['库存','供应商','默认分销价','availableqty','supplierid'].includes(normalizedHeader(k))&&text(raw[k])))error='供应商模板只接受商品资料，请移除平台价格、库存或供货方的填写值';
+    else if(text(fields.customerPrice)||text(fields.lowStock)||Object.keys(raw).some(k=>['库存','供应商','availableqty','supplierid'].includes(normalizedHeader(k))&&text(raw[k])))error='供应商模板只接受商品资料，请移除平台价格、库存或供货方的填写值';
     else if(!image&&Object.keys(raw).some(k=>['产品图片','图片','productimage','image'].includes(normalizedHeader(k))&&text(raw[k])))error='主图请嵌入 XLSX 的产品图片列';
     else if(!request.name||request.name.length>200)error='产品名称必填，最多 200 个字符';
     else if(!categories.includes(request.category))error='请填写已有品类';
     else if(!['USD','CNY'].includes(request.currency)||base&&base.currency!==request.currency)error='新品币种限 USD 或 CNY，已有 SKU 须保留原币种';
-    else if(!Number.isFinite(request.supplyPrice)||request.supplyPrice<0)error='请填写有效的非负采购价';
+    else if(!Number.isFinite(request.supplyPrice)||request.supplyPrice<0)error='请填写有效的非负供货价';
     else if(request.specType.length>80||request.classifications.length>10||request.classifications.some(s=>s.length>40))error='规格最多 80 字，分类最多 10 个、每个最多 40 字';
     else if(base&&!image&&Object.keys(skuReviewLabels).every(k=>JSON.stringify(request[k])===JSON.stringify(base[k])))error='与现有资料一致';
     return {number,request,image,error,submitted:false};
@@ -113,7 +113,7 @@ async function openSupplierSkuImport(file){
   const owner=sessionUser?.username;
   supplierImportBusy=true;
   try{
-    const [sheet,,history]=await Promise.all([readSkuImportSheet(file),fetchSupplierResource('products',true),supplierRequest(skuRequestPath)]);
+    const [sheet,,history]=await Promise.all([readSkuImportSheet(file,'supplier-sku'),fetchSupplierResource('products',true),supplierRequest(skuRequestPath)]);
     if(!atSupplierSkuPage(owner))return;
     const pending=new Set(history.requests.filter(r=>r.status==='待审核').map(r=>r.sku.toUpperCase()));
     const rows=prepareSupplierSkuRows(sheet,supplierProducts,supplierCache.productCategories||[],pending);
@@ -129,8 +129,9 @@ function renderSupplierSkuImport(host,finished){
   const uncertain=rows.filter(r=>r.uncertain).length;
   const summary=finished?'已提交 '+submitted+' 行，未提交 '+(rows.length-submitted-uncertain)+' 行'+(uncertain?'，待核实 '+uncertain+' 行':''):'可提交 '+ready+' 行，需检查 '+(rows.length-ready)+' 行';
   host.innerHTML='<p><strong>'+esc(filename)+'</strong> · '+esc(summary)+'</p><div class="sku-import-preview"><table class="supplier-table"><thead><tr>'+
-    ['表格行','SKU / 产品名称','申请类型','校验 / 结果'].map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+
-    rows.map(r=>'<tr><td>'+r.number+'</td><td><strong>'+esc(r.request.sku||'—')+'</strong><small>'+esc(r.request.name)+'</small></td><td>'+
+    ['表格行','SKU / 产品名称','币种','供货价','申请类型','校验 / 结果'].map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+
+    rows.map(r=>'<tr><td>'+r.number+'</td><td><strong>'+esc(r.request.sku||'—')+'</strong><small>'+esc(r.request.name)+'</small></td><td>'+esc(r.request.currency||'—')+
+      '</td><td>'+(Number.isFinite(r.request.supplyPrice)?esc(r.request.supplyPrice):'—')+'</td><td>'+
       (r.request.kind==='edit'?'修改资料':'新品')+(r.image?' · 含主图':'')+'</td><td>'+esc(r.submitted?'已提交审核':r.error||(finished?'未提交':'可提交'))+'</td></tr>').join('')+
     '</tbody></table></div><p id="sku-batch-progress" class="drawer-help">'+(finished?'可在申请记录中查看结果。修正未提交的行后可重新导入。':'仅提交校验通过的行，每个 SKU 独立审核。提交期间请保持此窗口打开。')+'</p>'+
     (finished?'<button class="action-button" data-sku-review-list>查看申请记录</button>':ready?'<button class="approve" data-submit-sku-batch>提交有效行（'+ready+'）</button>':'');
@@ -188,7 +189,8 @@ function skuReviewDetail(id){
   const value=v=>Array.isArray(v)?v.join('、')||'—':v??'—';
   const fields=Object.entries(skuReviewLabels).map(([key,label])=>{
     const before=r.original?.[key],after=r.proposed[key],changed=JSON.stringify(before)!==JSON.stringify(after);
-    return '<tr><th>'+label+'</th>'+(r.original?'<td>'+esc(value(before))+'</td>':'')+'<td>'+(changed?'<strong>':'')+
+    const title=key==='supplyPrice' && currentRole==='operations'?'采购价':label;
+    return '<tr><th>'+title+'</th>'+(r.original?'<td>'+esc(value(before))+'</td>':'')+'<td>'+(changed?'<strong>':'')+
       esc(value(after))+(changed?'</strong>':'')+'</td></tr>';
   }).join('');
   const controls=reviewing?'<form id="sku-decision-form" data-request="'+esc(id)+'">'+

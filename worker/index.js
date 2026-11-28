@@ -3973,7 +3973,12 @@ function prepareSkuImport(state,u,rows,uploads,preserveCode=false){
     }
     next.currency=String(next.currency||'').toUpperCase();
     for(const k of ['channel1','customerPrice','lowStock'])if(r[k]!==undefined&&r[k]!==null&&String(r[k]).trim()!==''){
-      const n=Number(r[k]);if(!Number.isFinite(n)||n<0||(k==='lowStock'&&!Number.isInteger(n)))throw Error(`SKU ${code} 的价格或安全库存不合法`);next[k]=n;
+      const n=Number(r[k]);
+      if(!Number.isFinite(n)||n<0||(k==='lowStock'&&!Number.isInteger(n))){
+        const message={channel1:'采购价须为非负数',customerPrice:'默认分销价须为非负数',lowStock:'低库存预警阈值须为非负整数'};
+        throw Error('SKU '+code+'：'+message[k]);
+      }
+      next[k]=n;
     }
     if(!next.name||!next.category||!['USD','CNY'].includes(next.currency)||!Number.isFinite(next.channel1))throw Error(`新增 SKU ${code} 必须填写产品名称、品类、币种和采购价`);
     if(!(state.categories||[]).includes(next.category)||!canAccessSkuImage(state,u,next,true))throw Error(`SKU ${code} 的品类不存在或未授权`);

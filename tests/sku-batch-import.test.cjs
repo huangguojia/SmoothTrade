@@ -30,28 +30,49 @@ async function run(origin,password){
   await admin('state/changes',{changes:['categories','assignedCategories'].map(field=>({field,before:initial[field],after:['卡片']})),auditLogs:[]});
   await admin('suppliers',{name:'外部货盘',username:'sup.test',password,categories:['卡片']});
   const supplier=await signIn(origin,'sup.test',password);
-  const o=client(),opsHeaders=['SKU','产品名称','品类','币种','采购价','客户报价','低库存预警阈值','产品图片','规格类型','分类'];
+  const o=client(),opsHeaders=['SKU','产品名称','品类','币种','采购价','默认分销价','低库存预警阈值','产品图片','规格类型','分类'];
   o.ctx.skuTemplateWorkbook();assert.deepEqual(Array.from(o.workbook.SKU.matrix[0]),opsHeaders);
-  assert(o.workbook['填写说明'].matrix.length>1);
+  assert.match(o.workbook['填写说明'].matrix.flat().join(' '),/币种和采购价/);
+  const fallback=client();fallback.ctx.window.XLSX=null;fallback.ctx.skuTemplateWorkbook();
+  assert.deepEqual(Array.from(fallback.downloaded[1][0]),opsHeaders);
   o.ctx.currentRole='operations';o.ctx.fetch=await connect(origin,'operations',password);
   const official=csv([opsHeaders.join(','),'LIVE,已上架,卡片,CNY,3,12,2','EXTRA,第二款,卡片,CNY,2,10,1']);
   await o.ctx.importSkuWorkbook(official);
   const live=(await admin('state')).state.skus.find(s=>s.sku==='LIVE');
   assert.deepEqual([live.name,live.channel1,live.customerPrice,live.lowStock],['已上架',3,12,2]);
+  await o.ctx.importSkuWorkbook(csv(['SKU,产品名称,品类,币种,渠道1采购价,客户报价','OLD,旧模板,卡片,CNY,8,18']));
+  const oldSku=(await admin('state')).state.skus.find(p=>p.sku==='OLD');
+  assert.deepEqual([oldSku.channel1,oldSku.customerPrice],[8,18]);
+  await assert.rejects(o.ctx.importSkuWorkbook(csv(['SKU,产品名称,供货价','LIVE,误用供应商模板,55'])),/运营模板.*采购价/);
+  await assert.rejects(o.ctx.importSkuWorkbook(csv(['SKU,默认分销价,客户报价','LIVE,2,45'])),/默认分销价.*多列/);
+  for(const [label,value] of [['采购价',-3],['默认分销价',-2],['低库存预警阈值',1.5]]){
+    await assert.rejects(o.ctx.importSkuWorkbook(csv(['SKU,'+label,'LIVE,'+value])),new RegExp(label+'须为'));
+  }
   const wrong=csv([opsHeaders.join(','),'FAIL-1,整批校验,卡片,CNY,4',',漏填编码,卡片,CNY,1']);
   await assert.rejects(o.ctx.importSkuWorkbook(wrong),/第 3 行缺少 SKU/);
   assert(!(await admin('state')).state.skus.some(s=>s.sku==='FAIL-1'));
   const t=client();t.ctx.skuTemplateWorkbook(true);
   const headers=Array.from(t.workbook.SKU.matrix[0]);
-  assert.deepEqual(headers,['SKU','产品名称','品类','币种','采购价','产品图片','规格类型','分类']);
+  assert.deepEqual(headers,['SKU','产品名称','品类','币种','供货价','产品图片','规格类型','分类']);
+  assert.match(t.workbook['填写说明'].matrix.flat().join(' '),/币种和供货价/);
   assert.match(t.filename,/供应商.*xlsx$/);
   t.ctx.window.XLSX=null;t.ctx.skuTemplateWorkbook(true);assert.match(t.downloaded[0],/\.csv$/);
+  assert.deepEqual(Array.from(t.downloaded[1][0]),headers);
   ctx.fetch=await connect(origin,'sup.test',password);
-  const file=csv(['说明',headers.join(','),'','0003,"新品,套装",卡片,CNY,0','LIVE,申请改名',
-    'DUP,重复,卡片,CNY,1','dup,重复,卡片,CNY,2',',没有编码','PRICE,缺采购价,卡片,CNY,','EXTRA']);
+  await assert.rejects(ctx.openSupplierSkuImport(csv(['SKU,采购价,供货价','LIVE,2,3'])),/供货价.*多列/);
+  for(const header of ['默认分销价','客户报价']){
+    await ctx.openSupplierSkuImport(csv(['SKU,供货价,'+header,'LIVE,5,0']));
+    assert.match(host.innerHTML,/请移除平台价格/);
+  }
+  const file=csv(['说明',headers.join(','),'','0003,"新品,套装",卡片,CNY,0','LIVE,申请改名,,,4.75',
+    'DUP,重复,卡片,CNY,1','dup,重复,卡片,CNY,2',',没有编码','PRICE,缺供货价,卡片,CNY,','EXTRA']);
   await ctx.openSupplierSkuImport(file);
   assert.match(host.innerHTML,/可提交 2 行，需检查 5 行/);
   assert.match(host.innerHTML,/<td>4<\/td><td><strong>0003/);
+  assert.match(host.innerHTML,/<th>币种<\/th><th>供货价<\/th>/);
+  assert.match(host.innerHTML,/<td>CNY<\/td><td>4\.75<\/td>/);
+  assert.match(host.innerHTML,/<td>CNY<\/td><td>0<\/td>/);
+  assert.match(host.innerHTML,/有效的非负供货价/);
   assert.equal((host.innerHTML.match(/表内编码重复/g)||[]).length,2);
   assert.deepEqual((await supplier('suppliers/sku-requests')).requests,[]);
   // A competing request after preview must fail only its own row.
@@ -61,6 +82,8 @@ async function run(origin,password){
   assert.match(host.innerHTML,/已有待审核申请/);
   let requests=(await supplier('suppliers/sku-requests')).requests;
   assert.equal(requests.length,2);
+  assert.equal(requests.find(r=>r.sku==='LIVE').proposed.supplyPrice,4.75);
+  assert.equal((await supplier('suppliers/catalog')).products.find(p=>p.sku==='LIVE').supplyPrice,3);
   assert.equal((await ops('suppliers/catalog')).products.find(p=>p.sku==='LIVE').name,'已上架');
   await ctx.openSupplierSkuImport(file);
   assert.match(host.innerHTML,/可提交 0 行/);
@@ -68,6 +91,10 @@ async function run(origin,password){
   for(const r of requests)await ops('suppliers/sku-requests/'+r.id+'/review',{decision:'approve',customerPrice:9});
   const catalog=(await supplier('suppliers/catalog')).products;
   assert.equal(catalog.find(p=>p.sku==='LIVE').name,'申请改名');assert(catalog.some(p=>p.sku==='0003'));
+  assert.equal(catalog.find(p=>p.sku==='LIVE').supplyPrice,4.75);
+  assert.equal(catalog.find(p=>p.sku==='0003').supplyPrice,0);
+  const approved=(await ops('state')).state.skus.find(p=>p.sku==='LIVE');
+  assert.deepEqual([approved.channel1,approved.customerPrice],[4.75,12]);
   const retried=csv([headers.join(','),'0004,"修正,新品",卡片,CNY,0','LIVE,申请改名']);
   await ctx.openSupplierSkuImport(retried);await ctx.submitSupplierSkuBatch({closest:()=>host});
   requests=(await supplier('suppliers/sku-requests')).requests;
@@ -78,12 +105,21 @@ async function run(origin,password){
   ctx.XLSX.utils.sheet_to_json=()=>[['SKU','产品名称','品类','币种','采购价','','','产品图片'],[],['PHOTO','图片商品','卡片','CNY',2,'','','#VALUE!']];
   await ctx.openSupplierSkuImport(picture);
   assert.match(host.innerHTML,/含主图/);await ctx.submitSupplierSkuBatch({closest:()=>host});
-  assert((await supplier('suppliers/sku-requests')).requests.find(r=>r.sku==='PHOTO').hasImage);
+  const legacyPhoto=(await supplier('suppliers/sku-requests')).requests.find(r=>r.sku==='PHOTO');
+  assert(legacyPhoto.hasImage);assert.equal(legacyPhoto.proposed.supplyPrice,2);
+  await ctx.openSupplierSkuImport(csv(['SKU,产品名称,供货价','LIVE,只更新名称,']));
+  assert.match(host.innerHTML,/<td>CNY<\/td><td>4\.75<\/td>/);
+  await ctx.openSupplierSkuImport(csv(['SKU,供货价','LIVE,0']));
+  await ctx.submitSupplierSkuBatch({closest:()=>host});
+  const zero=(await supplier('suppliers/sku-requests')).requests.find(r=>r.sku==='LIVE'&&r.status==='待审核');
+  assert.equal(zero.proposed.supplyPrice,0);
+  await ops('suppliers/sku-requests/'+zero.id+'/review',{decision:'reject',reason:'保留现价'});
+  assert.equal((await supplier('suppliers/catalog')).products.find(p=>p.sku==='LIVE').supplyPrice,4.75);
   const uncertainFile=csv([headers.join(','),'NET,网络,卡片,CNY,1','LATER,下一行,卡片,CNY,2']);
   await ctx.openSupplierSkuImport(uncertainFile);
   ctx.sendSkuProposal=async()=>{throw TypeError('connection interrupted');};
   await ctx.submitSupplierSkuBatch({closest:()=>host});
   assert.match(host.innerHTML,/已提交 0 行，未提交 1 行，待核实 1 行/);
-  await assert.rejects(ctx.readSkuImportSheet(csv([headers.join(','),...Array(2001).fill('X')])) ,/2000/);
+  await assert.rejects(ctx.readSkuImportSheet(csv([headers.join(','),...Array(2001).fill('X')]),'supplier-sku') ,/2000/);
 }
 runLocalSite(run).then(()=>console.log('PASS role-specific templates, operations import, supplier row preview, partial acceptance and retry')).catch(error=>{console.error(error);process.exitCode=1;});

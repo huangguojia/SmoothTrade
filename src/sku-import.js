@@ -237,7 +237,19 @@ function skuCsvMatrix(text){
   if(quoted)throw Error('CSV 引号未闭合，请检查文件');
   row.push(value);rows.push(row);return rows;
 }
-async function readSkuImportSheet(file){
+function checkSkuPriceHeaders(headers,type){
+  const columns=headers.map(normalizedHeader);
+  if(type==='sku' && supplierPriceHeaders.some(name=>columns.includes(normalizedHeader(name))))
+    throw Error('运营模板的价格列应为「采购价」，请使用运营 SKU 导入模板');
+  const fields=[type==='supplier-sku'?'supplyPrice':'channel1','customerPrice','lowStock'];
+  for(const field of fields){
+    const names=aliases[type][field];
+    const accepted=new Set(names.map(normalizedHeader));
+    if(columns.filter(h=>accepted.has(h)).length>1)
+      throw Error('「'+names[0]+'」对应多列，请只保留一列后重新导入');
+  }
+}
+async function readSkuImportSheet(file,type='sku'){
   if(file.size>SKU_IMPORT_MAX_BYTES)throw Error('SKU 表格不得超过 1GB（1024MB），请分批导入');
   let matrix,images=new Map(),zip;
   if(/\.csv$/i.test(file.name))matrix=skuCsvMatrix(await file.text());
@@ -252,10 +264,11 @@ async function readSkuImportSheet(file){
   const start=matrix.slice(0,15).findIndex(row=>row.some(cell=>normalizedHeader(cell)==='sku'));
   if(start<0)throw Error('未识别到 SKU 列，请使用 SKU 导入模板');
   const headers=matrix[start].map(v=>String(v??'').trim()),rows=[];
+  checkSkuPriceHeaders(headers,type);
   for(let i=start+1;i<matrix.length;i++){
     const cells=matrix[i];
     if(!cells.some(v=>String(v??'').trim()))continue;
-    const raw=Object.fromEntries(headers.map((h,j)=>[h,cells[j]??''])),r=normalize(raw,'sku');
+    const raw=Object.fromEntries(headers.map((h,j)=>[h,cells[j]??''])),r=normalize(raw,type);
     rows.push({raw,fields:r,number:i+1});
   }
   if(!rows.length||rows.length>2000)throw Error('每次请导入 1 至 2000 个 SKU');
@@ -300,7 +313,8 @@ async function saveOperationsSkuSheet(file){
 }
 function skuImportSnapshot(s){return s?Object.fromEntries(['sku','name','category','currency','channel1','customerPrice','lowStock','imageKey','specType','classifications'].map(k=>[k,s[k]??null])):null;}
 function skuTemplateWorkbook(supplier=false){
-  const headers=['SKU','产品名称','品类','币种','采购价',...(supplier?[]:['客户报价','低库存预警阈值']),'产品图片','规格类型','分类'];
+  const priceLabel=supplier?aliases['supplier-sku'].supplyPrice[0]:aliases.sku.channel1[0];
+  const headers=['SKU','产品名称','品类','币种',priceLabel,...(supplier?[]:[aliases.sku.customerPrice[0],'低库存预警阈值']),'产品图片','规格类型','分类'];
   const filename='ProfitFlow_'+(supplier?'供应商':'运营')+'_SKU导入模板';
   if(!window.XLSX){
     download(filename+'.csv',[headers]);
@@ -314,8 +328,8 @@ function skuTemplateWorkbook(supplier=false){
   const instructions=[
     '填写说明',
     supplier?'每行单独提交给运营审核。审核通过后生效，驳回原因见申请记录。':'确认导入后统一保存正式商品。所有行通过校验后整批生效。',
-    '每行填写一个 SKU。含前导零的编码请使用文本格式。新增必填 SKU、产品名称、品类、币种和采购价。币种为 USD 或 CNY。',
-    supplier?'只能修改本方已有 SKU，编码和币种固定。库存按台账计算，默认分销价由运营填写。':'品类须在运营授权范围内。客户报价为默认分销价，低库存预警阈值用于预警。',
+    '每行填写一个 SKU。含前导零的编码请使用文本格式。新增必填 SKU、产品名称、品类、币种和'+priceLabel+'。币种为 USD 或 CNY。',
+    supplier?'供货价为本方向平台供应该 SKU 的单价，审核通过后在商品列表中显示。修改已有 SKU 时编码和币种固定。':'采购价为平台向供应商采购该 SKU 的单价。默认分销价为商品的默认对外分销单价。低库存预警阈值用于库存提醒。',
     '修改已有 SKU 时只填编码和要更新的字段；留空保留现有资料。分类可用顿号、逗号或分号分隔。',
     '每行可插入一张 JPG、PNG 或 WEBP 主图。支持 Excel / WPS 单元格内图片。浮动图片左上角须位于对应行的“产品图片”列。',
     '每批最多 2000 行，文件及图片总量分别不超过 1 GB。单图不超过 100 MB，超过 5 MB 自动压缩。CSV 和旧 XLS 仅用于文字数据。',

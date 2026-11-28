@@ -2349,7 +2349,7 @@ function quotePage() {
   return `${opHeader("报价与利润", "按分销商订单、库存成本和物流费计算利润。", "<button class='primary-button' data-export='quote'>⇩ 导出报价表</button>")}${panel("报价利润明细", "同一订单的物流费只计入第一条 SKU 明细，避免重复计算", table(["订单号", "分销商", "SKU", "数量", "分销单价", "订单行金额", "库存成本", "物流", "利润", "利润率"], quoteRows()))}`;
 }
 function templatePage() {
-  return `${opHeader("导入模板", "先下载模板填写，再从对应页面导入 Excel 或 CSV。", "", { hideCustomer: true })}${panel("运营导入模板", "一行一个订单，多组 SKU 与数量；代收方式随系统配置更新。旧版逐 SKU 模板仍可导入。", `<div class="template-grid"><article><span>01</span><h3>SKU 导入模板</h3><p>SKU、产品名称、品类、价格、库存与产品图片；已有 SKU 可仅更新图片。</p><button data-template="sku">⇩ 下载含图片 Excel 模板</button></article><article><span>02</span><h3>统一订单导入模板</h3><p>运营填写分销商列，分销商自己导入时留空；两端下载同一张表。</p><button data-template="order">⇩ 下载 Excel 模板</button></article></div>`)}`;
+  return `${opHeader("导入模板", "先下载模板填写，再从对应页面导入 Excel 或 CSV。", "", { hideCustomer: true })}${panel("运营导入模板", "一行一个订单，多组 SKU 与数量；代收方式随系统配置更新。旧版逐 SKU 模板仍可导入。", `<div class="template-grid"><article><span>01</span><h3>SKU 导入模板</h3><p>可导入采购价、默认分销价、低库存预警阈值和产品图片。已有 SKU 可只填写需要更新的字段。</p><button data-template="sku">⇩ 下载含图片 Excel 模板</button></article><article><span>02</span><h3>统一订单导入模板</h3><p>运营填写分销商列，分销商自己导入时留空；两端下载同一张表。</p><button data-template="order">⇩ 下载 Excel 模板</button></article></div>`)}`;
 }
 function table(headers, rows, scrollClass = "", emptyHtml = "") {
   const isMarkup = (c) =>
@@ -4519,8 +4519,8 @@ const aliases = {
     specType: ["规格类型", "规格", "specType", "Specification Type"],
     classifications: ["分类", "产品分类", "classifications", "Classification", "Product Classification"],
     currency: ["币种", "currency"],
-    channel1: ["采购价", "渠道1采购价", "channel1", "Channel 1 Price"],
-    customerPrice: ["客户报价", "customerPrice", "Customer Price"],
+    channel1: ["采购价", "渠道1采购价", "channel1", "Channel 1 Price", "Purchase Price"],
+    customerPrice: ["默认分销价", "客户报价", "customerPrice", "Customer Price", "Default Distributor Price"],
     lowStock: ["低库存预警阈值", "安全库存", "lowStock", "Low Stock"],
   },
   purchase: {
@@ -4580,6 +4580,13 @@ const aliases = {
     feeRate: ["手续费率", "feeRate", "Fee Rate"],
     fixedFee: ["固定手续费", "fixedFee", "Fixed Fee"],
   },
+};
+// Old supplier templates used the operations price heading for the same catalog value.
+const supplierPriceHeaders = ["供货价", "Supply Price"];
+const {channel1: purchasePriceHeaders, ...otherSkuHeaders} = aliases.sku;
+aliases["supplier-sku"] = {
+  ...otherSkuHeaders,
+  supplyPrice: [...supplierPriceHeaders, ...purchasePriceHeaders],
 };
 aliases.order.address1.push("收件地址-1", "收件地址1", "地址1");
 aliases.order.address2.push("收件地址-2", "收件地址2", "地址2");
@@ -5256,7 +5263,7 @@ async function importFile(type, file) {
 }
 const templates = {
   sku: [
-    ["SKU", "产品名称", "品类", "币种", "采购价", "客户报价", "低库存预警阈值"],
+    ["SKU", "产品名称", "品类", "币种", "采购价", "默认分销价", "低库存预警阈值"],
     ["SKU-001", "示例产品", "Vape", "USD", 10, 16, 20],
   ],
   purchase: [
