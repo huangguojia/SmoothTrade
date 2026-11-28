@@ -1353,11 +1353,11 @@ function dateControls(label = "时间") {
   return `<div class="date-controls"><label>${label}<select id="date-mode"><option value="day" ${dateMode === "day" ? "selected" : ""}>按日期</option><option value="week" ${dateMode === "week" ? "selected" : ""}>本周</option><option value="month" ${dateMode === "month" ? "selected" : ""}>本月</option><option value="range" ${dateMode === "range" ? "selected" : ""}>自定义区间</option><option value="all" ${dateMode === "all" ? "selected" : ""}>全部时间</option></select></label><label>开始<input id="date-start" type="date" value="${dateStart}" ${["week", "month", "all"].includes(dateMode) ? "disabled" : ""}></label><label>结束<input id="date-end" type="date" value="${dateEnd}" ${dateMode !== "range" ? "disabled" : ""}></label></div>`;
 }
 // 统一页头：有筛选才分两行（标题 / 筛选+操作），无筛选时标题与操作同排
-function pageToolbar({ eyebrow, title, desc = "", filters = "", actions = "", cls = "" }) {
+function pageToolbar({ eyebrow, title, desc = "", filters = "", actions = "", cls = "", actionsInHeading = false }) {
   const head = `<div class="toolbar-title">${eyebrow ? `<span class="eyebrow">${eyebrow}</span>` : ""}<h2>${title}</h2>${desc ? `<p>${desc}</p>` : ""}</div>`,
     actionsHtml = actions ? `<div class="toolbar-actions">${actions}</div>` : "";
   return filters
-    ? `<section class="ops-toolbar ${cls}"><div class="toolbar-head">${head}</div><div class="toolbar-controls"><div class="toolbar-filters">${filters}</div>${actionsHtml}</div></section>`
+    ? `<section class="ops-toolbar ${cls}"><div class="toolbar-head">${head}${actionsInHeading ? actionsHtml : ""}</div><div class="toolbar-controls"><div class="toolbar-filters">${filters}</div>${actionsInHeading ? "" : actionsHtml}</div></section>`
     : `<section class="ops-toolbar ${cls}"><div class="toolbar-head">${head}${actionsHtml}</div></section>`;
 }
 function opHeader(title, desc, actions = "", options = {}) {
@@ -1367,7 +1367,7 @@ function opHeader(title, desc, actions = "", options = {}) {
       ? ""
       : `<label>分销商<select id="customer-filter">${customers.map((c) => `<option ${c === currentCustomer ? "selected" : ""} value="${esc(c)}">${c === "ALL" ? "全部分销商" : esc(c)}</option>`).join("")}</select></label>`,
     filters = `${options.hideDates ? "" : dateControls()}${customerFilter}${options.hideCategory ? "" : `<label>品类<select id="category-filter">${cats.map((c) => `<option ${c === currentCategory ? "selected" : ""} value="${c}">${c === "ALL" ? "全部已分配品类" : c}</option>`).join("")}</select></label>`}${options.filters || ""}`;
-  return pageToolbar({ eyebrow: currentRole === "supplier" ? "SUPPLIER WORKSPACE" : "OPERATIONS CENTER", title, desc, filters, actions, cls: options.cls || "" });
+  return pageToolbar({ eyebrow: currentRole === "supplier" ? "SUPPLIER WORKSPACE" : "OPERATIONS CENTER", title, desc, filters, actions, cls: options.cls || "", actionsInHeading: options.actionsInHeading });
 }
 function importButton(type, label) {
   return `<button class="primary-button" data-import="${type}">⇧ ${label}</button><input class="file-input" id="file-${type}" type="file" accept=".xlsx,.xls,.csv" data-file="${type}">`;
@@ -1559,13 +1559,10 @@ function skuPage() {
   setTimeout(loadOperationsSkuStock,0);
   const items = skuItems(),
     selected = items.filter((s) => selectedSkus.has(s.sku)).length,
-    more = [
-      `<button type="button" class="more-menu-item" data-import="sku">表格导入 SKU</button>`,
-      `<button type="button" class="more-menu-item" data-template="sku">下载含图片模板</button>`,
-      `<button type="button" class="more-menu-item" data-optimize-stamps="1">压缩 Stamps 图片</button>`,
-    ].join(""),
-    actions = `<label class="sku-search-control">搜索产品<input id="sku-search-input" value="${esc(skuSearch)}" placeholder="SKU / 名称 / 规格 / 分类"></label><button class="action-button secondary" data-search-sku="1">检索</button>${skuSearch || skuSpecFilter || skuClassFilter ? '<button class="action-button secondary" data-clear-sku-search="1">清除</button>' : ""}<div class="toolbar-primary-group">${moreMenu(more)}<button class="action-button" data-sku-review-list>SKU 审核</button><button class="primary-button" data-new-sku="single">＋ 新增 SKU</button></div>`;
-  return `${opHeader("SKU 管理", "审核供应商提交的商品资料，也可直接新增 SKU。库存为当前供货方的可用数量。", actions, { hideCustomer: true, hideDates: true, filters: skuAttributeFilters() })}${panel(
+    more = '<button type="button" class="more-menu-item" data-optimize-stamps="1">压缩 Stamps 图片</button>',
+    search = `<label class="sku-search-control">搜索产品<input id="sku-search-input" value="${esc(skuSearch)}" placeholder="SKU / 名称 / 规格 / 分类"></label><button class="action-button secondary" data-search-sku="1">检索</button>${skuSearch || skuSpecFilter || skuClassFilter ? '<button class="action-button secondary" data-clear-sku-search="1">清除</button>' : ""}`,
+    actions = `<div class="sku-workspace-actions"><button class="primary-button" data-new-sku="single">＋ 新增 SKU</button>${skuBatchTools('sku')}<button class="action-button" data-sku-review-list>SKU 审核</button>${moreMenu(more)}</div>`;
+  return `${opHeader("SKU 管理", "审核供应商提交的商品资料，也可直接新增 SKU。库存为当前供货方的可用数量。", actions, { hideCustomer: true, hideDates: true, actionsInHeading: true, cls: "sku-management-toolbar", filters: skuAttributeFilters() + search })}${panel(
     "产品数据表",
     `${items.length} 个当前可见 SKU${skuSearch ? ` · 检索：${esc(skuSearch)}` : ""} · 已选择 ${selected} 个`,
     table(
@@ -4680,7 +4677,9 @@ async function importFile(type, file) {
     const flushed = await persistState();
     if (!flushed) throw Error("当前数据尚未保存，请刷新后重试导入");
   }
-  if(type==='sku')return importSkuWorkbook(file);
+  if(type==='supplier-sku' && currentRole==='supplier')return openSupplierSkuImport(file);
+  if(type==='sku' && currentRole==='operations')return importSkuWorkbook(file);
+  if(['sku','supplier-sku'].includes(type))throw Error('当前账号不能使用此导入入口');
   const sourceType = type === "distorder" ? "order" : type;
   const inputRows = await readRows(file, sourceType);
   const wideOrder =
@@ -6526,7 +6525,7 @@ byId("workspace-content").addEventListener("click", (e) => {
   if (b.dataset.template) {
     if (["order", "distorder"].includes(b.dataset.template))
       orderTemplateWorkbook();
-    else if(b.dataset.template==='sku')skuTemplateWorkbook();
+    else if(['sku','supplier-sku'].includes(b.dataset.template))skuTemplateWorkbook(b.dataset.template==='supplier-sku');
     else
       download(
         `ProfitFlow_${b.dataset.template}_导入模板.csv`,
@@ -6543,7 +6542,9 @@ byId("action-drawer").addEventListener("click", (e) => {
 byId("workspace-content").addEventListener("change", async (e) => {
   if (!e.target.dataset.file || !e.target.files[0]) return;
   try {
-    await importFile(e.target.dataset.file, e.target.files[0]);
+    const input=e.target,file=input.files[0];
+    input.value='';
+    await importFile(input.dataset.file,file);
   } catch (err) {
     toast(err.message || "导入失败");
   }

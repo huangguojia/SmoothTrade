@@ -3953,10 +3953,11 @@ async function skuImageApi(req,env,u,code){
 
 function skuImportSnapshot(s){return s?Object.fromEntries(['sku','name','category','currency','channel1','customerPrice','lowStock','imageKey','specType','classifications'].map(k=>[k,s[k]??null])):null;}
 function prepareSkuImport(state,u,rows,uploads,preserveCode=false){
-  const seen=new Set();let added=0,updated=0;
+  const seen=new Set(),catalog=new Map((state.skus||[]).map(s=>[s.sku.toUpperCase(),s]));
+  let added=0,updated=0;
   for(const r of rows){
     const rawCode=String(r.sku||'').trim(),code=preserveCode?rawCode:rawCode.toUpperCase();if(!code||code.length>100||seen.has(code))throw Error('SKU 为空、过长或重复');seen.add(code);
-    const old=(state.skus||[]).find(s=>s.sku===code);
+    const old=preserveCode?(state.skus||[]).find(s=>s.sku===code):catalog.get(code);
     if(old&&!canAccessSkuImage(state,u,old,true))throw Error(`无权修改 SKU ${code}`);
     if(JSON.stringify(skuImportSnapshot(old))!==JSON.stringify(r.expected))throw Error(`SKU ${code} 已被其他用户修改，请刷新后重新导入`);
     const next={...(old||{sku:code,customerPrice:0,lowStock:0,channel2:0,channel3:0})};
@@ -4034,7 +4035,7 @@ async function importSkuApi(req,env,u){
       const state=normalizeState(JSON.parse(row.payload)),result=prepareSkuImport(state,u,rows,uploads);
       if(!stored){stored=true;for(const image of uploads.values())if(image.file)await env.FILES.put(image.key,image.file.stream(),{httpMetadata:{contentType:image.type},customMetadata:{originalName:image.name}});}
       const stamp=new Date().toISOString(),writer=u.username+':sku-import:'+crypto.randomUUID();
-      const attributes=rows.map(r=>{const s=state.skus.find(x=>x.sku===String(r.sku).trim().toUpperCase());return {sku:s.sku,specType:s.specType||'',classifications:s.classifications||[]};});
+      const attributes=rows.map(r=>{const s=state.skus.find(x=>x.sku===(r.expected?.sku??String(r.sku).trim().toUpperCase()));return {sku:s.sku,specType:s.specType||'',classifications:s.classifications||[]};});
       const detail=JSON.stringify({...result,skus:rows.map(r=>r.sku),attributes,reasons:rows.map(r=>String(r.reason||'').slice(0,500)),images:[...uploads.values()].map(x=>({key:x.key,name:x.name}))});
       const writes=await env.DB.batch([
         env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?').bind(JSON.stringify(state),stamp,writer,row.version),

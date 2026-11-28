@@ -1,0 +1,89 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),vm=require('node:vm');
+const {signIn,runLocalSite}=require('./helpers/local-site.cjs');
+const read=p=>fs.readFileSync(p,'utf8'),app=read('src/app.js');
+function client(){
+  let workbook,filename,drawer,downloaded;
+  const host={isConnected:true,closest:()=>host,querySelector:()=>({})};
+  const xlsx={utils:{book_new:()=>({}),aoa_to_sheet:matrix=>({matrix}),book_append_sheet:(wb,s,name)=>wb[name]=s},
+    writeFile:(wb,name)=>{workbook=wb;filename=name;}};
+  const ctx=vm.createContext({XLSX:xlsx,window:{XLSX:xlsx,addEventListener(){}},File,FormData,Blob,TextDecoder,TextEncoder,DecompressionStream,console,structuredClone,
+    document:{addEventListener(){},getElementById:()=>({})},crypto:require('node:crypto').webcrypto,
+    currentRole:'supplier',currentPage:1,sessionUser:{username:'sup.test'},db:{skus:[]},syncing:false,
+    byId:()=>host,esc:String,showDrawer:(...args)=>drawer=args,toast:()=>{},download:(...args)=>downloaded=args,
+    renderRole(){},PFLocale:{setUser(){}}});
+  vm.runInContext(app.slice(app.indexOf('const aliases ='),app.indexOf('function canonicalCollectionMethod')),ctx);
+  vm.runInContext(read('src/sku-import.js')+'\n'+read('src/suppliers.js')+'\n'+read('src/sku-reviews.js'),ctx);
+  return {ctx,host,get workbook(){return workbook;},get filename(){return filename;},get drawer(){return drawer;},get downloaded(){return downloaded;}};
+}
+const csv=(lines)=>new File([lines.join('\r\n')],'商品.csv',{type:'text/csv'});
+async function connect(origin,user,password){
+  const login=await fetch(origin+'/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:user,password})});
+  assert.equal(login.status,200);
+  const cookie=login.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ');
+  return (url,opts={})=>fetch(origin+url,{...opts,headers:{...opts.headers,origin,cookie}});
+}
+async function run(origin,password){
+  const {ctx,host}=client();
+  const admin=await signIn(origin,'admin',password),ops=await signIn(origin,'operations',password);
+  const initial=(await admin('state')).state;
+  await admin('state/changes',{changes:['categories','assignedCategories'].map(field=>({field,before:initial[field],after:['卡片']})),auditLogs:[]});
+  await admin('suppliers',{name:'外部货盘',username:'sup.test',password,categories:['卡片']});
+  const supplier=await signIn(origin,'sup.test',password);
+  const o=client(),opsHeaders=['SKU','产品名称','品类','币种','采购价','客户报价','低库存预警阈值','产品图片','规格类型','分类'];
+  o.ctx.skuTemplateWorkbook();assert.deepEqual(Array.from(o.workbook.SKU.matrix[0]),opsHeaders);
+  assert(o.workbook['填写说明'].matrix.length>1);
+  o.ctx.currentRole='operations';o.ctx.fetch=await connect(origin,'operations',password);
+  const official=csv([opsHeaders.join(','),'LIVE,已上架,卡片,CNY,3,12,2','EXTRA,第二款,卡片,CNY,2,10,1']);
+  await o.ctx.importSkuWorkbook(official);
+  const live=(await admin('state')).state.skus.find(s=>s.sku==='LIVE');
+  assert.deepEqual([live.name,live.channel1,live.customerPrice,live.lowStock],['已上架',3,12,2]);
+  const wrong=csv([opsHeaders.join(','),'FAIL-1,整批校验,卡片,CNY,4',',漏填编码,卡片,CNY,1']);
+  await assert.rejects(o.ctx.importSkuWorkbook(wrong),/第 3 行缺少 SKU/);
+  assert(!(await admin('state')).state.skus.some(s=>s.sku==='FAIL-1'));
+  const t=client();t.ctx.skuTemplateWorkbook(true);
+  const headers=Array.from(t.workbook.SKU.matrix[0]);
+  assert.deepEqual(headers,['SKU','产品名称','品类','币种','采购价','产品图片','规格类型','分类']);
+  assert.match(t.filename,/供应商.*xlsx$/);
+  t.ctx.window.XLSX=null;t.ctx.skuTemplateWorkbook(true);assert.match(t.downloaded[0],/\.csv$/);
+  ctx.fetch=await connect(origin,'sup.test',password);
+  const file=csv(['说明',headers.join(','),'','0003,"新品,套装",卡片,CNY,0','LIVE,申请改名',
+    'DUP,重复,卡片,CNY,1','dup,重复,卡片,CNY,2',',没有编码','PRICE,缺采购价,卡片,CNY,','EXTRA']);
+  await ctx.openSupplierSkuImport(file);
+  assert.match(host.innerHTML,/可提交 2 行，需检查 5 行/);
+  assert.match(host.innerHTML,/<td>4<\/td><td><strong>0003/);
+  assert.equal((host.innerHTML.match(/表内编码重复/g)||[]).length,2);
+  assert.deepEqual((await supplier('suppliers/sku-requests')).requests,[]);
+  // A competing request after preview must fail only its own row.
+  await supplier('suppliers/sku-requests',{kind:'create',sku:'0003',name:'先提交',category:'卡片',currency:'CNY',supplyPrice:0});
+  await ctx.submitSupplierSkuBatch({closest:()=>host});
+  assert.match(host.innerHTML,/已提交 1 行，未提交 6 行/);
+  assert.match(host.innerHTML,/已有待审核申请/);
+  let requests=(await supplier('suppliers/sku-requests')).requests;
+  assert.equal(requests.length,2);
+  assert.equal((await ops('suppliers/catalog')).products.find(p=>p.sku==='LIVE').name,'已上架');
+  await ctx.openSupplierSkuImport(file);
+  assert.match(host.innerHTML,/可提交 0 行/);
+  assert.equal((await supplier('suppliers/sku-requests')).requests.length,2);
+  for(const r of requests)await ops('suppliers/sku-requests/'+r.id+'/review',{decision:'approve',customerPrice:9});
+  const catalog=(await supplier('suppliers/catalog')).products;
+  assert.equal(catalog.find(p=>p.sku==='LIVE').name,'申请改名');assert(catalog.some(p=>p.sku==='0003'));
+  const retried=csv([headers.join(','),'0004,"修正,新品",卡片,CNY,0','LIVE,申请改名']);
+  await ctx.openSupplierSkuImport(retried);await ctx.submitSupplierSkuBatch({closest:()=>host});
+  requests=(await supplier('suppliers/sku-requests')).requests;
+  assert.equal(requests.length,3);assert.equal(requests.find(r=>r.sku==='0004').proposed.name,'修正,新品');
+  // The cell-image fixture associates a PNG with the SKU on worksheet row 3.
+  const picture=new File([fs.readFileSync('tests/fixtures/sku-incell-excel.xlsx')],'含图.xlsx');
+  ctx.XLSX.read=()=>({SheetNames:['SKU'],Sheets:{SKU:{}}});
+  ctx.XLSX.utils.sheet_to_json=()=>[['SKU','产品名称','品类','币种','采购价','','','产品图片'],[],['PHOTO','图片商品','卡片','CNY',2,'','','#VALUE!']];
+  await ctx.openSupplierSkuImport(picture);
+  assert.match(host.innerHTML,/含主图/);await ctx.submitSupplierSkuBatch({closest:()=>host});
+  assert((await supplier('suppliers/sku-requests')).requests.find(r=>r.sku==='PHOTO').hasImage);
+  const uncertainFile=csv([headers.join(','),'NET,网络,卡片,CNY,1','LATER,下一行,卡片,CNY,2']);
+  await ctx.openSupplierSkuImport(uncertainFile);
+  ctx.sendSkuProposal=async()=>{throw TypeError('connection interrupted');};
+  await ctx.submitSupplierSkuBatch({closest:()=>host});
+  assert.match(host.innerHTML,/已提交 0 行，未提交 1 行，待核实 1 行/);
+  await assert.rejects(ctx.readSkuImportSheet(csv([headers.join(','),...Array(2001).fill('X')])) ,/2000/);
+}
+runLocalSite(run).then(()=>console.log('PASS role-specific templates, operations import, supplier row preview, partial acceptance and retry')).catch(error=>{console.error(error);process.exitCode=1;});

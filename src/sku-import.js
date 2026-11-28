@@ -216,25 +216,70 @@ async function skuImportRequest(url,options,stage,committing=false){
   if(!res.ok||!data){if(res.status===401)throw Error('登录已过期，请重新登录后导入');throw Error(data?.error||`${stage}失败（HTTP ${res.status}）。${committing?'请先刷新列表核对保存结果。':'SKU 数据尚未提交，请稍后重试。'}`);}
   return data;
 }
-async function importSkuWorkbook(file){
+function skuBatchTools(type){
+  return '<span class="sku-import-tools"><button type="button" class="action-button" data-import="'+type+'">批量导入 SKU</button>'+
+    '<button type="button" class="action-button secondary" data-template="'+type+'">SKU 导入模板</button></span>'+
+    '<input class="file-input" id="file-'+type+'" type="file" accept=".xlsx,.xls,.csv" data-file="'+type+'">';
+}
+function skuCsvMatrix(text){
+  const rows=[];let row=[],value='',quoted=false;
+  text=text.replace(/^\uFEFF/,'');
+  for(let i=0;i<text.length;i++){
+    const c=text[i];
+    if(c==='"' && (quoted || !value)){
+      if(quoted && text[i+1]==='"'){value+='"';i++;}else quoted=!quoted;
+    }else if(!quoted && c===','){row.push(value);value='';}
+    else if(!quoted && (c==='\n'||c==='\r')){
+      if(c==='\r'&&text[i+1]==='\n')i++;
+      row.push(value);rows.push(row);row=[];value='';
+    }else value+=c;
+  }
+  if(quoted)throw Error('CSV 引号未闭合，请检查文件');
+  row.push(value);rows.push(row);return rows;
+}
+async function readSkuImportSheet(file){
   if(file.size>SKU_IMPORT_MAX_BYTES)throw Error('SKU 表格不得超过 1GB（1024MB），请分批导入');
-  let input,images=new Map();
-  if(/\.xlsx$/i.test(file.name)){
-    if(!window.XLSX)throw Error('Excel 组件加载失败，请刷新重试');
-    const zip=await skuZipEntries(file),wb=XLSX.read(await skuWorkbookData(zip)),ws=wb.Sheets[wb.SheetNames[0]],matrix=XLSX.utils.sheet_to_json(ws,{header:1,defval:'',blankrows:true,range:0});
-    images=await extractSkuImages(zip,matrix,true);input=matrixToRows(matrix,'sku');
-  }else input=await readRows(file,'sku');
-  const rows=input.map(r=>normalize(r,'sku')).filter(r=>String(r.sku||'').trim());
+  let matrix,images=new Map(),zip;
+  if(/\.csv$/i.test(file.name))matrix=skuCsvMatrix(await file.text());
+  else{
+    if(!/\.xlsx?$/i.test(file.name))throw Error('请选择 XLSX、XLS 或 CSV 文件');
+    if(!window.XLSX)throw Error('Excel 组件加载失败，请刷新，或改用 CSV 导入');
+    if(/\.xlsx$/i.test(file.name))zip=await skuZipEntries(file);
+    const wb=XLSX.read(zip?await skuWorkbookData(zip):await file.arrayBuffer());
+    matrix=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,defval:'',blankrows:true,range:0});
+    if(zip)images=await extractSkuImages(zip,matrix,true);
+  }
+  const start=matrix.slice(0,15).findIndex(row=>row.some(cell=>normalizedHeader(cell)==='sku'));
+  if(start<0)throw Error('未识别到 SKU 列，请使用 SKU 导入模板');
+  const headers=matrix[start].map(v=>String(v??'').trim()),rows=[];
+  for(let i=start+1;i<matrix.length;i++){
+    const cells=matrix[i];
+    if(!cells.some(v=>String(v??'').trim()))continue;
+    const raw=Object.fromEntries(headers.map((h,j)=>[h,cells[j]??''])),r=normalize(raw,'sku');
+    rows.push({raw,fields:r,number:i+1});
+  }
   if(!rows.length||rows.length>2000)throw Error('每次请导入 1 至 2000 个 SKU');
-  const seen=new Set();let imageCount=0,totalBytes=0;
+  if([...images.values()].reduce((n,image)=>n+image.size,0)>SKU_IMPORT_MAX_BYTES)throw Error('本批图片总大小超过 1GB（1024MB），请分批导入');
+  return {rows,images};
+}
+async function importSkuWorkbook(file){
+  if(syncing)throw Error('数据正在保存，请稍候再导入');
+  syncing=true;
+  try{return await saveOperationsSkuSheet(file);}finally{syncing=false;}
+}
+async function saveOperationsSkuSheet(file){
+  const sheet=await readSkuImportSheet(file),images=sheet.images;
+  const rows=sheet.rows.map(({fields,number})=>{
+    if(!String(fields.sku??'').trim())throw Error('第 '+number+' 行缺少 SKU 编码');
+    return fields;
+  });
+  const seen=new Set(),catalog=new Map(db.skus.map(s=>[s.sku.toUpperCase(),s]));let imageCount=0;
   rows.forEach((r,i)=>{
     r.sku=String(r.sku).trim().toUpperCase();if(seen.has(r.sku))throw Error(`导入表中 SKU 重复：${r.sku}`);seen.add(r.sku);
-    r.expected=skuImportSnapshot(db.skus.find(s=>s.sku===r.sku));
-    const image=images.get(r.sku);if(image){r.imageField='image'+i;totalBytes+=image.size;imageCount++;}
+    r.expected=skuImportSnapshot(catalog.get(r.sku));
+    const image=images.get(r.sku);if(image){r.imageField='image'+i;imageCount++;}
   });
-  if(totalBytes>SKU_IMPORT_MAX_BYTES)throw Error('本批图片总大小超过 1GB（1024MB），请分批导入');
   if(images.size!==imageCount)throw Error('部分图片未匹配到 SKU，请检查图片所在行');
-  syncing=true;
   try{
     let done=0;
     showDrawer('IMPORT','正在导入 SKU',`<div class="drawer-section"><p id="sku-import-progress">准备上传 ${imageCount} 张图片，请保持此页面打开。</p></div>`);
@@ -251,13 +296,30 @@ async function importSkuWorkbook(file){
     const data=await skuImportRequest('/api/skus/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rows})},'SKU 数据保存',true);
     db=data.state;stateSaveBase=structuredClone(data.state);serverVersion=data.version;PFLocale.setUser(sessionUser?.username,db);renderRole(currentRole,currentPage);
     showDrawer('IMPORT RESULT','SKU 导入完成',`<div class="drawer-section"><p>新增 SKU：${data.added}</p><p>更新 SKU：${data.updated}</p><p>已保存产品图片：${data.images}</p><p>图片留空的 SKU 保留原图。</p></div>`);
-  }catch(error){const el=document.getElementById('sku-import-progress');if(el)el.textContent=error.message;throw error;}finally{syncing=false;}
+  }catch(error){const el=document.getElementById('sku-import-progress');if(el)el.textContent=error.message;throw error;}
 }
 function skuImportSnapshot(s){return s?Object.fromEntries(['sku','name','category','currency','channel1','customerPrice','lowStock','imageKey','specType','classifications'].map(k=>[k,s[k]??null])):null;}
-function skuTemplateWorkbook(){
-  if(!window.XLSX)return toast('Excel 组件加载失败，请刷新重试');
-  const wb=XLSX.utils.book_new(),headers=['SKU','产品名称','品类','币种','采购价','客户报价','低库存预警阈值','产品图片','规格类型','分类'];
-  const ws=XLSX.utils.aoa_to_sheet([headers]);ws['!cols']=[{wch:20},{wch:28},{wch:18},{wch:10},{wch:18},{wch:15},{wch:12},{wch:24},{wch:22},{wch:30}];ws['!rows']=[{hpt:24},...Array.from({length:2000},()=>({hpt:65}))];ws['!ref']='A1:J2001';
+function skuTemplateWorkbook(supplier=false){
+  const headers=['SKU','产品名称','品类','币种','采购价',...(supplier?[]:['客户报价','低库存预警阈值']),'产品图片','规格类型','分类'];
+  const filename='ProfitFlow_'+(supplier?'供应商':'运营')+'_SKU导入模板';
+  if(!window.XLSX){
+    download(filename+'.csv',[headers]);
+    return toast('已下载 CSV 文字模板，带图导入请使用 Excel 模板');
+  }
+  const wb=XLSX.utils.book_new(),ws=XLSX.utils.aoa_to_sheet([headers]);
+  ws['!cols']=headers.map(h=>({wch:({'产品名称':28,'币种':10,'分类':30})[h]||20}));
+  ws['!rows']=[{hpt:24},...Array.from({length:2000},()=>({hpt:65}))];
+  ws['!ref']='A1:'+String.fromCharCode(64+headers.length)+'2001';
   XLSX.utils.book_append_sheet(wb,ws,'SKU');
-  const help=XLSX.utils.aoa_to_sheet([['填写说明'],['每行一个 SKU，每个 SKU 最多一张产品主图。'],['I 列规格类型：例如单枚、整版、卷筒；J 列分类：支持多个标签，以中文顿号、逗号或分号分隔，例如节日、纪念。'],['规格类型和分类选填；已有 SKU 留空保留原值，需清空时请使用页面编辑。不同规格若需独立价格或库存，请使用不同 SKU。'],['在 H 列插入单元格内图片（Excel / WPS），或浮动图片；浮动图片左上角须在对应 SKU 行的 H 单元格内。'],['已有 SKU 可只填 SKU 和图片；其他字段留空保留原值，图片留空保留原图。'],['新增 SKU 必填：SKU、产品名称、已授权品类、币种、采购价。'],['JPG、PNG、WEBP 单张原图最大 100MB，超过 5MB 自动压缩后上传；每批最多 2000 个 SKU，表格最大 1GB（1024MB），本批图片总量不超过 1GB；图片逐张上传。'],['支持 WPS DISPIMG 和 Excel 单元格内本地嵌入图片；不支持外部 IMAGE 链接。'],['请保存为 .xlsx。CSV 和旧 .xls 仅用于文字数据，不包含产品图片。']]);help['!cols']=[{wch:110}];XLSX.utils.book_append_sheet(wb,help,'填写说明');XLSX.writeFile(wb,'ProfitFlow_SKU含图片导入模板.xlsx');
+  const instructions=[
+    '填写说明',
+    supplier?'每行单独提交给运营审核。审核通过后生效，驳回原因见申请记录。':'确认导入后统一保存正式商品。所有行通过校验后整批生效。',
+    '每行填写一个 SKU。含前导零的编码请使用文本格式。新增必填 SKU、产品名称、品类、币种和采购价。币种为 USD 或 CNY。',
+    supplier?'只能修改本方已有 SKU，编码和币种固定。库存按台账计算，默认分销价由运营填写。':'品类须在运营授权范围内。客户报价为默认分销价，低库存预警阈值用于预警。',
+    '修改已有 SKU 时只填编码和要更新的字段；留空保留现有资料。分类可用顿号、逗号或分号分隔。',
+    '每行可插入一张 JPG、PNG 或 WEBP 主图。支持 Excel / WPS 单元格内图片。浮动图片左上角须位于对应行的“产品图片”列。',
+    '每批最多 2000 行，文件及图片总量分别不超过 1 GB。单图不超过 100 MB，超过 5 MB 自动压缩。CSV 和旧 XLS 仅用于文字数据。',
+  ];
+  const help=XLSX.utils.aoa_to_sheet(instructions.map(line=>[line]));help['!cols']=[{wch:110}];
+  XLSX.utils.book_append_sheet(wb,help,'填写说明');XLSX.writeFile(wb,filename+'.xlsx');
 }

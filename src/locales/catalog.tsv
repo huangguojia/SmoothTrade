@@ -1387,3 +1387,22 @@ SKU 审核	SKU review	Revisión de SKU
 已提交运营审核	Submitted for operations review	Enviado a revisión de operaciones
 SKU 已生效	SKU published	SKU publicado
 申请已驳回	Submission rejected	Solicitud rechazada
+批量导入 SKU	Bulk import SKUs	Importar SKU en lote
+表格行	Sheet row	Fila de la hoja
+SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
+申请类型	Request type	Tipo de solicitud
+校验 / 结果	Validation / Result	Validación / Resultado
+表内编码重复	Duplicate SKU in file	SKU duplicado en el archivo
+提交有效行	Submit valid rows	Enviar filas válidas
+查看申请记录	View submissions	Ver solicitudes
+已提交审核	Submitted for review	Enviado a revisión
+与现有资料一致	No changes	Sin cambios
+提交结果待核实，请先查看申请记录	Submission unconfirmed. Check submission history first.	Envío sin confirmar. Consulte primero el historial.
+仅提交校验通过的行，每个 SKU 独立审核。提交期间请保持此窗口打开。	Only valid rows will be submitted. Each SKU is reviewed separately. Keep this window open during submission.	Solo se enviarán las filas válidas. Cada SKU se revisa por separado. Mantenga esta ventana abierta durante el envío.
+可在申请记录中查看结果。修正未提交的行后可重新导入。	Check submission history for results. Correct unsubmitted rows and import them again.	Consulte los resultados en el historial. Corrija las filas pendientes y vuelva a importarlas.
+已下载 CSV 文字模板，带图导入请使用 Excel 模板	Downloaded CSV text template. Use the Excel template for images.	Se descargó la plantilla CSV de texto. Use Excel para las imágenes.
+可提交	Ready to submit	Lista para enviar
+需检查	Needs attention	Requiere revisión
+含主图	With product image	Con imagen
+未提交	Not submitted	Sin enviar
+正在提交	Submitting	Enviando

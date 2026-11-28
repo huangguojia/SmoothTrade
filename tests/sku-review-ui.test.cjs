@@ -12,10 +12,12 @@ const ui=vm.createContext({currentRole:'operations',currentPage:3,sessionUser:{u
   esc:String,money:String,moreMenu:String,skuSearch:'',skuSpecFilter:'',skuClassFilter:'',skuAttributeFilters:()=>'',emptyState:()=>'',opHeader:(t,d,a)=>a,
   panel:()=>'',table:(headers,rows)=>{grid={headers,rows};},skuProductCell:s=>s.name,showDrawer:(e,t,h)=>{drawer=h;},status:String});
 vm.runInContext(app.slice(app.indexOf('function skuPage()'),app.indexOf('\n}',app.indexOf('function skuPage()'))+2),ui);
+vm.runInContext(read('src/sku-import.js'),ui);
 vm.runInContext(read('src/suppliers.js')+'\n'+read('src/sku-reviews.js'),ui);
 const exec=s=>vm.runInContext(s,ui);
 (async()=>{
   const actions=ui.skuPage();assert.match(actions,/data-new-sku/);assert.match(actions,/data-sku-review-list/);
+  for(const attr of ['data-import="sku"','data-template="sku"','id="file-sku"'])assert(actions.includes(attr));
   const headers=[...grid.headers];
   for(const h of ['采购价','供应商','库存'])assert(headers.includes(h));
   for(const h of ['渠道1采购价','当前移动成本','安全库存'])assert(!headers.includes(h));
@@ -26,7 +28,9 @@ const exec=s=>vm.runInContext(s,ui);
   ui.currentRole='supplier';ui.currentPage=1;const host={};ui.byId=id=>id==='supplier-content'?host:null;
   ui.ensureSupplierResourceOwner();
   exec("supplierProducts=[{sku:'S',name:'卡片',category:'纸品',availableQty:7,supplyPrice:8,currency:'CNY'}];supplierCache.productCategories=['纸品'];");
-  assert.match(ui.supplierPortalPage(1),/data-sku-propose/);
+  const supplierPage=ui.supplierPortalPage(1);assert.match(supplierPage,/data-sku-propose/);
+  for(const attr of ['data-import="supplier-sku"','data-template="supplier-sku"','id="file-supplier-sku"'])assert(supplierPage.includes(attr));
+  assert(!ui.supplierPortalPage(0).includes('data-import="supplier-sku"'));
   ui.renderSupplierPortal();assert.match(host.innerHTML,/<th>库存<\/th>/);assert.match(host.innerHTML,/<td>7<\/td>/);assert.match(host.innerHTML,/data-sku-propose="S"/);
   ui.fetchSupplierResource=async()=>{};await ui.openSkuProposal('S');assert.match(drawer,/readonly/);assert.match(drawer,/type="file"/);
   assert(!drawer.includes('name="availableQty"'));assert(!drawer.includes('name="customerPrice"'));

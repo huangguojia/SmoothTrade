@@ -16,6 +16,10 @@ response=await c.importSkuApi(request([row]),env,ops);assert.equal(response.stat
 assert.equal((await c.importSkuApi(request([row]),env,ops)).status,422);assert.equal(writes,1);
 const current=state.skus[0].imageKey;response=await c.importSkuApi(request([{sku:'A',expected:c.skuImportSnapshot(state.skus[0]),customerPrice:'25'}]),env,ops);assert.equal(response.status,200);assert.equal(state.skus[0].imageKey,current);assert.equal(state.skus[0].customerPrice,25);
 const bulk=Array.from({length:2000},(_,i)=>({sku:'BULK-'+i,expected:null,name:'Product '+i,category:'C',currency:'USD',channel1:1}));
+state.skus.push({...state.skus[0],sku:'Old-Mixed',name:'Historic'});
+const legacy={sku:'OLD-MIXED',expected:c.skuImportSnapshot(state.skus.at(-1)),name:'Updated'};
+assert.equal((await c.importSkuApi(request([legacy]),env,ops)).status,200);
+assert.deepEqual(state.skus.filter(s=>s.sku.toUpperCase()==='OLD-MIXED').map(s=>[s.sku,s.name]),[['Old-Mixed','Updated']]);
 const beforeBulk=writes;response=await c.importSkuApi(request(bulk),env,ops);assert.equal(response.status,200);assert.equal((await response.json()).added,2000);assert.equal(writes,beforeBulk+1);
 response=await c.importSkuApi(request([...bulk,{sku:'OVER'}]),env,ops);assert.equal(response.status,422);assert.equal(writes,beforeBulk+1);
 console.log('PASS 2,000 SKU atomic import and 2,001 SKU rejection without writes');

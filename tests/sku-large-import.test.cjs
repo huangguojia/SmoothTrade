@@ -10,7 +10,7 @@ const req=()=>new Request('https://test',{method:'POST',headers:{'Content-Type':
 (async()=>{
  over=true;let r=await c.importSkuApi(req(),env,{role:'operations',username:'ops',categories:['C']});assert.equal(r.status,422);assert.match((await r.json()).error,/1GB/);assert.equal(writes,0);
  over=false;r=await c.importSkuApi(req(),env,{role:'operations',username:'ops',categories:['C']});assert.equal(r.status,200);assert.equal((await r.json()).images,205);assert.equal(writes,1);
- await assert.rejects(c.importSkuWorkbook({size:GB+1}),/1GB/);
+ c.syncing=false;await assert.rejects(c.importSkuWorkbook({size:GB+1}),/1GB/);
  const source=new Blob([fs.readFileSync('tests/fixtures/sku-incell-wps.xlsx')]);source.arrayBuffer=()=>{throw Error('Full workbook read forbidden');};
  const zip=await c.skuZipEntries(source),matrix=[['SKU','','','','','','','产品图片'],[],['A','','','','','','','#VALUE!'],['B','','','','','','','#VALUE!']];
  let mediaReads=0;const read=zip.read;zip.read=async name=>{if(name.includes('/media/'))mediaReads++;return read(name);};
