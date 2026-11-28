@@ -3952,10 +3952,10 @@ async function skuImageApi(req,env,u,code){
 }
 
 function skuImportSnapshot(s){return s?Object.fromEntries(['sku','name','category','currency','channel1','customerPrice','lowStock','imageKey','specType','classifications'].map(k=>[k,s[k]??null])):null;}
-function prepareSkuImport(state,u,rows,uploads){
+function prepareSkuImport(state,u,rows,uploads,preserveCode=false){
   const seen=new Set();let added=0,updated=0;
   for(const r of rows){
-    const code=String(r.sku||'').trim().toUpperCase();if(!code||code.length>100||seen.has(code))throw Error('SKU 为空、过长或重复');seen.add(code);
+    const rawCode=String(r.sku||'').trim(),code=preserveCode?rawCode:rawCode.toUpperCase();if(!code||code.length>100||seen.has(code))throw Error('SKU 为空、过长或重复');seen.add(code);
     const old=(state.skus||[]).find(s=>s.sku===code);
     if(old&&!canAccessSkuImage(state,u,old,true))throw Error(`无权修改 SKU ${code}`);
     if(JSON.stringify(skuImportSnapshot(old))!==JSON.stringify(r.expected))throw Error(`SKU ${code} 已被其他用户修改，请刷新后重新导入`);
@@ -3974,7 +3974,7 @@ function prepareSkuImport(state,u,rows,uploads){
     for(const k of ['channel1','customerPrice','lowStock'])if(r[k]!==undefined&&r[k]!==null&&String(r[k]).trim()!==''){
       const n=Number(r[k]);if(!Number.isFinite(n)||n<0||(k==='lowStock'&&!Number.isInteger(n)))throw Error(`SKU ${code} 的价格或安全库存不合法`);next[k]=n;
     }
-    if(!next.name||!next.category||!['USD','CNY'].includes(next.currency)||!Number.isFinite(next.channel1))throw Error(`新增 SKU ${code} 必须填写产品名称、品类、币种和渠道1采购价`);
+    if(!next.name||!next.category||!['USD','CNY'].includes(next.currency)||!Number.isFinite(next.channel1))throw Error(`新增 SKU ${code} 必须填写产品名称、品类、币种和采购价`);
     if(!(state.categories||[]).includes(next.category)||!canAccessSkuImage(state,u,next,true))throw Error(`SKU ${code} 的品类不存在或未授权`);
     const image=uploads.get(r.imageField);if(r.imageField&&!image)throw Error(`SKU ${code} 图片缺失`);
     if(image)Object.assign(next,{imageKey:image.key,imageType:image.type,imageName:image.name,imageUpdatedAt:new Date().toISOString()});

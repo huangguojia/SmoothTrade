@@ -19,9 +19,11 @@ const settlementUi=await readFile(new URL('src/supplier-settlements.js',root),'u
 const supplierPricesWorker=await readFile(new URL("worker/supplier-prices.js",root),"utf8");
 const supplierFinanceWorker=await readFile(new URL("worker/supplier-finance.js",root),"utf8");
 const supplierWorker=await readFile(new URL('worker/suppliers.js',root),'utf8');
+const skuReviewsWorker=await readFile(new URL('worker/sku-reviews.js',root),'utf8');
+const skuReviewsUi=await readFile(new URL('src/sku-reviews.js',root),'utf8');
 const supplierUi=await readFile(new URL('src/suppliers.js',root),'utf8');
 const statePatch=await readFile(new URL("shared/state-patch.js",root),"utf8");
-const bundled=(statePatch+"\n"+settlementWorker+"\n"+supplierPricesWorker+"\n"+supplierFinanceWorker+"\n"+supplierWorker+"\n"+quotation+"\n"+finance+"\n"+statementReview+"\n"+quoteHistoryWorker+"\n"+worker).replace("__HTML__",()=>JSON.stringify(html)).replace("__CSS__",()=>JSON.stringify(css)).replace("__APP__",()=>JSON.stringify(statePatch+"\n"+quotation+"\n"+i18n+"\n"+finance+"\n"+app+"\n"+template+"\n"+skuImport+"\n"+customerQuote+"\n"+historyUi+"\n"+supplierUi+"\n"+settlementUi));
+const bundled=(statePatch+"\n"+settlementWorker+"\n"+supplierPricesWorker+"\n"+supplierFinanceWorker+"\n"+supplierWorker+"\n"+skuReviewsWorker+"\n"+quotation+"\n"+finance+"\n"+statementReview+"\n"+quoteHistoryWorker+"\n"+worker).replace("__HTML__",()=>JSON.stringify(html)).replace("__CSS__",()=>JSON.stringify(css)).replace("__APP__",()=>JSON.stringify(statePatch+"\n"+quotation+"\n"+i18n+"\n"+finance+"\n"+app+"\n"+template+"\n"+skuImport+"\n"+customerQuote+"\n"+historyUi+"\n"+supplierUi+"\n"+skuReviewsUi+"\n"+settlementUi));
 await writeFile(new URL("server/index.js",output),bundled);
 await mkdir(new URL(".openai/",output),{recursive:true});await cp(new URL(".openai/hosting.json",root),new URL(".openai/hosting.json",output));
 await cp(new URL("drizzle/",root),new URL("drizzle/",output),{recursive:true});

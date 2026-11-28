@@ -256,8 +256,8 @@ async function importSkuWorkbook(file){
 function skuImportSnapshot(s){return s?Object.fromEntries(['sku','name','category','currency','channel1','customerPrice','lowStock','imageKey','specType','classifications'].map(k=>[k,s[k]??null])):null;}
 function skuTemplateWorkbook(){
   if(!window.XLSX)return toast('Excel 组件加载失败，请刷新重试');
-  const wb=XLSX.utils.book_new(),headers=['SKU','产品名称','品类','币种','渠道1采购价','客户报价','安全库存','产品图片','规格类型','分类'];
+  const wb=XLSX.utils.book_new(),headers=['SKU','产品名称','品类','币种','采购价','客户报价','低库存预警阈值','产品图片','规格类型','分类'];
   const ws=XLSX.utils.aoa_to_sheet([headers]);ws['!cols']=[{wch:20},{wch:28},{wch:18},{wch:10},{wch:18},{wch:15},{wch:12},{wch:24},{wch:22},{wch:30}];ws['!rows']=[{hpt:24},...Array.from({length:2000},()=>({hpt:65}))];ws['!ref']='A1:J2001';
   XLSX.utils.book_append_sheet(wb,ws,'SKU');
-  const help=XLSX.utils.aoa_to_sheet([['填写说明'],['每行一个 SKU，每个 SKU 最多一张产品主图。'],['I 列规格类型：例如单枚、整版、卷筒；J 列分类：支持多个标签，以中文顿号、逗号或分号分隔，例如节日、纪念。'],['规格类型和分类选填；已有 SKU 留空保留原值，需清空时请使用页面编辑。不同规格若需独立价格或库存，请使用不同 SKU。'],['在 H 列插入单元格内图片（Excel / WPS），或浮动图片；浮动图片左上角须在对应 SKU 行的 H 单元格内。'],['已有 SKU 可只填 SKU 和图片；其他字段留空保留原值，图片留空保留原图。'],['新增 SKU 必填：SKU、产品名称、已授权品类、币种、渠道1采购价。'],['JPG、PNG、WEBP 单张原图最大 100MB，超过 5MB 自动压缩后上传；每批最多 2000 个 SKU，表格最大 1GB（1024MB），本批图片总量不超过 1GB；图片逐张上传。'],['支持 WPS DISPIMG 和 Excel 单元格内本地嵌入图片；不支持外部 IMAGE 链接。'],['请保存为 .xlsx。CSV 和旧 .xls 仅用于文字数据，不包含产品图片。']]);help['!cols']=[{wch:110}];XLSX.utils.book_append_sheet(wb,help,'填写说明');XLSX.writeFile(wb,'ProfitFlow_SKU含图片导入模板.xlsx');
+  const help=XLSX.utils.aoa_to_sheet([['填写说明'],['每行一个 SKU，每个 SKU 最多一张产品主图。'],['I 列规格类型：例如单枚、整版、卷筒；J 列分类：支持多个标签，以中文顿号、逗号或分号分隔，例如节日、纪念。'],['规格类型和分类选填；已有 SKU 留空保留原值，需清空时请使用页面编辑。不同规格若需独立价格或库存，请使用不同 SKU。'],['在 H 列插入单元格内图片（Excel / WPS），或浮动图片；浮动图片左上角须在对应 SKU 行的 H 单元格内。'],['已有 SKU 可只填 SKU 和图片；其他字段留空保留原值，图片留空保留原图。'],['新增 SKU 必填：SKU、产品名称、已授权品类、币种、采购价。'],['JPG、PNG、WEBP 单张原图最大 100MB，超过 5MB 自动压缩后上传；每批最多 2000 个 SKU，表格最大 1GB（1024MB），本批图片总量不超过 1GB；图片逐张上传。'],['支持 WPS DISPIMG 和 Excel 单元格内本地嵌入图片；不支持外部 IMAGE 链接。'],['请保存为 .xlsx。CSV 和旧 .xls 仅用于文字数据，不包含产品图片。']]);help['!cols']=[{wch:110}];XLSX.utils.book_append_sheet(wb,help,'填写说明');XLSX.writeFile(wb,'ProfitFlow_SKU含图片导入模板.xlsx');
 }

@@ -1363,3 +1363,27 @@ SKU / 名称 / 规格 / 分类	SKU / name / specification / classification	SKU /
 SKU / 数量	SKU / Quantity	SKU / Cantidad
 恢复备货	Resume preparation	Reanudar preparación
 发货进度	Shipping progress	Estado del envío
+SKU 审核	SKU review	Revisión de SKU
+申请记录	Submission history	Historial de solicitudes
+提交新品	Submit new product	Proponer producto nuevo
+申请修改	Propose changes	Proponer cambios
+低库存预警阈值	Low-stock alert threshold	Umbral de aviso de stock bajo
+提交审核	Submit for review	Enviar a revisión
+修改后重提	Revise and resubmit	Corregir y reenviar
+申请前	Before submission	Antes de la solicitud
+申请内容	Proposed values	Valores propuestos
+产品主图（选填）	Product image (optional)	Imagen del producto (opcional)
+提交的主图	Submitted image	Imagen enviada
+审核意见	Review notes	Comentarios de revisión
+返回申请列表	Back to submissions	Volver a solicitudes
+暂无符合条件的申请。	No matching submissions.	No hay solicitudes coincidentes.
+提交新品或商品资料变更，在申请记录中查看运营审核结果。	Submit products or changes and track their review in submission history.	Envíe productos o cambios y consulte los resultados en el historial de solicitudes.
+审核供应商提交的商品资料，也可直接新增 SKU。库存为当前供货方的可用数量。	Review supplier submissions or add a SKU directly. Stock shows the current supplier’s available quantity.	Revise productos enviados o añada un SKU. El stock indica la cantidad disponible del proveedor actual.
+未绑定	Unassigned	Sin asignar
+驳回时必填	Required for rejection	Obligatorio para rechazar
+重新提交时请重新选择主图。	Select the image again when resubmitting.	Vuelva a seleccionar la imagen al reenviar.
+支持 JPG、PNG、WEBP，最大 5 MB。修改时留空保留原图。	JPG, PNG or WEBP up to 5 MB. Leave blank to keep the current image.	JPG, PNG o WEBP hasta 5 MB. Deje vacío para conservar la imagen actual.
+多个分类用顿号分隔	Separate categories with commas	Separe las etiquetas con comas
+已提交运营审核	Submitted for operations review	Enviado a revisión de operaciones
+SKU 已生效	SKU published	SKU publicado
+申请已驳回	Submission rejected	Solicitud rechazada

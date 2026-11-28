@@ -1092,3 +1092,9 @@ textarea,option{color:var(--ink);font-family:inherit}
 .fulfillment-table td{vertical-align:top}
 .fulfillment-table td small{display:block;line-height:1.5;overflow-wrap:anywhere}
 .fulfillment-table .inline-actions{display:flex;flex-wrap:wrap;gap:6px}
+
+.sku-request-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid #e4e8ef}
+.sku-request-row small{display:block;margin-top:4px;color:#526176}
+.sku-review-diff{width:100%;margin:12px 0;text-align:left}
+.sku-review-diff td,.sku-review-diff th{padding:7px;overflow-wrap:anywhere}
+#sku-proposal-form,#sku-decision-form{display:grid;gap:10px;margin:12px 0}

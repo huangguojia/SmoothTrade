@@ -91,6 +91,10 @@ async function trade(origin, password,supplierType) {
   const shipped = line(await buyer('state'));
   assert.equal(shipped.trackingNo, 'TEST-FLOW-01');
   assert.equal(shipped.fulfillmentStatus, '已发货');
+  for(const actor of [ops,supplier]){
+    const row=(await actor('suppliers/catalog')).products.find(p=>p.sku===sku);
+    assert.equal(row.availableQty,3,'Both SKU lists use available stock after shipping two of five units');
+  }
   assert.equal((await follow()).progress,'已发货');
   await updateTask(ops, {action:'return',note:'物流单号需更正'});
   assert.equal((await follow()).exception,'物流异常');

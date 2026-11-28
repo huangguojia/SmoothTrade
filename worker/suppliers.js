@@ -141,6 +141,7 @@ async function suppliersApi(req,env,u,url){
  }
  if(path==='/api/suppliers/prices')return await supplierPricesApi(req,env,u,url,state);
  if(path.startsWith('/api/suppliers/finance'))return await supplierFinanceApi(req,env,u,url,state,row);
+ if(path.startsWith('/api/suppliers/sku-requests'))return await supplierSkuRequestsApi(req,env,u,url,state,row.version);
  if(['/api/suppliers/catalog','/api/suppliers/sku-binding'].includes(path))return supplierCatalogApi(req,env,u,url,state);
  if(path==='/api/suppliers'&&method==='GET'){
   if(u.role==='supplier')return json({error:'无权访问供应商目录'},403);
@@ -318,7 +319,15 @@ async function supplierCatalog(env,state){
 async function supplierCatalogApi(req,env,u,url,state){
  if(url.pathname==='/api/suppliers/catalog'&&req.method==='GET'){
   const catalog=await supplierCatalog(env,state),rows=catalog.filter(s=>u.role==='supplier'?s.supplierId===u.supplierId:u.role==='admin'||(u.categories||state.assignedCategories||[]).includes(s.category));
-  return json({products:rows.map(s=>u.role==='supplier'?Object.fromEntries(['sku','name','category','specType','classifications','currency','supplyPrice','hasImage','imageUpdatedAt'].map(k=>[k,s[k]])):s)});
+  const inventoryBySupplier=new Map();
+  const products=rows.map(s=>{
+   if(s.supplierId && !inventoryBySupplier.has(s.supplierId))
+    inventoryBySupplier.set(s.supplierId,serverInventory(supplierStockView(state,s.supplierId,[])));
+   const availableQty=s.supplierId?(inventoryBySupplier.get(s.supplierId)[s.sku]?.available??0):null;
+   const product=u.role==='supplier'?Object.fromEntries(['sku','name','category','specType','classifications','currency','supplyPrice','hasImage','imageUpdatedAt'].map(k=>[k,s[k]])):s;
+   return {...product,availableQty};
+  });
+  return json({products,categories:u.role==='supplier'?(state.categories||[]):undefined});
  }
  if(url.pathname==='/api/suppliers/sku-binding'&&req.method==='POST'){
   if(u.role!=='admin')return json({error:'仅管理员可以修改 SKU 绑定'},403);

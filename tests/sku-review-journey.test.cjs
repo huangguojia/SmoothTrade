@@ -1,0 +1,76 @@
+const assert=require('node:assert/strict');
+const {runLocalSite,signIn}=require('./helpers/local-site.cjs');
+const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jvV0AAAAASUVORK5CYII=','base64');
+async function run(origin,password){
+  const ops=await signIn(origin,'operations',password),admin=await signIn(origin,'admin',password);
+  const initial=(await admin('state')).state;
+  await admin('state/changes',{changes:['categories','assignedCategories'].map(field=>({field,before:initial[field],after:['纸品','图书']})),auditLogs:[]});
+  const {id:owner}=await admin('suppliers',{name:'纸品自营',username:'sup.paper',supplierType:'self_operated',password});
+  const {id:otherOwner}=await admin('suppliers',{name:'外部供货',username:'sup.books',categories:['纸品'],password});
+  const supplier=await signIn(origin,'sup.paper',password),other=await signIn(origin,'sup.books',password);
+  const requests='suppliers/sku-requests',catalog=async actor=>(await actor('suppliers/catalog')).products;
+  const get=async(actor,sku)=>(await catalog(actor)).find(p=>p.sku===sku);
+  const create={kind:'create',sku:'REVIEW-01',name:'卡片',category:'纸品',currency:'CNY',supplyPrice:2,specType:'套',classifications:['纸卡']};
+  const proposal=(p,name)=>({...p,kind:'edit',expected:p,name});
+  const review=(id,decision,opts={})=>ops(requests+'/'+id+'/review',{decision,...opts});
+  async function upload(actor,fields){
+    const data=new FormData();data.set('request',JSON.stringify(fields));data.set('image',new Blob([png],{type:'image/png'}),'card.png');
+    return actor(requests,data);
+  }
+  async function getImage(user,path){
+    const login=await fetch(origin+'/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:user,password})});
+    const cookie=login.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ');
+    return fetch(origin+'/api/'+path,{headers:{cookie}});
+  }
+  const {id}=await upload(supplier,create);
+  assert(!await get(ops,create.sku),'Pending product must stay out of the live catalog');
+  assert.deepEqual((await other(requests)).requests,[]);
+  await other(requests+'/'+id+'/image',undefined,404);
+  assert.deepEqual(Buffer.from(await (await getImage('operations',requests+'/'+id+'/image')).arrayBuffer()),png);
+  await supplier(requests,create,409);
+  await supplier(requests+'/'+id+'/review',{decision:'approve',customerPrice:9},403);
+  await ops(requests+'/'+id+'/review',{decision:'approve'},422);
+  await ops(requests+'/'+id+'/review',{decision:'reject',reason:' '},422);
+  await review(id,'reject',{reason:'请补充准确名称'});
+  assert.equal((await supplier(requests)).requests[0].reason,'请补充准确名称');
+  assert(!await get(ops,create.sku));
+  const next=await upload(supplier,{...create,name:'明信片'});
+  await review(next.id,'approve',{customerPrice:9});
+  await ops(requests+'/'+next.id+'/review',{decision:'approve',customerPrice:1},409);
+  let product=await get(supplier,create.sku);
+  assert.equal(product.name,'明信片');assert.equal(product.availableQty,0);assert(product.hasImage);
+  assert.equal((await get(ops,create.sku)).supplierId,owner);
+  assert(!await get(other,create.sku),'Explicit binding must take priority over another supplier’s category');
+  assert.deepEqual(Buffer.from(await (await getImage('sup.paper','sku-images/'+create.sku)).arrayBuffer()),png);
+  const stock={poNo:'LOT',sku:create.sku,qty:9,receivedQty:8,damagedQty:1,price:1,currency:'CNY',date:'2026-11-28',status:'已入库'};
+  await supplier('state/changes',{changes:[{field:'purchases',key:'LOT',before:[],after:[stock]}],auditLogs:[]});
+  product=await get(supplier,create.sku);
+  assert.equal(product.availableQty,7);
+  assert.equal((await get(ops,create.sku)).availableQty,product.availableQty);
+  await other(requests,proposal(product,'不能修改'),403);
+  const edit=await supplier(requests,{...proposal(product,'纪念明信片'),supplyPrice:3,category:'图书',customerPrice:1,availableQty:100,lowStock:100});
+  assert.equal((await get(ops,create.sku)).name,'明信片');
+  const restrict=async(before,after)=>admin('state/changes',{changes:[{field:'assignedCategories',before,after}],auditLogs:[]});
+  await restrict(['纸品','图书'],['纸品']);
+  assert(!(await ops(requests)).requests.some(r=>r.id===edit.id));
+  await ops(requests+'/'+edit.id+'/review',{decision:'approve'},404);
+  await restrict(['纸品'],['纸品','图书']);
+  await review(edit.id,'approve');
+  const live=(await admin('state')).state.skus.find(s=>s.sku===create.sku);
+  assert.deepEqual([live.name,live.category,live.channel1,live.customerPrice,live.lowStock],['纪念明信片','图书',3,9,0]);
+  product=await get(supplier,create.sku);assert.equal(product.availableQty,7);
+  await supplier(requests,proposal({...product,name:'过期页面'},'新名称'),409);
+  const conflict=await supplier(requests,proposal(product,'另一名称'));
+  const snapshot=Object.fromEntries(['sku','name','category','currency','channel1','customerPrice','lowStock','imageKey','specType','classifications'].map(k=>[k,live[k]??null]));
+  await ops('skus/import',{rows:[{sku:live.sku,expected:snapshot,name:'运营校正'}]});
+  await ops(requests+'/'+conflict.id+'/review',{decision:'approve'},409);
+  await review(conflict.id,'reject',{reason:'请基于最新资料修改'});
+  const moved=await supplier(requests,proposal(await get(supplier,live.sku),'原供货方修改'));
+  const bound=await get(ops,live.sku);
+  await admin('suppliers/sku-binding',{sku:live.sku,supplierId:otherOwner,version:bound.bindingVersion});
+  await ops(requests+'/'+moved.id+'/review',{decision:'approve'},409);
+  assert.equal((await get(other,live.sku)).name,'运营校正');
+  assert.equal((await get(ops,live.sku)).availableQty,0);
+  assert.equal((await supplier(requests)).requests.filter(r=>r.status==='已通过').length,2);
+}
+runLocalSite(run).then(()=>console.log('PASS supplier SKU lifecycle, attachment access, available stock and stale approvals')).catch(e=>{console.error(e);process.exitCode=1;});

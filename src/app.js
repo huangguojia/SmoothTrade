@@ -1556,16 +1556,16 @@ async function saveSkuImage(code,remove=false){
 
 function skuPage() {
   currentCustomer = "ALL";
-  const inv = inventory(),
-    items = skuItems(),
+  setTimeout(loadOperationsSkuStock,0);
+  const items = skuItems(),
     selected = items.filter((s) => selectedSkus.has(s.sku)).length,
     more = [
       `<button type="button" class="more-menu-item" data-import="sku">表格导入 SKU</button>`,
       `<button type="button" class="more-menu-item" data-template="sku">下载含图片模板</button>`,
       `<button type="button" class="more-menu-item" data-optimize-stamps="1">压缩 Stamps 图片</button>`,
     ].join(""),
-    actions = `<label class="sku-search-control">搜索产品<input id="sku-search-input" value="${esc(skuSearch)}" placeholder="SKU / 名称 / 规格 / 分类"></label><button class="action-button secondary" data-search-sku="1">检索</button>${skuSearch || skuSpecFilter || skuClassFilter ? '<button class="action-button secondary" data-clear-sku-search="1">清除</button>' : ""}<div class="toolbar-primary-group">${moreMenu(more)}<button class="primary-button" data-new-sku="single">＋ 新增 SKU</button></div>`;
-  return `${opHeader("SKU 管理", "支持单个新增、表格导入、逐个编辑和删除。产品主数据不按分销商过滤；已被采购或订单引用的 SKU 不允许删除。", actions, { hideCustomer: true, hideDates: true, filters: skuAttributeFilters() })}${panel(
+    actions = `<label class="sku-search-control">搜索产品<input id="sku-search-input" value="${esc(skuSearch)}" placeholder="SKU / 名称 / 规格 / 分类"></label><button class="action-button secondary" data-search-sku="1">检索</button>${skuSearch || skuSpecFilter || skuClassFilter ? '<button class="action-button secondary" data-clear-sku-search="1">清除</button>' : ""}<div class="toolbar-primary-group">${moreMenu(more)}<button class="action-button" data-sku-review-list>SKU 审核</button><button class="primary-button" data-new-sku="single">＋ 新增 SKU</button></div>`;
+  return `${opHeader("SKU 管理", "审核供应商提交的商品资料，也可直接新增 SKU。库存为当前供货方的可用数量。", actions, { hideCustomer: true, hideDates: true, filters: skuAttributeFilters() })}${panel(
     "产品数据表",
     `${items.length} 个当前可见 SKU${skuSearch ? ` · 检索：${esc(skuSearch)}` : ""} · 已选择 ${selected} 个`,
     table(
@@ -1577,24 +1577,24 @@ function skuPage() {
         "规格类型",
         "分类",
         "币种",
-        "渠道1采购价",
-        "当前移动成本",
+        "采购价",
+        "供应商",
         "默认分销价",
-        "安全库存",
+        "库存",
         "操作",
       ],
       items.map((s) => [
         `<span class="check-cell"><input class="row-check" type="checkbox" data-select-sku="${esc(s.sku)}" ${selectedSkus.has(s.sku) ? "checked" : ""}></span>`,
-        s.sku,
+        `<strong>${esc(s.sku)}</strong>`,
         skuProductCell(s),
         esc(s.category),
         esc(s.specType||'—'),
         `<div class="sku-class-tags">${(s.classifications||[]).map(x=>`<span>${esc(x)}</span>`).join('')||'—'}</div>`,
         s.currency,
         money(s.channel1, s.currency),
-        money(inv[s.sku]?.avg, s.currency),
+        `<span data-sku-owner="${esc(s.sku)}">…</span>`,
         money(s.customerPrice, s.currency),
-        s.lowStock,
+        `<span data-sku-stock="${esc(s.sku)}">…</span>`,
         `<div class="inline-actions"><button class="action-button" data-edit-sku="${esc(s.sku)}">编辑</button><button class="action-button danger" data-delete-sku="${esc(s.sku)}">删除</button></div>`,
       ]),
       "sku-attributes-scroll",
@@ -4489,9 +4489,9 @@ const aliases = {
     specType: ["规格类型", "规格", "specType", "Specification Type"],
     classifications: ["分类", "产品分类", "classifications", "Classification", "Product Classification"],
     currency: ["币种", "currency"],
-    channel1: ["渠道1采购价", "channel1", "Channel 1 Price"],
+    channel1: ["采购价", "渠道1采购价", "channel1", "Channel 1 Price"],
     customerPrice: ["客户报价", "customerPrice", "Customer Price"],
-    lowStock: ["安全库存", "lowStock", "Low Stock"],
+    lowStock: ["低库存预警阈值", "安全库存", "lowStock", "Low Stock"],
   },
   purchase: {
     date: ["日期", "date"],
@@ -5039,7 +5039,7 @@ async function importFile(type, file) {
       r.currency = String(r.currency).trim().toUpperCase();
       if (!r.sku || !r.name || !r.category || !r.currency || r.channel1 === "")
         throw Error(
-          `SKU ${r.sku || "未填写"} 必须填写产品名称、品类、币种和渠道1采购价`,
+          `SKU ${r.sku || "未填写"} 必须填写产品名称、品类、币种和采购价`,
         );
       if (seen.has(r.sku)) throw Error(`导入表中 SKU 重复：${r.sku}`);
       seen.add(r.sku);
@@ -5050,7 +5050,7 @@ async function importFile(type, file) {
       if (!["USD", "CNY"].includes(r.currency))
         throw Error(`SKU ${r.sku} 的币种仅支持 USD 或 CNY`);
       if (!Number.isFinite(Number(r.channel1)) || Number(r.channel1) < 0)
-        throw Error(`SKU ${r.sku} 的渠道1采购价不合法`);
+        throw Error(`SKU ${r.sku} 的采购价不合法`);
     }
     rows.forEach((r) => {
       const i = db.skus.findIndex((x) => x.sku === r.sku),
@@ -5224,7 +5224,7 @@ async function importFile(type, file) {
 }
 const templates = {
   sku: [
-    ["SKU", "产品名称", "品类", "币种", "渠道1采购价", "客户报价", "安全库存"],
+    ["SKU", "产品名称", "品类", "币种", "采购价", "客户报价", "低库存预警阈值"],
     ["SKU-001", "示例产品", "Vape", "USD", 10, 16, 20],
   ],
   purchase: [
@@ -5574,7 +5574,7 @@ function openNewSku(mode = "single") {
   showDrawer(
     "CREATE SKU",
     "新增单个 SKU",
-    `<div class="drawer-section"><p class="drawer-help">SKU 编码保存后不可修改，且不能与现有 SKU 重复。</p></div><label>SKU 编码<input id="new-sku-code" placeholder="例如：GB-NEW01"></label><label>产品名称<input id="new-sku-name" placeholder="请输入产品名称"></label><div class="payment-amounts"><label>品类<select id="new-sku-category">${db.assignedCategories.map((c) => `<option>${esc(c)}</option>`).join("")}</select></label><label>币种<select id="new-sku-currency"><option>USD</option><option>CNY</option></select></label></div>${skuAttributeInputs("new")}<div class="fee-inputs"><label>渠道 1 参考价<input id="new-sku-channel1" type="number" min="0" step="0.01" value="0"></label><label>默认分销价<input id="new-sku-price" type="number" min="0" step="0.01" value="0"></label></div><label>安全库存<input id="new-sku-low" type="number" min="0" step="1" value="0"></label><label>新增原因<textarea id="new-sku-reason" placeholder="必填"></textarea></label><div class="drawer-actions one"><button class="approve" data-save-new-skus="single">保存新 SKU</button></div>`,
+    `<div class="drawer-section"><p class="drawer-help">SKU 编码保存后不可修改，且不能与现有 SKU 重复。</p></div><label>SKU 编码<input id="new-sku-code" placeholder="例如：GB-NEW01"></label><label>产品名称<input id="new-sku-name" placeholder="请输入产品名称"></label><div class="payment-amounts"><label>品类<select id="new-sku-category">${db.assignedCategories.map((c) => `<option>${esc(c)}</option>`).join("")}</select></label><label>币种<select id="new-sku-currency"><option>USD</option><option>CNY</option></select></label></div>${skuAttributeInputs("new")}<div class="fee-inputs"><label>采购价<input id="new-sku-channel1" type="number" min="0" step="0.01" value="0"></label><label>默认分销价<input id="new-sku-price" type="number" min="0" step="0.01" value="0"></label></div><label>低库存预警阈值<input id="new-sku-low" type="number" min="0" step="1" value="0"></label><label>新增原因<textarea id="new-sku-reason" placeholder="必填"></textarea></label><div class="drawer-actions one"><button class="approve" data-save-new-skus="single">保存新 SKU</button></div>`,
   );
 }
 async function saveNewSkus() {
@@ -5651,7 +5651,7 @@ function openSkuEditor(sku) {
   showDrawer(
     "SKU EDIT",
     `编辑 SKU · ${s.sku}`,
-    `<div class="drawer-section"><p class="drawer-help">SKU 编码是唯一识别码，保存后不可修改。价格调整只影响新订单，不改变历史订单价格快照。</p></div><label>SKU 编码<input value="${esc(s.sku)}" disabled></label><label>产品名称<input id="edit-sku-name" value="${esc(s.name)}"></label><div class="payment-amounts"><label>品类<select id="edit-sku-category">${[...new Set([...db.assignedCategories, s.category])].map((c) => `<option ${c === s.category ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></label><label>币种<select id="edit-sku-currency"><option ${s.currency === "USD" ? "selected" : ""}>USD</option><option ${s.currency === "CNY" ? "selected" : ""}>CNY</option></select></label></div>${skuAttributeInputs("edit",s)}<div class="fee-inputs"><label>渠道 1 参考价<input id="edit-sku-channel1" type="number" step="0.01" value="${s.channel1}"></label><label>默认分销价<input id="edit-sku-price" type="number" step="0.01" value="${s.customerPrice}"></label></div><label>安全库存<input id="edit-sku-low" type="number" step="1" min="0" value="${s.lowStock}"></label><label>修改原因<textarea id="edit-sku-reason" placeholder="价格或品类发生变化时填写原因"></textarea></label><div class="drawer-actions one"><button class="approve" data-save-sku="${esc(s.sku)}">保存 SKU 修改</button></div>`,
+    `<div class="drawer-section"><p class="drawer-help">SKU 编码是唯一识别码，保存后不可修改。价格调整只影响新订单，不改变历史订单价格快照。</p></div><label>SKU 编码<input value="${esc(s.sku)}" disabled></label><label>产品名称<input id="edit-sku-name" value="${esc(s.name)}"></label><div class="payment-amounts"><label>品类<select id="edit-sku-category">${[...new Set([...db.assignedCategories, s.category])].map((c) => `<option ${c === s.category ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></label><label>币种<select id="edit-sku-currency"><option ${s.currency === "USD" ? "selected" : ""}>USD</option><option ${s.currency === "CNY" ? "selected" : ""}>CNY</option></select></label></div>${skuAttributeInputs("edit",s)}<div class="fee-inputs"><label>采购价<input id="edit-sku-channel1" type="number" step="0.01" value="${s.channel1}"></label><label>默认分销价<input id="edit-sku-price" type="number" step="0.01" value="${s.customerPrice}"></label></div><label>低库存预警阈值<input id="edit-sku-low" type="number" step="1" min="0" value="${s.lowStock}"></label><label>修改原因<textarea id="edit-sku-reason" placeholder="价格或品类发生变化时填写原因"></textarea></label><div class="drawer-actions one"><button class="approve" data-save-sku="${esc(s.sku)}">保存 SKU 修改</button></div>`,
   );
 }
 async function saveSkuEdit(sku) {
