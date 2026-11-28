@@ -1,3 +1,45 @@
+// Each supplier owns one stock book. A single designated book carries the old warehouse balances.
+function supplierStockBook(state,id){
+ const books=state.supplierStockBooks??={};
+ return books[id]??={purchases:[],issues:[],purchaseSequence:0};
+}
+function supplierStockView(state,id,catalog){
+ const legacy=!!id && state.legacyWarehouseSupplierId===id;
+ const book=state.supplierStockBooks?.[id]||{};
+ const purchases=(legacy?state.purchases:book.purchases)||[], issues=book.issues||[];
+ const orders=legacy?(state.orders||[]).filter(o=>!isVoidedOrder(o)&&o.fulfillmentSource!=='external'&&!['supplier','external'].includes(o.fulfillmentMode))
+   .map(({orderNo,sku,qty,date,fulfillmentStatus,orderReviewStatus})=>({orderNo,sku,qty,date,fulfillmentStatus,orderReviewStatus})):[];
+ const codes=new Set([...purchases,...orders,...issues].map(x=>x.sku));
+ for(const item of catalog)if(item.supplierId===id)codes.add(item.sku);
+ const skus=(state.skus||[]).filter(s=>codes.has(s.sku)).map(({sku,name,category,currency,lowStock})=>({sku,name,category,currency,lowStock}));
+ const categories=[...new Set(skus.map(s=>s.category))];
+ return {skus,categories,assignedCategories:categories,orders:[...orders,...issues],purchases,
+   purchaseSequence:(legacy?state.purchaseSequence:book.purchaseSequence)||0,customers:[],systemUsers:[],auditLogs:[],
+   collectionMethodConfig:{},priceOverrides:{},categoryMarkups:{}};
+}
+async function supplierStockState(env,state,user){
+ const [catalog,tasks]=await Promise.all([supplierCatalog(env,state),env.DB.prepare(
+  "SELECT DISTINCT item.value->>'$.sku' AS sku FROM supplier_tasks t,json_each(t.payload,'$.items') item WHERE supplier_id=? AND status NOT IN ('待放行','已撤回')"
+ ).bind(user.supplierId).all()]);
+ return supplierStockView(state,user.supplierId,[...catalog,...(tasks.results||[]).map(item=>({...item,supplierId:user.supplierId}))]);
+}
+function recordSupplierStockIssue(state,task,items,stamp){
+ const book=supplierStockBook(state,task.supplier_id);
+ if(book.issues.some(issue=>issue.taskId===task.id))return '';
+ const inventory=serverInventory(supplierStockView(state,task.supplier_id,[]));
+ const quantities=new Map();
+ for(const item of items)quantities.set(item.sku,(quantities.get(item.sku)||0)+Number(item.qty));
+ for(const [sku,qty] of quantities){
+  const available=inventory[sku]?.available||0;
+  if(!Number.isSafeInteger(qty)||qty<=0||available<qty)return sku+' 可用库存 '+available+'，本次需 '+qty+'，请先采购入库';
+ }
+ for(const [sku,qty] of quantities){
+  const currency=state.skus.find(s=>s.sku===sku)?.currency||'USD';
+  book.issues.push({taskId:task.id,orderNo:task.order_no,sku,qty,date:stamp.slice(0,10),fulfillmentStatus:'已发货',
+    currency,costCents:Math.round(inventory[sku].avg*qty*100)});
+ }
+ return '';
+}
 function supplierShipmentRecorded(t){return ['已发货','待运营核实','已核实'].includes(t.status)&&!!t.carrier&&!!t.tracking_no;}
 // Supplier access is isolated from the main app state and financial records.
 async function supplierLoginAccount(env, username){
@@ -17,6 +59,18 @@ async function suppliersApi(req,env,u,url){
  if(!row)return json({error:'系统尚未初始化'},409);
  const orderLines=new Map();for(const x of state.orders||[]){if(!orderLines.has(x.orderNo))orderLines.set(x.orderNo,[]);orderLines.get(x.orderNo).push(x);}
  const linesFor=no=>orderLines.get(no)||[];
+ if(/^\/api\/suppliers\/[^/]+\/legacy-stock$/.test(path)&&method==='POST'){
+  if(u.role!=='admin')return json({error:'仅管理员可以指定原本仓台账归属'},403);
+  const id=path.split('/')[3];
+  if(state.legacyWarehouseSupplierId)return json({error:'原本仓台账已归属供应商'},409);
+  if(!await env.DB.prepare("SELECT id FROM supplier_accounts WHERE id=? AND status='正常'").bind(id).first())return json({error:'请选择启用的供应商'},422);
+  const book = state.supplierStockBooks?.[id];
+  if(book?.purchases?.length || book?.issues?.length)return json({error:'请选择尚无库存记录的供应商，避免合并两套存货成本'},409);
+  const guard="EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=? AND json_extract(payload,'$.legacyWarehouseSupplierId')=?)";
+  const writes=await env.DB.batch([env.DB.prepare("UPDATE app_state SET payload=json_set(payload,'$.legacyWarehouseSupplierId',?),version=version+1,updated_by=?,updated_at=? WHERE id=1 AND version=?").bind(id,u.username,stamp,row.version),
+    supplierEvent(env,u,id,'承接原本仓台账',id,stamp,guard,[row.version+1,id])]);
+  return writes[0].meta.changes?json({ok:true}):json({error:'台账已更新，请刷新'},409);
+ }
  if(path==='/api/suppliers/prices')return await supplierPricesApi(req,env,u,url,state);
  if(path.startsWith('/api/suppliers/finance'))return await supplierFinanceApi(req,env,u,url,state,row);
  if(['/api/suppliers/catalog','/api/suppliers/sku-binding'].includes(path))return supplierCatalogApi(req,env,u,url,state);
@@ -25,14 +79,13 @@ async function suppliersApi(req,env,u,url){
   const accounts=(await env.DB.prepare('SELECT id,username,name,status,contact,version,supplier_type AS supplierType FROM supplier_accounts ORDER BY created_at DESC').all()).results||[];
   const bindings=(await env.DB.prepare('SELECT * FROM supplier_categories').all()).results||[];
   const catalog=await supplierCatalog(env,state);
-  return json({accounts:accounts.filter(a=>u.role==='admin'||a.supplierType==='external').map(x=>({...x,skuIds:catalog.filter(s=>s.supplierId===x.id).map(s=>s.sku),categories:bindings.filter(b=>b.supplier_id===x.id).map(b=>b.category)}))});
+  return json({legacyWarehouseSupplierId:state.legacyWarehouseSupplierId||null,accounts:accounts.map(x=>({...x,skuIds:catalog.filter(s=>s.supplierId===x.id).map(s=>s.sku),categories:bindings.filter(b=>b.supplier_id===x.id).map(b=>b.category)}))});
  }
  if(path==='/api/suppliers'&&method==='POST'){
   if(u.role!=='admin')return json({error:'仅管理员可以创建供应商'},403);
   const b=await req.json(),name=String(b.name||'').trim(),username=String(b.username||'').trim(),password=String(b.password||''),supplierType=b.supplierType??'external',categories=b.categories??[];
   if(!['external','self_operated'].includes(supplierType))return json({error:'供应商类型无效'},422);
-  if(supplierType==='self_operated' && (!Array.isArray(categories)||categories.length))return json({error:'自营供应商使用公司本仓，无需绑定直发品类'},422);
-  if(!name||name.length>100||!/^sup\.[a-zA-Z0-9._-]{2,50}$/.test(username)||!Array.isArray(categories)||(supplierType==='external'&&!categories.length)||new Set(categories).size!==categories.length||categories.some(c=>!(state.categories||[]).includes(c)))return json({error:'填写名称、sup. 开头的账号，并选择有效品类'},422);
+  if(!name||name.length>100||!/^sup\.[a-zA-Z0-9._-]{2,50}$/.test(username)||!Array.isArray(categories)||new Set(categories).size!==categories.length||categories.some(c=>!(state.categories||[]).includes(c)))return json({error:'填写名称、sup. 开头的账号，并选择有效品类'},422);
   if(password.length<10||password.length>128||!/[a-z]/.test(password)||!/[A-Z]/.test(password)||!/[0-9]/.test(password)||!/[\W_]/.test(password))return json({error:'密码需10–128位，包含大小写字母、数字、特殊字符'},422);
   if(stateUser(state,username))return json({error:'登录账号已被使用'},409);
   const id=crypto.randomUUID(),hash=await strongHash(password);
@@ -44,12 +97,11 @@ async function suppliersApi(req,env,u,url){
   const id=path.split('/')[3],b=await req.json(),a=await env.DB.prepare('SELECT * FROM supplier_accounts WHERE id=?').bind(id).first();
   if(!a)return json({error:'账号不存在'},404);if(a.version!==b.version)return json({error:'账号已更新，请刷新'},409);
   if(b.supplierType!==undefined && b.supplierType!==a.supplier_type)return json({error:'已建账号的供应商类型不可变更'},422);
-  if(a.supplier_type==='self_operated' && b.categories!==undefined)return json({error:'自营供应商使用公司本仓，无需绑定直发品类'},422);
   const status=b.status??a.status;if(!['正常','停用'].includes(status))return json({error:'无效账号状态'},422);
   let passwordHash=a.password_hash;
   if(b.password){if(typeof b.password!=='string'||b.password.length<10||b.password.length>128||!/[a-z]/.test(b.password)||!/[A-Z]/.test(b.password)||!/[0-9]/.test(b.password)||!/[\W_]/.test(b.password))return json({error:'密码需10–128位，包含大小写字母、数字、特殊字符'},422);passwordHash=await strongHash(b.password);}
   const changes=[env.DB.prepare('UPDATE supplier_accounts SET status=?,password_hash=?,version=version+1,updated_at=? WHERE id=? AND version=?').bind(status,passwordHash,stamp,id,b.version),env.DB.prepare('DELETE FROM supplier_sessions WHERE supplier_id=?').bind(id),supplierEvent(env,u,id,'更新供应商账号',status,stamp,'EXISTS(SELECT 1 FROM supplier_accounts WHERE id=? AND version=? AND updated_at=?)',[id,b.version+1,stamp])];
-  if(b.categories!==undefined){if(!Array.isArray(b.categories)||!b.categories.length||new Set(b.categories).size!==b.categories.length||b.categories.some(c=>!(state.categories||[]).includes(c)))return json({error:'请选择有效且不重复的品类'},422);const guard='EXISTS(SELECT 1 FROM supplier_accounts WHERE id=? AND version=? AND updated_at=?)';changes.push(env.DB.prepare('DELETE FROM supplier_categories WHERE supplier_id=? AND '+guard).bind(id,id,b.version+1,stamp),...b.categories.map(c=>env.DB.prepare('INSERT INTO supplier_categories(category,supplier_id) SELECT ?,? WHERE '+guard).bind(c,id,id,b.version+1,stamp)),supplierEvent(env,u,id,'调整供应商品类',JSON.stringify(b.categories),stamp,guard,[id,b.version+1,stamp]));}
+  if(b.categories!==undefined){if(!Array.isArray(b.categories)||new Set(b.categories).size!==b.categories.length||b.categories.some(c=>!(state.categories||[]).includes(c)))return json({error:'请选择有效且不重复的品类'},422);const guard='EXISTS(SELECT 1 FROM supplier_accounts WHERE id=? AND version=? AND updated_at=?)';changes.push(env.DB.prepare('DELETE FROM supplier_categories WHERE supplier_id=? AND '+guard).bind(id,id,b.version+1,stamp),...b.categories.map(c=>env.DB.prepare('INSERT INTO supplier_categories(category,supplier_id) SELECT ?,? WHERE '+guard).bind(c,id,id,b.version+1,stamp)),supplierEvent(env,u,id,'调整供应商品类',JSON.stringify(b.categories),stamp,guard,[id,b.version+1,stamp]));}
   const result=await env.DB.batch(changes);
   return result[0].meta.changes?json({ok:true}):json({error:'账号已更新，请刷新'},409);
  }
@@ -69,7 +121,7 @@ async function suppliersApi(req,env,u,url){
   applyFulfillmentSource(lines,'external','供应商直接发货',u.username,stamp,'supplier');
   const writer=u.username+':supplier:'+crypto.randomUUID(),guard='EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)',args=[row.version+1,writer];
   const changes=[env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?').bind(JSON.stringify(state),stamp,writer,row.version)];
-  for(const [id,items] of groups){const taskId=crypto.randomUUID();changes.push(env.DB.prepare('INSERT INTO supplier_tasks(id,order_no,supplier_id,payload,created_at,updated_at) SELECT ?,?,?,?,?,? WHERE '+guard).bind(taskId,lines[0].orderNo,id,JSON.stringify(supplierPublicPayload(state,items)),stamp,stamp,...args),supplierEvent(env,u,taskId,'分配直发任务','按品类分配；不扣本仓库存',stamp,guard,args));}
+  for(const [id,items] of groups){const taskId=crypto.randomUUID();changes.push(env.DB.prepare('INSERT INTO supplier_tasks(id,order_no,supplier_id,payload,created_at,updated_at) SELECT ?,?,?,?,?,? WHERE '+guard).bind(taskId,lines[0].orderNo,id,JSON.stringify(supplierPublicPayload(state,items)),stamp,stamp,...args),supplierEvent(env,u,taskId,'分配直发任务','按品类分派，发货时扣减承担履约的供应商库存',stamp,guard,args));}
   const result=await env.DB.batch(changes);return result[0].meta.changes?json({ok:true,count:groups.size}):json({error:'订单已更新，请刷新重试'},409);
  }
  if(/^\/api\/supplier-tasks\/[^/]+\/events$/.test(path)&&method==='GET'){
@@ -91,6 +143,8 @@ async function suppliersApi(req,env,u,url){
   }
   const lines=linesFor(t.order_no),snapshot=JSON.parse(t.payload),assigned=lines.filter(x=>snapshot.items.some(i=>i.sku===x.sku));if(!assigned.length||JSON.stringify({...supplierPublicPayload(state,assigned),items:assigned.map(x=>({sku:x.sku,qty:Number(x.qty)}))})!==JSON.stringify({...snapshot,items:snapshot.items.map(x=>({sku:x.sku,qty:x.qty}))}))return json({error:'订单商品或收件信息已变化，请联系运营核对后处理'},409);if(supplierBlocked(lines))return json({error:'订单已取消、处于取消流程或不再满足发货条件，请联系运营'},409);
   const note=String(b.note||'').trim().slice(0,1000),carrier=String(b.carrier||'').trim().slice(0,100),tracking=String(b.trackingNo||'').trim().slice(0,160);
+  if(b.action==='ship' && u.role==='operations' && !t.tracking_no)
+   return json({error:'首次发货由接单供应商登记'},403);
   let next=t.status;
   if(b.action==='accept'&&u.role==='supplier'&&t.status==='待接单')next='备货中';
   else if(b.action==='exception'&&u.role==='supplier'&&['待接单','备货中','异常','已发货','待运营核实','已核实'].includes(t.status)&&note)next='异常';
@@ -103,6 +157,10 @@ async function suppliersApi(req,env,u,url){
    if(String(b.trackingNo||'').trim().length>160||/[\x00-\x1f\x7f]/.test(tracking))return json({error:'物流单号格式无效'},422);
    const duplicate=await env.DB.prepare("SELECT id FROM supplier_tasks WHERE order_no!=? AND status!='已撤回' AND upper(trim(carrier))=upper(?) AND upper(replace(tracking_no,' ',''))=upper(replace(?,' ','')) LIMIT 1").bind(t.order_no,carrier,tracking).first();
    if(duplicate||(state.orders||[]).some(x=>x.orderNo!==t.order_no&&!isVoidedOrder(x)&&String(x.carrier||'').toUpperCase()===carrier.toUpperCase()&&String(x.trackingNo||'').replaceAll(' ','').toUpperCase()===tracking.replaceAll(' ','').toUpperCase()))return json({error:'该承运商与物流单号已用于其他订单，请运营核对'},409);
+  }
+  if(b.action==='ship'&&!t.tracking_no){
+   const shortage=recordSupplierStockIssue(state,t,snapshot.items,stamp);
+   if(shortage)return json({error:shortage},409);
   }
   const guard='EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=?)';
   const sql=env.DB.prepare('UPDATE supplier_tasks SET status=?,carrier=?,tracking_no=?,note=?,version=version+1,updated_at=? WHERE id=? AND version=? AND '+guard).bind(next,b.action==='ship'?carrier:t.carrier,b.action==='ship'?tracking:t.tracking_no,note||t.note,stamp,id,t.version,row.version);
@@ -186,7 +244,7 @@ async function supplierCatalogApi(req,env,u,url,state){
   const b=await req.json(),sku=String(b.sku||''),id=String(b.supplierId||''),version=Number(b.version),stamp=new Date().toISOString();
   if(!(state.skus||[]).some(s=>s.sku===sku)||!Number.isInteger(version)||version<0)return json({error:'SKU 或版本无效'},422);
   if(!id){if(version===0)return json({ok:true});const guard='EXISTS(SELECT 1 FROM supplier_sku_bindings WHERE sku=? AND version=?)';const r=await env.DB.batch([supplierEvent(env,u,sku,'恢复SKU默认供应商','按品类继承',stamp,guard,[sku,version]),env.DB.prepare('DELETE FROM supplier_sku_bindings WHERE sku=? AND version=?').bind(sku,version)]);return r[1].meta.changes?json({ok:true}):json({error:'绑定已更新，请刷新'},409);}
-  const owner=await env.DB.prepare("SELECT id FROM supplier_accounts WHERE id=? AND status='正常' AND supplier_type='external'").bind(id).first();if(!owner)return json({error:'请选择启用的供应商'},422);
+  const owner=await env.DB.prepare("SELECT id FROM supplier_accounts WHERE id=? AND status='正常'").bind(id).first();if(!owner)return json({error:'请选择启用的供应商'},422);
   const guard='EXISTS(SELECT 1 FROM supplier_sku_bindings WHERE sku=? AND version=? AND updated_at=?)';
   const r=await env.DB.batch([env.DB.prepare('INSERT INTO supplier_sku_bindings(sku,supplier_id,version,updated_at,updated_by) SELECT ?,?,1,?,? WHERE (?=0 AND NOT EXISTS(SELECT 1 FROM supplier_sku_bindings WHERE sku=?)) OR EXISTS(SELECT 1 FROM supplier_sku_bindings WHERE sku=? AND version=?) ON CONFLICT(sku) DO UPDATE SET supplier_id=excluded.supplier_id,version=supplier_sku_bindings.version+1,updated_at=excluded.updated_at,updated_by=excluded.updated_by WHERE supplier_sku_bindings.version=?').bind(sku,id,stamp,u.username,version,sku,sku,version,version),supplierEvent(env,u,sku,'绑定SKU供应商',id,stamp,guard,[sku,version+1,stamp])]);return r[0].meta.changes?json({ok:true}):json({error:'绑定已更新，请刷新'},409);
  }

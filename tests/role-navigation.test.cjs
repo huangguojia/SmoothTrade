@@ -8,9 +8,9 @@ const {roles, renderNav} = vm.runInNewContext(
 );
 assert.deepEqual(Object.keys(roles).sort(), ['admin', 'distributor', 'finance', 'operations', 'supplier']);
 const company = renderNav('supplier',1,'self_operated');
-assert.deepEqual(Array.from(company.matchAll(/<span>(.*?)<\/span>/g),m=>m[1]),['库存管理','采购入库']);
+assert.deepEqual(Array.from(company.matchAll(/<span>(.*?)<\/span>/g),m=>m[1]),['工作概览','商品与 SKU','采购入库','库存管理','订单管理','财务中心']);
 assert.match(company, /data-nav="1"[^>]*aria-current="page"/);
-assert(!renderNav('supplier',1,'external').includes('采购入库'));
+assert.equal(renderNav('supplier',1,'external'),company);
 assert.deepEqual(Array.from(roles.operations.nav, item=>item[1]), ['运营概览','订单管理','分销商管理','SKU 管理','本仓履约','供应商直发','供应商结算','报价导出','导入模板']);
 
 for (const [role, {nav}] of Object.entries(roles)) {

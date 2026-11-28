@@ -137,7 +137,9 @@ async function run(origin,password,root) {
   const approveCancel=no=>ops(action(no,'decide_cancel'),{approved:true,note:'Test approval'});
   const payment=(amount,reference)=>({amount,reference,method:'Bank Transfer',voucher:reference+'.pdf',note:'Test transfer'});
   const shipment={source:'warehouse',carrier:'UPS',trackingNo:'MOCK-TRACK-WH'};
+  await admin('suppliers/sku-binding',{sku,version:0,supplierId:(await warehouse('session')).user.supplierId});
   await restock('OPEN',1);
+  await admin('suppliers/sku-binding',{sku,version:1,supplierId:''});
   const a=await create('REJECT-AND-RESTOCK',other,3,60,60);
   const original=(await read(a)).paymentProofKey;
   await ops(action(a,'review_order'),{approved:false,operation:0,logistics:0,note:''},422);

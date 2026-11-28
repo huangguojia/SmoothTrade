@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { signIn, proof, runLocalSite } = require('./helpers/local-site.cjs');
 
-async function trade(origin, password) {
+async function trade(origin, password,supplierType) {
   const [admin, ops, buyer, finance] = await Promise.all(
     ['admin','operations','distributor','finance'].map(name => signIn(origin, name, password)),
   );
@@ -14,7 +14,7 @@ async function trade(origin, password) {
     {field:'assignedCategories', before:state.assignedCategories, after:[category]},
     {field:'customers', key:customer.id, before:[customer], after:[{...customer, category, categories:[category], visibleCategories:[category]}]},
   ], auditLogs:[]});
-  const {id:supplierId} = await admin('suppliers', {name:'测试供货商', username:'sup.flow', password, categories:[category]});
+  const {id:supplierId} = await admin('suppliers', {name:'测试供货商', username:'sup.flow', password, supplierType,categories:[category]});
   const supplier = await signIn(origin, 'sup.flow', password);
   await admin('supplier-settlements/terms', {supplierId, version:0, mode:'days', days:0});
   await ops('skus/import', {rows:[{sku, name:'测试商品', category, currency:'USD', channel1:6, customerPrice:15, lowStock:0, expected:null}]});
@@ -64,6 +64,10 @@ async function trade(origin, password) {
   await supplier('suppliers/finance/' + task.id, {action:'acknowledge', version:bill.version});
   const beforeShipping = await supplier('supplier-settlements');
   assert(!beforeShipping.available.some(r => r.orderNo === orderNo));
+  const shipping={action:'ship',version:(await tasks())[0].version,carrier:'UPS',trackingNo:'TEST-FLOW-01'};
+  await ops('supplier-tasks/'+task.id+'/action',shipping,403);
+  assert.match((await supplier('supplier-tasks/'+task.id+'/action',shipping,409)).error,/可用库存/);
+  await supplier('state/changes',{changes:[{field:'purchases',key:'OPEN',before:[],after:[{poNo:'OPEN',sku,qty:5,price:3,status:'已入库',currency:'USD',date}]}],auditLogs:[]});
   await supplier('supplier-tasks/' + task.id + '/action', {action:'ship', version:(await tasks())[0].version, carrier:'UPS', trackingNo:'TEST-FLOW-01'});
   const shipped = line(await buyer('state'));
   assert.equal(shipped.trackingNo, 'TEST-FLOW-01');
@@ -73,7 +77,10 @@ async function trade(origin, password) {
   const record = (await finance('finance/records')).records.find(r => r.orderNo === orderNo);
   assert.deepEqual([record.receivable,record.settled,record.remaining,record.productCost,record.logistics,record.totalCost,record.profit], [35,35,0,16,3,19,16]);
 
-  const {available} = await supplier('supplier-settlements');
+  const {available,stockCosts} = await supplier('supplier-settlements');
+  assert.deepEqual(stockCosts,{USD:600});
+  const issued=(await supplier('state')).state.orders.filter(x=>x.taskId===task.id);
+  assert.deepEqual(issued.map(x=>[x.qty,x.costCents]),[[2,600]]);
   const eligible = available.find(r => r.orderNo === orderNo);
   assert.equal(eligible.amount, 1900);
   const claim = {requestId:randomUUID(), taskIds:[task.id], versions:{[task.id]:eligible.billVersion}};
@@ -119,4 +126,4 @@ async function trade(origin, password) {
   assert.notEqual(afterPause.fulfillmentSource, 'external', 'A disabled supplier cannot be the default route');
 }
 
-runLocalSite(trade).then(() => console.log('PASS five authenticated roles: quote, purchase, releases, shipping, reconciliation and split settlement')).catch(e => {console.error(e); process.exitCode=1;});
+Promise.all(['external','self_operated'].map(type => runLocalSite((origin,password)=>trade(origin,password,type)))).then(() => console.log('PASS five authenticated roles: quote, purchase, releases, shipping, reconciliation and split settlement')).catch(e => {console.error(e); process.exitCode=1;});

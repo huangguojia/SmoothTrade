@@ -1311,16 +1311,19 @@ SKU / 名称 / 规格 / 分类	SKU / name / specification / classification	SKU /
 低库存 SKU	Low-stock SKUs	SKU con pocas existencias
 按本仓可用量与补货阈值统计	Based on available stock and reorder levels	Según existencias disponibles y umbrales de reposición
 查看本仓现存、锁定和可用数量，缺货时联系自营仓补货。	Check stock on hand, reserved and available. Contact the company warehouse for replenishment.	Consulte las existencias, reservas y unidades disponibles. Solicite reposición al almacén propio.
-公司本仓库存，按 SKU 查看可用量、锁定量与建议补货量。	Check available stock, reservations and replenishment suggestions by SKU.	Consulte disponibilidad, reservas y reposición sugerida por SKU.
-登记公司本仓实收与破损数量。入库后系统会重新检查待采购订单。	Record received and damaged quantities. Receiving stock rechecks orders awaiting replenishment.	Registre las cantidades recibidas y dañadas. Al recibir existencias se revisan los pedidos pendientes de reposición.
 下载采购模板	Download purchase template	Descargar plantilla de compras
 本仓库存与采购入库	Company stock and purchasing receipts	Existencias y recepción en almacén propio
 运营导入模板	Operations import templates	Plantillas de importación de operaciones
 个内部岗位账号	internal staff accounts	cuentas internas
 分销商、运营、供应商、财务和管理员使用各自的工作台。	Distributors, operations, suppliers, finance and administrators each have a dedicated workspace.	Distribuidores, operaciones, proveedores, finanzas y administración tienen su propio espacio de trabajo.
-供应商工作台 · 公司自营	Supplier workspace · Company warehouse	Panel de proveedores · Almacén propio
 供应商类型	Supplier type	Tipo de proveedor
 公司自营	Company-operated	Operación propia
 外部直发	External direct shipping	Envío directo externo
-此账号管理公司本仓库存和采购批次。	This account manages company stock and purchase receipts.	Esta cuenta gestiona el inventario propio y las recepciones de compras.
-公司自营账号管理本仓采购和库存。外部直发账号按品类或 SKU 接单结算。	Company accounts manage warehouse stock and purchases. External suppliers fulfill and settle orders for their assigned categories or SKUs.	Las cuentas propias gestionan inventario y compras. Los proveedores externos tramitan y liquidan pedidos por categoría o SKU.
+按供应商分配品类或 SKU。每家供应商管理自己的采购、库存、发货与结算。	Assign categories or SKUs to each supplier. Each supplier manages its own purchasing, inventory, shipping and settlement.	Asigne categorías o SKU a cada proveedor. Cada proveedor gestiona sus compras, existencias, envíos y liquidaciones.
+按 SKU 查看本供应商的库存、出库数量与货值。	View this supplier’s stock, outbound quantities and inventory value by SKU.	Consulte las existencias, salidas y el valor del inventario de este proveedor por SKU.
+登记本供应商采购批次、成本、实收及破损数量。	Record this supplier’s purchase batches, costs, quantities received and damaged units.	Registre los lotes, costos, unidades recibidas y daños de este proveedor.
+累计发货采购成本	Cumulative cost of shipped goods	Costo acumulado de los artículos enviados
+原本仓履约	Legacy warehouse fulfillment	Preparación del almacén anterior
+承接原本仓台账	Take ownership of the legacy warehouse ledger	Asumir el registro del almacén anterior
+管理账号	Manage account	Gestionar cuenta
+修正物流	Correct shipment details	Corregir los datos del envío

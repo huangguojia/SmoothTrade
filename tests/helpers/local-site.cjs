@@ -84,7 +84,8 @@ async function runLocalSite(trade) {
 }
 async function createWarehouse(origin, admin, password) {
   const username = 'sup.warehouse.test';
-  await admin('suppliers',{name:'公司自营仓',username,password,supplierType:'self_operated'});
+  const {id}=await admin('suppliers',{name:'公司自营仓',username,password,supplierType:'self_operated'});
+  await admin('suppliers/'+id+'/legacy-stock',{});
   return signIn(origin,username,password);
 }
 module.exports = {signIn,proof,runLocalSite,createWarehouse};

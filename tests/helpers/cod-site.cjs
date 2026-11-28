@@ -17,8 +17,11 @@ async function setupCodSite(origin,password) {
   const expected=Object.fromEntries(['allowCod','codLimit','codOutstandingLimit','codShortfallCreditLimit','riskLevel','codEffectiveDate','codApprovalReason'].map(k=>[k,customer[k]??null]));
   await admin('customers/'+customer.id+'/cod-settings',{expected,reason:'Credit funding test',settings:{...expected,allowCod:true,codLimit:1000,codOutstandingLimit:2000,codShortfallCreditLimit:30,riskLevel:'正常',codEffectiveDate:date}});
   await ops('skus/import',{rows:[{sku,name:sku,category:'COD',currency:'USD',channel1:4,customerPrice:10,expected:null}]});
+  let opening=true;
   async function stock(poNo,qty,itemSku=sku,price=4) {
+    if(opening)await admin('suppliers/sku-binding',{sku:itemSku,version:0,supplierId:(await warehouse('session')).user.supplierId});
     await warehouse('state/changes',{changes:[{field:'purchases',key:poNo,before:[],after:[{poNo,sku:itemSku,qty,receivedQty:qty,price,status:'已入库',currency:'USD',date}]}],auditLogs:[]});
+    if(opening){await admin('suppliers/sku-binding',{sku:itemSku,version:1,supplierId:''});opening=false;}
   }
   const endpoint=(no,action)=>'orders/'+no+'/actions/'+action;
   const action=(no,name,body={},status)=>ops(endpoint(no,name),body,status);
