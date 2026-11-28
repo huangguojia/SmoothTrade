@@ -1611,6 +1611,8 @@ function skuResultsPanel() {
         "分类",
         "币种",
         "采购价",
+        "国内采购价",
+        "国外采购价",
         "供应商",
         "默认分销价",
         "库存",
@@ -1627,6 +1629,7 @@ function skuResultsPanel() {
           `<div class="sku-class-tags">${(s.classifications||[]).map(x=>`<span>${esc(x)}</span>`).join('')||'—'}</div>`,
           s.currency,
           money(s.channel1, s.currency),
+          ...(product?skuPriceOrigins.map(([,origin])=>skuOriginAmount(product.originPrices?.[origin])):[unknown,unknown]),
           product?.supplierId === null ? '<span class="status red" title="请管理员在供应商管理中修复绑定">供应商绑定异常</span>' : esc(product?.supplierName || unknown),
           money(s.customerPrice, s.currency),
           product ? (product.availableQty ?? "—") : unknown,
@@ -1708,9 +1711,10 @@ function purchaseBatchPanel() {
     ),
   );
 }
-function inventoryPanel() {
+function inventoryPanel(codes) {
   const inv = inventory(),
-    rows = managedSkus().map((s) => {
+    products = codes ? db.skus.filter(s=>db.assignedCategories.includes(s.category) && codes.has(s.sku)) : managedSkus(),
+    rows = products.map((s) => {
       const x = inv[s.sku] || {},
         shortage = Math.max(
           x.shortage || 0,
@@ -1759,12 +1763,14 @@ function inventoryPanel() {
     ),
   );
 }
-async function openLegacyInventory() {
+async function openLegacyInventory(orderNo) {
   if (currentRole !== "operations") return;
   try {
     await hydrateState();
-    if (currentRole === "operations" && currentPage === 9)
-      showDrawer("OPERATIONS", "原本仓库存", inventoryPanel());
+    if (currentRole !== "operations" || currentPage !== 9) return;
+    const legacyRows=(supplierCache.fulfillment||[]).filter(row=>row.route==='legacy' && row.orderNo===orderNo);
+    const codes=new Set(legacyRows.flatMap(row=>row.items.map(item=>item.sku)));
+    if (codes.size) showDrawer("OPERATIONS","历史库存台账 · "+orderNo,inventoryPanel(codes));
   } catch (error) { toast(error.message); }
 }
 function supplierInventoryPage(page) {
@@ -4589,6 +4595,12 @@ aliases["supplier-sku"] = {
   ...otherSkuHeaders,
   supplyPrice: [...supplierPriceHeaders, ...purchasePriceHeaders],
 };
+for (const [type,label] of [['sku','采购价'],['supplier-sku','供货价']]) {
+  for (const [key,region] of [['domestic','国内'],['foreign','国外']]) {
+    aliases[type][key+'Price']=[region+label];
+    aliases[type][key+'Currency']=[region+'价格币种'];
+  }
+}
 aliases.order.address1.push("收件地址-1", "收件地址1", "地址1");
 aliases.order.address2.push("收件地址-2", "收件地址2", "地址2");
 aliases.order.city.push("城市");
@@ -5608,13 +5620,13 @@ function openNewCustomer() {
     `<label>分销商名称<input id="new-customer-name" placeholder="例如：Pacific Retail"></label><label>登录账号<input id="new-customer-account" placeholder="例如：pacific.client"></label><label>联系方式<input id="new-customer-contact" placeholder="邮箱或电话"></label><label>初始密码<input id="new-customer-password" value="Welcome@2026" type="text"></label><div class="drawer-section"><p class="drawer-help">该账号属于分销商。订单中的收件人属于分销商的最终客户，不创建运营端账号。</p></div><div class="drawer-actions one"><button class="approve" data-save-customer="1">创建分销商账号</button></div>`,
   );
 }
-let skuEditExpected = null;
+let skuEditExpected = null, skuEditProduct = null;
 function openNewSku(mode = "single") {
   skuEditExpected = null;
   showDrawer(
     "CREATE SKU",
     "新增单个 SKU",
-    `<div class="drawer-section"><p class="drawer-help">新品按品类绑定默认供应商。请先确认该品类已配置供货方。SKU 编码保存后不可修改。</p></div><label>SKU 编码<input id="new-sku-code" placeholder="例如：GB-NEW01"></label><label>产品名称<input id="new-sku-name" placeholder="请输入产品名称"></label><div class="payment-amounts"><label>品类<select id="new-sku-category">${db.assignedCategories.map((c) => `<option>${esc(c)}</option>`).join("")}</select></label><label>币种<select id="new-sku-currency"><option>USD</option><option>CNY</option></select></label></div>${skuAttributeInputs("new")}<div class="fee-inputs"><label>采购价<input id="new-sku-channel1" type="number" min="0" step="0.01" value="0"></label><label>默认分销价<input id="new-sku-price" type="number" min="0" step="0.01" value="0"></label></div><label>低库存预警阈值<input id="new-sku-low" type="number" min="0" step="1" value="0"></label><label>新增原因<textarea id="new-sku-reason" placeholder="必填"></textarea></label><div class="drawer-actions one"><button class="approve" data-save-new-skus="single">保存新 SKU</button></div>`,
+    `<div class="drawer-section"><p class="drawer-help">新品按品类绑定默认供应商。请先确认该品类已配置供货方。SKU 编码保存后不可修改。</p></div><label>SKU 编码<input id="new-sku-code" placeholder="例如：GB-NEW01"></label><label>产品名称<input id="new-sku-name" placeholder="请输入产品名称"></label><div class="payment-amounts"><label>品类<select id="new-sku-category">${db.assignedCategories.map((c) => `<option>${esc(c)}</option>`).join("")}</select></label><label>币种<select id="new-sku-currency"><option>USD</option><option>CNY</option></select></label></div>${skuAttributeInputs("new")}<div class="fee-inputs"><label>采购价<input id="new-sku-channel1" type="number" min="0" step="0.01" value="0"></label><label>默认分销价<input id="new-sku-price" type="number" min="0" step="0.01" value="0"></label></div>${skuOriginInputs(null, "采购价")}<label>低库存预警阈值<input id="new-sku-low" type="number" min="0" step="1" value="0"></label><label>新增原因<textarea id="new-sku-reason" placeholder="必填"></textarea></label><div class="drawer-actions one"><button class="approve" data-save-new-skus="single">保存新 SKU</button></div>`,
   );
 }
 async function saveNewSkus() {
@@ -5643,6 +5655,7 @@ async function saveNewSkus() {
     return toast("SKU 的名称、品类、币种或价格不合法");
   if (db.skus.some((s) => s.sku === item.sku))
     return toast(`SKU 已存在：${item.sku}`);
+  try { item.originPrices=skuFormOriginChanges(null,item.currency); } catch(error) { return toast(error.message); }
   await saveSingleSkuRecord({...item,expected:null,clearAttributes:true,reason},'已新增 1 个 SKU');
 }
 function skuDeleteBlock(sku) {
@@ -5688,10 +5701,12 @@ function openSkuEditor(sku) {
   const s = db.skus.find((x) => x.sku === sku);
   if (!s) return;
   skuEditExpected = skuImportSnapshot(s);
+  skuEditProduct = skuCatalog?.rows?.get(sku);
+  if (!skuEditProduct) return toast("请先刷新供应商货盘后再编辑");
   showDrawer(
     "SKU EDIT",
     `编辑 SKU · ${s.sku}`,
-    `<div class="drawer-section"><p class="drawer-help">SKU 编码是唯一识别码，保存后不可修改。价格调整只影响新订单，不改变历史订单价格快照。</p></div><label>SKU 编码<input value="${esc(s.sku)}" disabled></label><label>产品名称<input id="edit-sku-name" value="${esc(s.name)}"></label><div class="payment-amounts"><label>品类<select id="edit-sku-category">${[...new Set([...db.assignedCategories, s.category])].map((c) => `<option ${c === s.category ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></label><label>币种<select id="edit-sku-currency"><option ${s.currency === "USD" ? "selected" : ""}>USD</option><option ${s.currency === "CNY" ? "selected" : ""}>CNY</option></select></label></div>${skuAttributeInputs("edit",s)}<div class="fee-inputs"><label>采购价<input id="edit-sku-channel1" type="number" step="0.01" value="${s.channel1}"></label><label>默认分销价<input id="edit-sku-price" type="number" step="0.01" value="${s.customerPrice}"></label></div><label>低库存预警阈值<input id="edit-sku-low" type="number" step="1" min="0" value="${s.lowStock}"></label><label>修改原因<textarea id="edit-sku-reason" placeholder="价格或品类发生变化时填写原因"></textarea></label><div class="drawer-actions one"><button class="approve" data-save-sku="${esc(s.sku)}">保存 SKU 修改</button></div>`,
+    `<div class="drawer-section"><p class="drawer-help">SKU 编码是唯一识别码，保存后不可修改。价格调整只影响新订单，不改变历史订单价格快照。</p></div><label>SKU 编码<input value="${esc(s.sku)}" disabled></label><label>产品名称<input id="edit-sku-name" value="${esc(s.name)}"></label><div class="payment-amounts"><label>品类<select id="edit-sku-category">${[...new Set([...db.assignedCategories, s.category])].map((c) => `<option ${c === s.category ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></label><label>币种<select id="edit-sku-currency"><option ${s.currency === "USD" ? "selected" : ""}>USD</option><option ${s.currency === "CNY" ? "selected" : ""}>CNY</option></select></label></div>${skuAttributeInputs("edit",s)}<div class="fee-inputs"><label>采购价<input id="edit-sku-channel1" type="number" step="0.01" value="${s.channel1}"></label><label>默认分销价<input id="edit-sku-price" type="number" step="0.01" value="${s.customerPrice}"></label></div>${skuOriginInputs(skuEditProduct, "采购价")}<label>低库存预警阈值<input id="edit-sku-low" type="number" step="1" min="0" value="${s.lowStock}"></label><label>修改原因<textarea id="edit-sku-reason" placeholder="价格或品类发生变化时填写原因"></textarea></label><div class="drawer-actions one"><button class="approve" data-save-sku="${esc(s.sku)}">保存 SKU 修改</button></div>`,
   );
 }
 async function saveSkuEdit(sku) {
@@ -5713,7 +5728,8 @@ async function saveSkuEdit(sku) {
       next.category !== s.category;
   if (!next.name) return toast("产品名称不能为空");
   if (changedPrice && !reason) return toast("修改分销价或品类时必须填写原因");
-  await saveSingleSkuRecord({sku,...next,expected:skuEditExpected,clearAttributes:true,reason:reason||'更新产品资料'},`SKU ${sku} 已更新，历史订单价格不变`);
+  try { next.originPrices=skuFormOriginChanges(skuEditProduct,next.currency); } catch(error) { return toast(error.message); }
+  await saveSingleSkuRecord({sku,...next,priceSupplierId:skuEditProduct.supplierId,expected:skuEditExpected,clearAttributes:true,reason:reason||'更新产品资料'},`SKU ${sku} 已更新，历史订单价格不变`);
 }
 function openPurchaseDetail(batch) {
   const lines = db.purchases.filter((p) => (p.poNo || p.batch) === batch),

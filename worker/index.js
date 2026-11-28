@@ -4080,9 +4080,22 @@ async function importSkuApi(req,env,u){
       const attributes=rows.map(r=>{const s=state.skus.find(x=>x.sku===(r.expected?.sku??String(r.sku).trim().toUpperCase()));return {sku:s.sku,specType:s.specType||'',classifications:s.classifications||[]};});
       const imported=new Set(attributes.map(a=>a.sku));
       const ownership=skuOwnerGuard(state.skus.filter(p=>imported.has(p.sku)));
+      let priceChanges=[];
+      if(rows.some(r=>r.originPrices && Object.keys(r.originPrices).length)){
+        const owners=new Map((await supplierCatalog(env,state)).map(p=>[p.sku,p]));
+        const prices=await catalogOriginPrices(env);
+        for(const [i,r] of rows.entries()){
+          if(!r.originPrices || !Object.keys(r.originPrices).length)continue;
+          const p=owners.get(attributes[i].sku);
+          if(!p?.supplierId || (r.expected && r.priceSupplierId!==p.supplierId))throw Error('价格对应的供应商已变化，请核对货盘后重新保存');
+          priceChanges.push(...skuPriceChanges(r.originPrices,prices.get(JSON.stringify([p.supplierId,p.sku])),{sku:p.sku,category:p.category,supplierId:p.supplierId}));
+        }
+      }
+      const priceGuard=priceChanges.length?skuPriceGuard(priceChanges,true):{sql:'',args:[]};
       const detail=JSON.stringify({...result,skus:rows.map(r=>r.sku),attributes,reasons:rows.map(r=>String(r.reason||'').slice(0,500)),images:[...uploads.values()].map(x=>({key:x.key,name:x.name}))});
       const writes=await env.DB.batch([
-        env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?'+ownership.sql).bind(JSON.stringify(state),stamp,writer,row.version,...ownership.args),
+        env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?'+ownership.sql+priceGuard.sql).bind(JSON.stringify(state),stamp,writer,row.version,...ownership.args,...priceGuard.args),
+        ...(priceChanges.length?skuPriceWrites(env,priceChanges,stamp,u.username,row.version+1,writer):[]),
         env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)').bind(stamp,u.username,u.role,rows.length===1?'保存SKU资料':'批量导入SKU及图片','SKU',detail,row.version+1,writer),
         env.DB.prepare("INSERT INTO sku_attributes(sku,spec_type,classifications,updated_at,updated_by) SELECT json_extract(value,'$.sku'),json_extract(value,'$.specType'),json_extract(value,'$.classifications'),?,? FROM json_each(?) WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?) ON CONFLICT(sku) DO UPDATE SET spec_type=excluded.spec_type,classifications=excluded.classifications,updated_at=excluded.updated_at,updated_by=excluded.updated_by").bind(stamp,u.username,JSON.stringify(attributes),row.version+1,writer)
       ]);

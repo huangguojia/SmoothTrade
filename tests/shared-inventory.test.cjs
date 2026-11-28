@@ -6,7 +6,13 @@ const ctx=vm.createContext({db,currentCategory:'ALL',currentCustomer:'ALL',inPer
 vm.runInContext(block('isVoidedOrder','orderGroups')+block('managedSkus','skuItems')+block('inventory','dateControls'),ctx);
 for(const customer of ['ALL','one','two','no-orders']){ctx.currentCustomer=customer;const actual=vm.runInContext('(()=>{const inv=inventory(),skus=managedSkus();return [skus.reduce((n,s)=>n+inv[s.sku].available,0),skus.reduce((n,s)=>n+inv[s.sku].stock*inv[s.sku].avg,0),inv.A.periodOut]})()',ctx);assert.deepEqual([...actual],[135,1900,10]);}
 ctx.currentCategory='X';assert.equal(vm.runInContext('managedSkus().length',ctx),2);ctx.currentCategory='Y';assert.equal(vm.runInContext('managedSkus().length',ctx),0);
-assert.match(block('operationsHome','customerPage'),/vs = managedSkus\(\)/);assert.match(block('inventoryPanel','openLegacyInventory'),/rows = managedSkus\(\)/);
+assert.match(block('operationsHome','customerPage'),/vs = managedSkus\(\)/);
+Object.assign(ctx,{periodLabel:()=>'',money:String,status:String,table:(headers,rows)=>Array.from(rows,r=>r[0]),panel:(title,help,rows)=>rows});
+vm.runInContext(source.slice(source.indexOf('function inventoryPanel('),source.indexOf('async function openLegacyInventory(')),ctx);
+assert.deepEqual(ctx.inventoryPanel(),[]);
+assert.deepEqual(ctx.inventoryPanel(new Set(['A','PRIVATE'])),['A']);
+ctx.currentCategory='ALL';
+assert.deepEqual(ctx.inventoryPanel(),['A','B']);
 db.purchases=[{sku:'A',qty:10,receivedQty:11,damagedQty:1,price:1,status:'已入库'}];
 const line={sku:'A',qty:2,fulfillmentStatus:'待审核',orderReviewStatus:'待运营审核'};
 db.orders=[line,{...line,qty:99,fulfillmentSource:'external'},{...line,qty:99,fulfillmentMode:'supplier'},

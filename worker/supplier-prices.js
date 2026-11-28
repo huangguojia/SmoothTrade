@@ -1,3 +1,46 @@
+// The SKU screens, order approval and settlements share this versioned price book.
+async function catalogOriginPrices(env, supplierId) {
+  const query = 'SELECT supplier_id,sku,origin,currency,unit_cents,version FROM supplier_purchase_prices';
+  const stmt = supplierId ? env.DB.prepare(query+' WHERE supplier_id=?').bind(supplierId) : env.DB.prepare(query);
+  const prices = new Map();
+  for (const r of (await stmt.all()).results || []) {
+    const key = JSON.stringify([r.supplier_id,r.sku]);
+    if (!prices.has(key)) prices.set(key,{});
+    prices.get(key)[r.origin] = {unitPrice:r.unit_cents/100,currency:r.currency,version:r.version};
+  }
+  return prices;
+}
+
+function skuPriceChanges(input, active, product) {
+  if (!input || typeof input!=='object' || Array.isArray(input)) throw Error('发货地价格格式无效');
+  const changes = [];
+  for (const [origin,price] of Object.entries(input)) {
+    if (!['国内发货','国外发货'].includes(origin) || !price || !['USD','CNY'].includes(price.currency))
+      throw Error('发货地或合同价格币种无效');
+    const cents = supplierBillMoney(price.unitPrice);
+    const before = active?.[origin] || null;
+    if (price.version!==(before?.version || 0)) throw Error(product.sku+' 的'+origin+'价格已变化，请刷新');
+    if (before && cents===Math.round(before.unitPrice*100) && before.currency===price.currency) continue;
+    changes.push({...product,origin,cents,currency:price.currency,version:price.version,before});
+  }
+  return changes;
+}
+
+// Check every changed origin before the SKU transaction, including direct price edits on another connection.
+function skuPriceGuard(changes, checkOwner) {
+  if (!changes.length) return {sql:'',args:[]};
+  const wrongOwner = checkOwner ? " OR COALESCE((SELECT supplier_id FROM supplier_sku_bindings WHERE sku=q.value->>'sku'),(SELECT supplier_id FROM supplier_categories WHERE category=q.value->>'category'),'')<>q.value->>'supplierId'" : '';
+  return {sql:" AND NOT EXISTS(SELECT 1 FROM json_each(?) q WHERE COALESCE((SELECT version FROM supplier_purchase_prices WHERE supplier_id=q.value->>'supplierId' AND sku=q.value->>'sku' AND origin=q.value->>'origin'),0)<>q.value->>'version'"+wrongOwner+")",
+    args:[JSON.stringify(changes)]};
+}
+function skuPriceWrites(env,changes,stamp,username,version,writer) {
+  if (!changes.length) return [];
+  const source = ' FROM json_each(?) q WHERE EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)';
+  const args = [JSON.stringify(changes),version,writer];
+  return [env.DB.prepare("INSERT INTO supplier_purchase_prices(supplier_id,sku,origin,currency,unit_cents,version,updated_at,updated_by) SELECT q.value->>'supplierId',q.value->>'sku',q.value->>'origin',q.value->>'currency',q.value->>'cents',1,?,?"+source+
+      ' ON CONFLICT(supplier_id,sku,origin) DO UPDATE SET currency=excluded.currency,unit_cents=excluded.unit_cents,version=supplier_purchase_prices.version+1,updated_at=excluded.updated_at,updated_by=excluded.updated_by').bind(stamp,username,...args),
+    env.DB.prepare("INSERT INTO supplier_price_events(id,supplier_id,sku,origin,detail,username,created_at) SELECT lower(hex(randomblob(16))),q.value->>'supplierId',q.value->>'sku',q.value->>'origin',json_object('currency',q.value->>'currency','unitCents',q.value->>'cents','previous',json_extract(q.value,'$.before')),?,?"+source).bind(username,stamp,...args)];
+}
 async function supplierPricesApi(req,env,u,url,state){
  if(!['operations','admin'].includes(u.role))return json({error:'仅运营或管理员可维护采购价格'},403);
  const catalog=(await supplierCatalog(env,state)).filter(s=>s.supplierId&&(u.role==='admin'||(u.categories||state.assignedCategories||[]).includes(s.category)));

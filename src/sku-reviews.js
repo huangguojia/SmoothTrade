@@ -46,7 +46,7 @@ async function openSkuProposal(code='',retry=null){
     '<div class="payment-amounts"><label>品类<select name="category" required><option value="">请选择</option>'+categories.map(c=>'<option value="'+esc(c)+'" '+(value.category===c?'selected':'')+'>'+esc(c)+'</option>').join('')+'</select></label>'+
     '<label>币种<select name="currency" '+(p?'disabled':'')+'>'+['USD','CNY'].map(c=>'<option value="'+c+'" '+(value.currency===c?'selected':'')+'>'+c+'</option>').join('')+'</select></label></div>'+
     '<label>供货价<input name="supplyPrice" type="number" min="0" step="0.01" required value="'+esc(value.supplyPrice??'')+'"></label>'+
-    '<label>规格类型<input name="specType" maxlength="80" value="'+esc(value.specType||'')+'"></label>'+
+    skuOriginInputs(p,'供货价',retry?.proposed?.originPrices)+'<label>规格类型<input name="specType" maxlength="80" value="'+esc(value.specType||'')+'"></label>'+
     '<label>分类<input name="classifications" maxlength="410" placeholder="多个分类用顿号分隔" value="'+esc((value.classifications||[]).join('、'))+'"></label>'+
     '<label>产品主图（选填）<input name="image" type="file" accept="image/jpeg,image/png,image/webp"></label>'+
     '<p class="drawer-help">'+(retry?.hasImage?'重新提交时请重新选择主图。':'支持 JPG、PNG、WEBP，最大 5 MB。修改时留空保留原图。')+'</p>'+
@@ -69,6 +69,7 @@ async function submitSkuProposal(form){
   const request={kind:base?'edit':'create',sku:f.sku.value,name:f.name.value,category:f.category.value,
     currency:f.currency.value,supplyPrice:Number(f.supplyPrice.value),specType:f.specType.value,classifications:f.classifications.value};
   if(base)request.expected=skuProposalExpected(base);
+  request.originPrices=skuFormOriginChanges(base,request.currency);
   await sendSkuProposal(request,f.image.files[0]);
   await openSkuReviewList();
   toast('已提交运营审核');
@@ -89,6 +90,7 @@ function prepareSupplierSkuRows(sheet,products,categories,pending){
       classifications:text(fields.classifications)?[...new Set(text(fields.classifications).split(/[、,，;；|]/).map(s=>s.trim()).filter(Boolean))]:(base?.classifications||[])};
     if(base)request.expected=skuProposalExpected(base);
     let error='';
+    try{request.originPrices=skuOriginChanges(fields,base,request.currency);}catch(e){error=e.message;}
     if(!sku||sku.length>100||/[<>&"'\x00-\x1f]/.test(sku))error='请填写有效的 SKU 编码';
     else if(counts.get(sku)>1)error='表内编码重复';
     else if(pending.has(sku))error='此 SKU 已有待审核申请';
@@ -99,7 +101,7 @@ function prepareSupplierSkuRows(sheet,products,categories,pending){
     else if(!['USD','CNY'].includes(request.currency)||base&&base.currency!==request.currency)error='新品币种限 USD 或 CNY，已有 SKU 须保留原币种';
     else if(!Number.isFinite(request.supplyPrice)||request.supplyPrice<0)error='请填写有效的非负供货价';
     else if(request.specType.length>80||request.classifications.length>10||request.classifications.some(s=>s.length>40))error='规格最多 80 字，分类最多 10 个、每个最多 40 字';
-    else if(base&&!image&&Object.keys(skuReviewLabels).every(k=>JSON.stringify(request[k])===JSON.stringify(base[k])))error='与现有资料一致';
+    else if(!error && base&&!image&&!Object.keys(request.originPrices).length&&Object.keys(skuReviewLabels).every(k=>JSON.stringify(request[k])===JSON.stringify(base[k])))error='与现有资料一致';
     return {number,request,image,error,submitted:false};
   });
 }
@@ -129,9 +131,10 @@ function renderSupplierSkuImport(host,finished){
   const uncertain=rows.filter(r=>r.uncertain).length;
   const summary=finished?'已提交 '+submitted+' 行，未提交 '+(rows.length-submitted-uncertain)+' 行'+(uncertain?'，待核实 '+uncertain+' 行':''):'可提交 '+ready+' 行，需检查 '+(rows.length-ready)+' 行';
   host.innerHTML='<p><strong>'+esc(filename)+'</strong> · '+esc(summary)+'</p><div class="sku-import-preview"><table class="supplier-table"><thead><tr>'+
-    ['表格行','SKU / 产品名称','币种','供货价','申请类型','校验 / 结果'].map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+
+    ['表格行','SKU / 产品名称','币种','供货价','国内供货价','国外供货价','申请类型','校验 / 结果'].map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+
     rows.map(r=>'<tr><td>'+r.number+'</td><td><strong>'+esc(r.request.sku||'—')+'</strong><small>'+esc(r.request.name)+'</small></td><td>'+esc(r.request.currency||'—')+
       '</td><td>'+(Number.isFinite(r.request.supplyPrice)?esc(r.request.supplyPrice):'—')+'</td><td>'+
+      skuPriceOrigins.map(([,origin])=>r.request.originPrices?.[origin]?skuOriginAmount(r.request.originPrices[origin]):'—').join('</td><td>')+'</td><td>'+
       (r.request.kind==='edit'?'修改资料':'新品')+(r.image?' · 含主图':'')+'</td><td>'+esc(r.submitted?'已提交审核':r.error||(finished?'未提交':'可提交'))+'</td></tr>').join('')+
     '</tbody></table></div><p id="sku-batch-progress" class="drawer-help">'+(finished?'可在申请记录中查看结果。修正未提交的行后可重新导入。':'仅提交校验通过的行，每个 SKU 独立审核。提交期间请保持此窗口打开。')+'</p>'+
     (finished?'<button class="action-button" data-sku-review-list>查看申请记录</button>':ready?'<button class="approve" data-submit-sku-batch>提交有效行（'+ready+'）</button>':'');
@@ -193,13 +196,17 @@ function skuReviewDetail(id){
     return '<tr><th>'+title+'</th>'+(r.original?'<td>'+esc(value(before))+'</td>':'')+'<td>'+(changed?'<strong>':'')+
       esc(value(after))+(changed?'</strong>':'')+'</td></tr>';
   }).join('');
+  const originFields=skuPriceOrigins.filter(([,origin])=>r.proposed.originPrices?.[origin]).map(([,origin,region])=>{
+    const p=r.proposed.originPrices[origin],label=currentRole==='operations'?'采购价':'供货价';
+    return '<tr><th>'+region+label+'</th>'+(r.original?'<td>'+skuOriginAmount(p.before)+'</td>':'')+'<td><strong>'+skuOriginAmount(p)+'</strong></td></tr>';
+  }).join('');
   const controls=reviewing?'<form id="sku-decision-form" data-request="'+esc(id)+'">'+
     (!r.original?'<label>默认分销价（'+esc(r.proposed.currency)+'）<input name="customerPrice" type="number" step="0.01" min="0" required></label>':'')+
     '<label>审核意见<textarea name="reason" maxlength="1000" placeholder="驳回时必填"></textarea></label><div class="drawer-actions">'+
     '<button class="approve" type="submit" value="approve">审核通过</button><button class="reject" type="submit" value="reject" formnovalidate>驳回</button></div></form>':
     r.reviewedAt?'<p>'+esc([r.reviewedBy,new Date(r.reviewedAt).toLocaleString(),r.reason].filter(Boolean).join(' · '))+'</p>':'';
   showDrawer('SKU',r.sku+' · '+r.status,'<p>'+esc(r.supplierName)+' · '+esc(r.submittedBy)+' · '+esc(new Date(r.submittedAt).toLocaleString())+'</p>'+
-    '<table class="supplier-table sku-review-diff"><thead><tr><th>字段</th>'+(r.original?'<th>申请前</th>':'')+'<th>申请内容</th></tr></thead><tbody>'+fields+'</tbody></table>'+
+    '<table class="supplier-table sku-review-diff"><thead><tr><th>字段</th>'+(r.original?'<th>申请前</th>':'')+'<th>申请内容</th></tr></thead><tbody>'+fields+originFields+'</tbody></table>'+
     (r.hasImage?'<h4>提交的主图</h4><img class="supplier-product-preview" alt="提交的主图" src="/api/'+skuRequestPath+'/'+encodeURIComponent(id)+'/image">':'')+
     controls+(currentRole==='supplier'&&r.status==='已驳回'?'<button class="action-button" data-sku-retry="'+esc(id)+'">修改后重提</button>':'')+
     '<button class="action-button secondary" data-sku-review-list>返回申请列表</button>');

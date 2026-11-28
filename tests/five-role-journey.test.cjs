@@ -17,10 +17,14 @@ async function trade(origin, password,supplierType) {
   const {id:supplierId} = await admin('suppliers', {name:'测试供货商', username:'sup.flow', password, supplierType,categories:[category]});
   const supplier = await signIn(origin, 'sup.flow', password);
   await admin('supplier-settlements/terms', {supplierId, version:0, mode:'days', days:0});
-  await ops('skus/import', {rows:[{sku, name:'测试商品', category, currency:'USD', channel1:6, customerPrice:15, lowStock:0, expected:null}]});
-  const price = {sku, supplierId, currency:'USD', origin:'国内发货', version:0};
-  await ops('suppliers/prices', {...price, unitPrice:8});
+  const dispatchOrigin=supplierType==='external'?'国外发货':'国内发货';
+  const otherOrigin=dispatchOrigin==='国内发货'?'国外发货':'国内发货';
+  const {id:priceRequest}=await supplier('suppliers/sku-requests',{kind:'create',sku,name:'测试商品',category,currency:'USD',supplyPrice:6,
+    originPrices:{[dispatchOrigin]:{currency:'USD',unitPrice:8,version:0},[otherOrigin]:{currency:'USD',unitPrice:55,version:0}}});
+  await ops('suppliers/sku-requests/'+priceRequest+'/review',{decision:'approve',customerPrice:15});
+  const price = {sku, supplierId, currency:'USD', origin:dispatchOrigin, version:0};
   await ops('suppliers/prices', {...price, kind:'shipping', shipping:3});
+  await ops('suppliers/prices', {...price, origin:otherOrigin, currency:'USD', kind:'shipping', shipping:22});
 
   const date = new Date().toLocaleDateString('sv-SE', {timeZone:'Asia/Shanghai'});
   const {state:catalog} = await buyer('state');
@@ -50,8 +54,10 @@ async function trade(origin, password,supplierType) {
   assert.equal(created.fulfillmentMode, 'supplier');
   assert.equal(created.orderReviewStatus, '待运营审核');
   const reviewed = line(await ops(action + 'review_order', {approved:true, operation:2, logistics:3, confirmPayment:false,
-    source:'supplier', assignments:[{sku, supplierId, origin:'国内发货'}]}));
+    source:'supplier', assignments:[{sku, supplierId, origin:dispatchOrigin}]}));
   assert.equal(reviewed.paymentStatus, '审核中');
+  assert.equal(reviewed.supplierPurchaseSnapshot.origin,dispatchOrigin);
+  assert.equal(reviewed.supplierPurchaseSnapshot.unitCents,800);
   const tasks = async () => (await supplier('supplier-tasks')).tasks.filter(t => t.order_no === orderNo);
   assert.equal((await tasks()).length, 0, 'Review must not release the supplier task before payment');
   const released = line(await ops(action + 'payment_review', {approved:true, paid:35, paymentReference:'FLOW-RECEIPT'}));
@@ -69,6 +75,7 @@ async function trade(origin, password,supplierType) {
   assert.equal(task.status, '待接单');
   const {records:bills} = await supplier('suppliers/finance');
   const bill = bills.find(b => b.taskId === task.id).bill;
+  assert.equal(bill.origin,dispatchOrigin);assert.equal(bill.total_cents,1900);
   await supplier('suppliers/finance/' + task.id, {action:'acknowledge', version:bill.version});
   const beforeShipping = await supplier('supplier-settlements');
   assert(!beforeShipping.available.some(r => r.orderNo === orderNo));

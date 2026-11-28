@@ -1,3 +1,37 @@
+const skuPriceOrigins = [['domestic','国内发货','国内'],['foreign','国外发货','国外']];
+function skuOriginAmount(price) {
+  return price ? esc(price.currency)+' '+Number(price.unitPrice).toFixed(2) : '未设置';
+}
+function skuOriginInputs(product, label, retry={}) {
+  return '<div class="payment-amounts">'+skuPriceOrigins.map(([key,origin,region])=>{
+    const p=retry[origin] || product?.originPrices?.[origin];
+    return '<label>'+region+label+'<input type="number" min="0" step="0.01" id="origin-'+key+'" value="'+esc(p?.unitPrice??'')+'" placeholder="未设置">'+
+      '<select id="origin-'+key+'-currency" aria-label="'+region+label+'币种"><option value="">'+(p?'沿用原币种':'商品币种')+'</option>'+
+      ['CNY','USD'].map(c=>'<option '+(c===p?.currency?'selected':'')+'>'+c+'</option>').join('')+'</select></label>';
+  }).join('')+'</div>';
+}
+function skuOriginChanges(fields,base,currency) {
+  const changes={};
+  for(const [key,origin,region] of skuPriceOrigins){
+    const raw=String(fields[key+'Price']??'').trim(),specified=String(fields[key+'Currency']??'').trim().toUpperCase();
+    if(!raw){if(specified && specified!==base?.originPrices?.[origin]?.currency)throw Error(region+'价格须与币种一起填写');continue;}
+    const old=base?.originPrices?.[origin],unitPrice=Number(raw),code=specified||old?.currency||currency;
+    if(!/^\d+(?:\.\d{1,2})?$/.test(raw)||unitPrice>10000000||!['CNY','USD'].includes(code))throw Error(region+'价格须为非负金额，最多两位小数，币种限 CNY 或 USD');
+    if(old?.unitPrice!==unitPrice || old.currency!==code)changes[origin]={unitPrice,currency:code,version:old?.version||0};
+  }
+  return changes;
+}
+function skuFormOriginChanges(base,currency){
+  const fields={};
+  for(const [key] of skuPriceOrigins){
+    const amount=byId('origin-'+key);
+    if(amount?.validity?.badInput)throw Error('发货地价格格式无效');
+    fields[key+'Price']=amount?.value;
+    fields[key+'Currency']=byId('origin-'+key+'-currency')?.value;
+  }
+  return skuOriginChanges(fields,base,currency);
+}
+
 // XLSX drawing anchors are matched to worksheet rows before any server writes.
 const SKU_IMPORT_MAX_BYTES=1024*1024*1024;
 const SKU_IMAGE_MAX_BYTES=5*1024*1024;
@@ -245,7 +279,10 @@ function checkSkuPriceHeaders(headers,type){
   const columns=headers.map(normalizedHeader);
   if(type==='sku' && supplierPriceHeaders.some(name=>columns.includes(normalizedHeader(name))))
     throw Error('运营模板的价格列应为「采购价」，请使用运营 SKU 导入模板');
-  const fields=[type==='supplier-sku'?'supplyPrice':'channel1','customerPrice','lowStock'];
+  const label=type==='supplier-sku'?'供货价':'采购价',wrong=type==='supplier-sku'?'采购价':'供货价';
+  if(skuPriceOrigins.some(([,,region])=>columns.includes(normalizedHeader(region+wrong))))
+    throw Error('请使用本角色模板的国内'+label+'和国外'+label+'表头');
+  const fields=[...skuPriceOrigins.flatMap(([key])=>[key+'Price',key+'Currency']),type==='supplier-sku'?'supplyPrice':'channel1','customerPrice','lowStock'];
   for(const field of fields){
     const names=aliases[type][field];
     const accepted=new Set(names.map(normalizedHeader));
@@ -290,10 +327,17 @@ async function saveOperationsSkuSheet(file){
     if(!String(fields.sku??'').trim())throw Error('第 '+number+' 行缺少 SKU 编码');
     return fields;
   });
+  const hasPrices=rows.some(r=>skuPriceOrigins.some(([key])=>String(r[key+'Price']??'').trim() || String(r[key+'Currency']??'').trim()));
+  const priceCatalog=hasPrices?new Map((await supplierRequest('suppliers/catalog')).products.map(p=>[p.sku.toUpperCase(),p])):null;
   const seen=new Set(),catalog=new Map(db.skus.map(s=>[s.sku.toUpperCase(),s]));let imageCount=0;
   rows.forEach((r,i)=>{
     r.sku=String(r.sku).trim().toUpperCase();if(seen.has(r.sku))throw Error(`导入表中 SKU 重复：${r.sku}`);seen.add(r.sku);
     r.expected=skuImportSnapshot(catalog.get(r.sku));
+    if(priceCatalog){
+      const base=priceCatalog.get(r.sku);
+      r.originPrices=skuOriginChanges(r,base,String(r.currency||base?.currency||'').toUpperCase());
+      r.priceSupplierId=base?.supplierId;
+    }
     const image=images.get(r.sku);if(image){r.imageField='image'+i;imageCount++;}
   });
   if(images.size!==imageCount)throw Error('部分图片未匹配到 SKU，请检查图片所在行');
@@ -318,7 +362,7 @@ async function saveOperationsSkuSheet(file){
 function skuImportSnapshot(s){return s?Object.fromEntries(['sku','name','category','currency','channel1','customerPrice','lowStock','imageKey','specType','classifications'].map(k=>[k,s[k]??null])):null;}
 function skuTemplateWorkbook(supplier=false){
   const priceLabel=supplier?aliases['supplier-sku'].supplyPrice[0]:aliases.sku.channel1[0];
-  const headers=['SKU','产品名称','品类','币种',priceLabel,...(supplier?[]:[aliases.sku.customerPrice[0],'低库存预警阈值']),'产品图片','规格类型','分类'];
+  const headers=['SKU','产品名称','品类','币种',priceLabel,...(supplier?[]:[aliases.sku.customerPrice[0],'低库存预警阈值']),'产品图片','规格类型','分类',...skuPriceOrigins.flatMap(([,,region])=>[region+priceLabel,region+'价格币种'])];
   const filename='ProfitFlow_'+(supplier?'供应商':'运营')+'_SKU导入模板';
   if(!window.XLSX){
     download(filename+'.csv',[headers]);
@@ -335,6 +379,7 @@ function skuTemplateWorkbook(supplier=false){
     '每行填写一个 SKU。含前导零的编码请使用文本格式。新增必填 SKU、产品名称、品类、币种和'+priceLabel+'。币种为 USD 或 CNY。',
     supplier?'供货价为本方向平台供应该 SKU 的单价，审核通过后在商品列表中显示。修改已有 SKU 时编码和币种固定。':'新品按品类绑定默认供应商，请先配置品类供货方。采购价为平台向供应商采购该 SKU 的单价。默认分销价为商品的默认对外分销单价。低库存预警阈值用于库存提醒。',
     '修改已有 SKU 时只填编码和要更新的字段；留空保留现有资料。分类可用顿号、逗号或分号分隔。',
+    '国内、国外按发货地点分别定价，可填不同币种。价格留空保留原值，0 为零价。价格币种留空时沿用该地点原币种，新价格使用商品币种。',
     '每行可插入一张 JPG、PNG 或 WEBP 主图。支持 Excel / WPS 单元格内图片。浮动图片左上角须位于对应行的“产品图片”列。',
     '每批最多 2000 行，文件及图片总量分别不超过 1 GB。单图不超过 100 MB，超过 5 MB 自动压缩。CSV 和旧 XLS 仅用于文字数据。',
   ];

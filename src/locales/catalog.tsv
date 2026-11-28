@@ -1433,3 +1433,15 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 此 SKU 的品类没有默认供应商，请先指定供应商	This SKU has no category supplier. Assign a supplier first.	Este SKU no tiene proveedor de categoría. Asigna primero un proveedor.
 移除品类会使 SKU	Removing the category would leave SKU	Quitar la categoría dejaría el SKU
 缺少供应商，请先为相关 SKU 指定供应商	without a supplier. Assign suppliers to the affected SKUs first.	sin proveedor. Asigna primero proveedores a los SKU afectados.
+国内采购价	Domestic purchase price	Precio de compra con envío nacional
+国外采购价	Overseas purchase price	Precio de compra con envío internacional
+国内供货价	Domestic supply price	Precio de suministro con envío nacional
+国外供货价	Overseas supply price	Precio de suministro con envío internacional
+国内价格币种	Domestic price currency	Moneda del precio nacional
+国外价格币种	Overseas price currency	Moneda del precio internacional
+历史库存台账	Historical inventory ledger	Registro histórico de inventario
+供应商运费	Supplier shipping rates	Tarifas de envío del proveedor
+未设置	Not set	Sin definir
+商品币种	Product currency	Moneda del producto
+沿用原币种	Keep current currency	Conservar la moneda actual
+该发货地点尚未定价，请在 SKU 管理中编辑对应采购价	Set the purchase price for this shipping origin in SKU management	Define el precio para este origen en Gestión de SKU

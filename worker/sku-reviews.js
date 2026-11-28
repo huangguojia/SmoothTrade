@@ -66,6 +66,14 @@ async function submitSkuRequest(req,env,u,state,version) {
      (original && original.currency!==currency)||!Number.isFinite(price)||price<0||specType.length>80||
      classifications.length>10||classifications.some(s=>s.length>40))return json({error:'请核对名称、品类、供货价、币种和规格分类'},422);
   const proposed={name,category,currency,supplyPrice:price,specType,classifications};
+  if(b.originPrices){
+    const code=current?.sku||sku, product={sku:code,supplierId:u.supplierId};
+    const prices=await catalogOriginPrices(env,u.supplierId);
+    let changes;
+    try{changes=skuPriceChanges(b.originPrices,prices.get(JSON.stringify([u.supplierId,code])),product);}
+    catch(error){return json({error:error.message},error.message.includes('已变化')?409:422);}
+    if(changes.length)proposed.originPrices=Object.fromEntries(changes.map(c=>[c.origin,{unitPrice:c.cents/100,currency:c.currency,version:c.version,before:c.before}]));
+  }
   if(original && !file && Object.keys(proposed).every(k=>JSON.stringify(proposed[k])===JSON.stringify(original[k])))
     return json({error:'商品资料没有变化'},422);
   if(await env.DB.prepare("SELECT id FROM supplier_sku_requests WHERE sku=? AND status='待审核'").bind(sku).first())
@@ -116,8 +124,11 @@ async function decideSkuRequest(req,env,u,state,version,r) {
   const writer=u.username+':sku-review:'+crypto.randomUUID();
   const committed='EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)',proof=[version+1,writer];
   const pending="EXISTS(SELECT 1 FROM supplier_sku_requests r JOIN supplier_accounts a ON a.id=r.supplier_id WHERE r.id=? AND r.status='待审核' AND a.status='正常')";
-  const writes=[env.DB.prepare("UPDATE app_state SET payload=json_set(payload,'$.skus',json(?)),version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=? AND "+pending+(original?' AND '+skuOwnerMatches:''))
-    .bind(JSON.stringify(state.skus),stamp,writer,version,r.id,...(original?[r.sku,original.category,r.supplier_id]:[]))];
+  const changes=Object.entries(p.originPrices||{}).map(([origin,price])=>({sku:r.sku,supplierId:r.supplier_id,origin,currency:price.currency,cents:Math.round(price.unitPrice*100),version:price.version,before:price.before}));
+  const prices=changes.length?skuPriceGuard(changes,false):{sql:'',args:[]};
+  const writes=[env.DB.prepare("UPDATE app_state SET payload=json_set(payload,'$.skus',json(?)),version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=? AND "+pending+(original?' AND '+skuOwnerMatches:'')+prices.sql)
+    .bind(JSON.stringify(state.skus),stamp,writer,version,r.id,...(original?[r.sku,original.category,r.supplier_id]:[]),...prices.args)];
+  if(changes.length)writes.push(...skuPriceWrites(env,changes,stamp,u.username,...proof));
   if(!original || original.category!==p.category){
     writes.push(env.DB.prepare('INSERT INTO supplier_sku_bindings(sku,supplier_id,version,updated_at,updated_by) SELECT ?,?,1,?,? WHERE '+committed+
       ' ON CONFLICT(sku) DO UPDATE SET supplier_id=excluded.supplier_id,version=supplier_sku_bindings.version+1,updated_at=excluded.updated_at,updated_by=excluded.updated_by').bind(r.sku,r.supplier_id,stamp,u.username,...proof));
@@ -129,5 +140,5 @@ async function decideSkuRequest(req,env,u,state,version,r) {
     env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE '+committed)
       .bind(stamp,u.username,u.role,'审核通过 SKU',r.sku,JSON.stringify({requestId:r.id,supplierId:r.supplier_id}),...proof));
   const result=await env.DB.batch(writes);
-  return result[0].meta.changes?json({ok:true}):json({error:'申请、供应商归属或商品资料已变化，请刷新核对'},409);
+  return result[0].meta.changes?json({ok:true}):json({error:'申请、供应商归属、发货地价格或商品资料已变化，请刷新核对'},409);
 }

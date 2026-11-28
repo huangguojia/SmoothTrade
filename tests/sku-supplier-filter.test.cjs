@@ -49,6 +49,7 @@ const run = s=>vm.runInContext(s,context);
 run(between('function managedSkus()', 'function orderCharges'));
 run(between('function skuAttributeFilters()', 'async function saveSingleSkuRecord'));
 const imageImport=fs.readFileSync('src/sku-import.js','utf8');
+run(imageImport.slice(0,imageImport.indexOf('function skuOriginInputs')));
 run(imageImport.slice(imageImport.indexOf('function stampImagesForMaintenance'),imageImport.indexOf('async function optimizeStampImages')));
 run(between('function skuPage()', 'function purchaseGroups()'));
 const reviews = fs.readFileSync('src/sku-reviews.js','utf8');
