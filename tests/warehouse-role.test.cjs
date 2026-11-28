@@ -10,6 +10,21 @@ legacy.prepare('INSERT INTO sessions VALUES(?,?,?,?,?,?)').run('test-session','o
 const session = legacy.prepare('SELECT * FROM sessions').get();
 legacy.exec(readFileSync('drizzle/0027_warehouse_sessions.sql','utf8'));
 assert.deepEqual(legacy.prepare('SELECT * FROM sessions').get(),session);
+legacy.exec(readFileSync('drizzle/0011_supplier_direct.sql','utf8'));
+const staff={id:'STAFF',role:'运营',username:'ops'};
+const oldAccount={id:'WH',role:'自营仓',name:'公司仓',username:'warehouse.demo',passwordHash:'old-hash',status:'正常'};
+const orders=[{orderNo:'before-upgrade'}], purchases=[{poNo:'old-po'}];
+legacy.prepare('INSERT INTO app_state VALUES(1,?,7,?,?)').run(JSON.stringify({systemUsers:[staff,oldAccount],orders,purchases}),'2026','admin');
+legacy.prepare("INSERT INTO supplier_accounts(id,name,username,password_hash,created_at,updated_at) VALUES('ext','External','sup.ext','hash','2026','2026')").run();
+legacy.prepare("INSERT INTO supplier_sessions VALUES('external-session','ext','2099')").run();
+legacy.prepare("INSERT INTO sessions VALUES('warehouse-session','warehouse.demo','warehouse',NULL,'2099','2026')").run();
+legacy.exec(readFileSync('drizzle/0028_self_operated_suppliers.sql','utf8'));
+assert.deepEqual(legacy.prepare('SELECT * FROM sessions').all(),[session]);
+assert.throws(()=>legacy.prepare("INSERT INTO sessions VALUES('unused','warehouse.demo','warehouse',NULL,'2099','2026')").run());
+const migrated=legacy.prepare('SELECT a.username,a.supplier_type,a.password_hash,s.expires_at FROM supplier_sessions s JOIN supplier_accounts a ON s.supplier_id=a.id WHERE s.token_hash=?');
+assert.deepEqual({...migrated.get('warehouse-session')},{username:'warehouse.demo',supplier_type:'self_operated',password_hash:'old-hash',expires_at:'2099'});
+assert.equal(migrated.get('external-session').supplier_type,'external');
+assert.deepEqual(JSON.parse(legacy.prepare('SELECT payload FROM app_state').get().payload),{systemUsers:[staff],orders,purchases});
 legacy.close();
 
 runLocalSite(async (origin,password,root)=>{
@@ -29,13 +44,34 @@ runLocalSite(async (origin,password,root)=>{
     db.prepare('UPDATE app_state SET payload=?,version=version+1 WHERE id=1').run(JSON.stringify(previous));
   } finally { db.close(); }
   const warehouse=await createWarehouse(origin,admin,password);
-  assert.equal((await warehouse('session')).user.role,'warehouse');
+  const identity=(await warehouse('session')).user;
+  assert.equal(identity.role,'supplier');
+  assert.equal(identity.supplierType,'self_operated');
+  assert(!(await admin('state')).state.systemUsers.some(a=>a.username===identity.username));
+  const account=(await admin('suppliers')).accounts.find(a=>a.id===identity.supplierId);
+  assert.deepEqual(account.categories,[]);
+  await admin('customers',{name:'Same login',account:identity.username,password},409);
+  const obsolete={id:'OLD',name:'Old role',username:'old.test',role:'自营仓',status:'正常',password};
+  await admin('state/changes',{changes:[{field:'systemUsers',key:obsolete.id,before:[],after:[obsolete]}],auditLogs:[]},422);
+  await admin('suppliers',{name:'Wrong',username:'sup.wrong',password,supplierType:'self_operated',categories:['Company']},422);
+  await admin('suppliers/'+account.id+'/account',{version:account.version,categories:['Company']},422);
+  await admin('suppliers/'+account.id+'/account',{version:account.version,supplierType:'external'},422);
+  await admin('suppliers/sku-binding',{sku:'IN-1',version:0,supplierId:account.id},422);
+  await admin('supplier-settlements/terms',{supplierId:account.id,version:0,days:0},422);
+  assert(!(await admin('supplier-settlements')).terms.some(t=>t.id===account.id));
+  assert(!(await ops('suppliers')).accounts.some(a=>a.id===account.id));
+  await admin('suppliers',{name:'外部供货方',username:'sup.external',password,categories:['Company']});
+  const external=await signIn(origin,'sup.external',password);
+  assert.equal((await external('session')).user.supplierType,'external');
+  assert.deepEqual((await external('state')).state.purchases,[]);
+  await warehouse('supplier-tasks',undefined,403);
   const poNo='PO-WH-01';
   const line={poNo,sku:'IN-1',qty:8,receivedQty:7,damagedQty:1,price:12,currency:'USD',date:'2026-11-28',status:'已入库'};
   const patch={changes:[{field:'purchases',key:poNo,before:[],after:[line]}],auditLogs:[]};
+  await external('state/changes',{...patch,supplierType:'self_operated'},403);
   await ops('state/changes',patch,403);
   const result=await warehouse('state/changes',patch);
-  assert.equal(result.state.purchases[0].operator,'warehouse.test');
+  assert.equal(result.state.purchases[0].operator,'sup.warehouse.test');
   assert.equal(result.state.purchases.length,1);
   assert.equal(result.state.skus[0].customerPrice,undefined);
   assert.deepEqual(result.state.customers,[]);
@@ -48,15 +84,14 @@ runLocalSite(async (origin,password,root)=>{
   finally { saved.close(); }
   const full=(await ops('state')).state;
   assert.equal(full.purchases[0].receivedQty-full.purchases[0].damagedQty,6);
-  assert(full.auditLogs.some(x=>x.action==='自营仓采购入库' && x.user==='warehouse.test' && x.orderNo===poNo));
+  assert(full.auditLogs.some(x=>x.action==='自营仓采购入库' && x.user==='sup.warehouse.test' && x.orderNo===poNo));
   await warehouse('state/changes',patch,409);
   await warehouse('state/changes',{changes:[{field:'purchases',key:poNo,before:[result.state.purchases[0]],after:[]}],auditLogs:[]},403);
   await warehouse('state/changes',{changes:[{field:'assignedCategories',before:['Company'],after:[]}],auditLogs:[]},403);
   await warehouse('finance/records',undefined,403);
   await warehouse('orders/O/actions/payment_review',{approved:true},403);
   await warehouse('supplier-settlements',undefined,403);
-  const account=(await admin('state')).state.systemUsers.find(x=>x.username==='warehouse.test');
-  await admin('state/changes',{changes:[{field:'systemUsers',key:account.id,before:[account],after:[{...account,status:'停用'}]}],auditLogs:[]});
+  await admin('suppliers/'+account.id+'/account',{version:account.version,status:'停用'});
   await warehouse('state',undefined,401);
 }).then(()=>console.log('PASS self-operated warehouse access, stock receipt, replay, audit, deactivation and session migration'))
   .catch(err=>{console.error(err);process.exitCode=1;});

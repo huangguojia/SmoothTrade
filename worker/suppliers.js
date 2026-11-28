@@ -2,7 +2,7 @@ function supplierShipmentRecorded(t){return ['已发货','待运营核实','已�
 // Supplier access is isolated from the main app state and financial records.
 async function supplierLoginAccount(env, username){
  const r=await env.DB.prepare('SELECT * FROM supplier_accounts WHERE username=? COLLATE NOCASE').bind(username).first();
- return r?{username:r.username,role:'supplier',supplierId:r.id,hash:r.password_hash,status:r.status}:null;
+ return r?{username:r.username,role:'supplier',supplierId:r.id,supplierType:r.supplier_type,hash:r.password_hash,status:r.status}:null;
 }
 function supplierBlocked(lines){return !lines.length||lines.some(x=>x.orderReviewStatus!=='已确认'||x.paymentStatus!=='已付款'||['待运营审核','待退款','已取消','已退款'].includes(x.cancellationStatus)||['已取消','已签收'].includes(x.fulfillmentStatus));}
 function supplierPublicPayload(state,lines){const h=lines[0];return {recipientName:h.recipientName||'',address1:h.address1||'',address2:h.address2||'',city:h.city||'',state:h.state||'',postalCode:h.postalCode||'',country:h.country||'',phone:h.phone||h.recipientPhone||'',items:lines.map(x=>{const s=state.skus.find(s=>s.sku===x.sku);return {sku:x.sku,name:s?.name||x.sku,qty:Number(x.qty),category:s?.category||''};})};}
@@ -22,25 +22,29 @@ async function suppliersApi(req,env,u,url){
  if(['/api/suppliers/catalog','/api/suppliers/sku-binding'].includes(path))return supplierCatalogApi(req,env,u,url,state);
  if(path==='/api/suppliers'&&method==='GET'){
   if(u.role==='supplier')return json({error:'无权访问供应商目录'},403);
-  const accounts=(await env.DB.prepare('SELECT id,username,name,status,contact,version FROM supplier_accounts ORDER BY created_at DESC').all()).results||[];
+  const accounts=(await env.DB.prepare('SELECT id,username,name,status,contact,version,supplier_type AS supplierType FROM supplier_accounts ORDER BY created_at DESC').all()).results||[];
   const bindings=(await env.DB.prepare('SELECT * FROM supplier_categories').all()).results||[];
   const catalog=await supplierCatalog(env,state);
-  return json({accounts:accounts.map(x=>({...x,skuIds:catalog.filter(s=>s.supplierId===x.id).map(s=>s.sku),categories:bindings.filter(b=>b.supplier_id===x.id).map(b=>b.category)}))});
+  return json({accounts:accounts.filter(a=>u.role==='admin'||a.supplierType==='external').map(x=>({...x,skuIds:catalog.filter(s=>s.supplierId===x.id).map(s=>s.sku),categories:bindings.filter(b=>b.supplier_id===x.id).map(b=>b.category)}))});
  }
  if(path==='/api/suppliers'&&method==='POST'){
   if(u.role!=='admin')return json({error:'仅管理员可以创建供应商'},403);
-  const b=await req.json(),name=String(b.name||'').trim(),username=String(b.username||'').trim(),password=String(b.password||''),categories=b.categories;
-  if(!name||name.length>100||!/^sup\.[a-zA-Z0-9._-]{2,50}$/.test(username)||!Array.isArray(categories)||!categories.length||new Set(categories).size!==categories.length||categories.some(c=>!(state.categories||[]).includes(c)))return json({error:'填写名称、sup. 开头的账号，并选择有效品类'},422);
+  const b=await req.json(),name=String(b.name||'').trim(),username=String(b.username||'').trim(),password=String(b.password||''),supplierType=b.supplierType??'external',categories=b.categories??[];
+  if(!['external','self_operated'].includes(supplierType))return json({error:'供应商类型无效'},422);
+  if(supplierType==='self_operated' && (!Array.isArray(categories)||categories.length))return json({error:'自营供应商使用公司本仓，无需绑定直发品类'},422);
+  if(!name||name.length>100||!/^sup\.[a-zA-Z0-9._-]{2,50}$/.test(username)||!Array.isArray(categories)||(supplierType==='external'&&!categories.length)||new Set(categories).size!==categories.length||categories.some(c=>!(state.categories||[]).includes(c)))return json({error:'填写名称、sup. 开头的账号，并选择有效品类'},422);
   if(password.length<10||password.length>128||!/[a-z]/.test(password)||!/[A-Z]/.test(password)||!/[0-9]/.test(password)||!/[\W_]/.test(password))return json({error:'密码需10–128位，包含大小写字母、数字、特殊字符'},422);
   if(stateUser(state,username))return json({error:'登录账号已被使用'},409);
   const id=crypto.randomUUID(),hash=await strongHash(password);
-  await env.DB.batch([env.DB.prepare('INSERT INTO supplier_accounts(id,username,name,password_hash,contact,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').bind(id,username,name,hash,String(b.contact||'').slice(0,160),stamp,stamp),...categories.map(c=>env.DB.prepare('INSERT INTO supplier_categories(category,supplier_id) VALUES(?,?)').bind(c,id)),supplierEvent(env,u,id,'创建供应商',JSON.stringify({name,categories}),stamp)]);
+  await env.DB.batch([env.DB.prepare('INSERT INTO supplier_accounts(id,username,name,password_hash,contact,created_at,updated_at,supplier_type) VALUES(?,?,?,?,?,?,?,?)').bind(id,username,name,hash,String(b.contact||'').slice(0,160),stamp,stamp,supplierType),...categories.map(c=>env.DB.prepare('INSERT INTO supplier_categories(category,supplier_id) VALUES(?,?)').bind(c,id)),supplierEvent(env,u,id,'创建供应商',JSON.stringify({name,categories,supplierType}),stamp)]);
   return json({ok:true,id});
  }
  if(/^\/api\/suppliers\/[^/]+\/account$/.test(path)&&method==='POST'){
   if(u.role!=='admin')return json({error:'仅管理员可以管理供应商账号'},403);
   const id=path.split('/')[3],b=await req.json(),a=await env.DB.prepare('SELECT * FROM supplier_accounts WHERE id=?').bind(id).first();
   if(!a)return json({error:'账号不存在'},404);if(a.version!==b.version)return json({error:'账号已更新，请刷新'},409);
+  if(b.supplierType!==undefined && b.supplierType!==a.supplier_type)return json({error:'已建账号的供应商类型不可变更'},422);
+  if(a.supplier_type==='self_operated' && b.categories!==undefined)return json({error:'自营供应商使用公司本仓，无需绑定直发品类'},422);
   const status=b.status??a.status;if(!['正常','停用'].includes(status))return json({error:'无效账号状态'},422);
   let passwordHash=a.password_hash;
   if(b.password){if(typeof b.password!=='string'||b.password.length<10||b.password.length>128||!/[a-z]/.test(b.password)||!/[A-Z]/.test(b.password)||!/[0-9]/.test(b.password)||!/[\W_]/.test(b.password))return json({error:'密码需10–128位，包含大小写字母、数字、特殊字符'},422);passwordHash=await strongHash(b.password);}
@@ -182,7 +186,7 @@ async function supplierCatalogApi(req,env,u,url,state){
   const b=await req.json(),sku=String(b.sku||''),id=String(b.supplierId||''),version=Number(b.version),stamp=new Date().toISOString();
   if(!(state.skus||[]).some(s=>s.sku===sku)||!Number.isInteger(version)||version<0)return json({error:'SKU 或版本无效'},422);
   if(!id){if(version===0)return json({ok:true});const guard='EXISTS(SELECT 1 FROM supplier_sku_bindings WHERE sku=? AND version=?)';const r=await env.DB.batch([supplierEvent(env,u,sku,'恢复SKU默认供应商','按品类继承',stamp,guard,[sku,version]),env.DB.prepare('DELETE FROM supplier_sku_bindings WHERE sku=? AND version=?').bind(sku,version)]);return r[1].meta.changes?json({ok:true}):json({error:'绑定已更新，请刷新'},409);}
-  const owner=await env.DB.prepare("SELECT id FROM supplier_accounts WHERE id=? AND status='正常'").bind(id).first();if(!owner)return json({error:'请选择启用的供应商'},422);
+  const owner=await env.DB.prepare("SELECT id FROM supplier_accounts WHERE id=? AND status='正常' AND supplier_type='external'").bind(id).first();if(!owner)return json({error:'请选择启用的供应商'},422);
   const guard='EXISTS(SELECT 1 FROM supplier_sku_bindings WHERE sku=? AND version=? AND updated_at=?)';
   const r=await env.DB.batch([env.DB.prepare('INSERT INTO supplier_sku_bindings(sku,supplier_id,version,updated_at,updated_by) SELECT ?,?,1,?,? WHERE (?=0 AND NOT EXISTS(SELECT 1 FROM supplier_sku_bindings WHERE sku=?)) OR EXISTS(SELECT 1 FROM supplier_sku_bindings WHERE sku=? AND version=?) ON CONFLICT(sku) DO UPDATE SET supplier_id=excluded.supplier_id,version=supplier_sku_bindings.version+1,updated_at=excluded.updated_at,updated_by=excluded.updated_by WHERE supplier_sku_bindings.version=?').bind(sku,id,stamp,u.username,version,sku,sku,version,version),supplierEvent(env,u,sku,'绑定SKU供应商',id,stamp,guard,[sku,version+1,stamp])]);return r[0].meta.changes?json({ok:true}):json({error:'绑定已更新，请刷新'},409);
  }

@@ -216,13 +216,9 @@ async function session(req, env) {
     .first();
   if(regular){
     const {expiresAt,...user}=regular;
-    if (user.role === 'warehouse') {
-      const active = await env.DB.prepare("SELECT 1 FROM app_state, json_each(payload,'$.systemUsers') AS account WHERE app_state.id=1 AND account.value->>'username'=? AND account.value->>'role'='自营仓' AND account.value->>'status'='正常'").bind(user.username).first();
-      if (!active) return null;
-    }
     return retainSession(req,env,'sessions',token,tokenHash,expiresAt,user);
   }
-  const supplier=await env.DB.prepare("SELECT a.username,a.id AS supplierId,s.expires_at AS expiresAt FROM supplier_sessions s JOIN supplier_accounts a ON a.id=s.supplier_id WHERE s.token_hash=? AND s.expires_at>? AND a.status='正常'").bind(tokenHash,now).first();
+  const supplier=await env.DB.prepare("SELECT a.username,a.id AS supplierId,a.supplier_type AS supplierType,s.expires_at AS expiresAt FROM supplier_sessions s JOIN supplier_accounts a ON a.id=s.supplier_id WHERE s.token_hash=? AND s.expires_at>? AND a.status='正常'").bind(tokenHash,now).first();
   if(!supplier)return null;
   const {expiresAt,...user}=supplier;return retainSession(req,env,'supplier_sessions',token,tokenHash,expiresAt,{...user,role:'supplier'});
 }
@@ -250,13 +246,16 @@ async function audit(env, u, action, objectId = "", detail = "") {
     )
     .run();
 }
+function isSelfOperatedSupplier(user) {
+  return user.role === 'supplier' && user.supplierType === 'self_operated';
+}
 function stateUser(state, username) {
-  const roleMap = { 管理员: "admin", 运营: "operations", 财务: "finance", 自营仓: "warehouse" },
+  const roleMap = { 管理员: "admin", 运营: "operations", 财务: "finance" },
     normalized = String(username || "").trim().toLowerCase(),
     u = state?.systemUsers?.find(
       (x) => String(x.username || "").trim().toLowerCase() === normalized,
     );
-  if (u)
+  if (u && roleMap[u.role])
     return {
       username: u.username,
       role: roleMap[u.role],
@@ -963,7 +962,7 @@ const internalOrderCosts = [
   'supplierPurchaseSnapshot', 'supplierShippingCostSnapshot', 'shippingCost', 'shippingCostSnapshot',
 ];
 function publicState(state, u) {
-  if (u.role === "warehouse") {
+  if (isSelfOperatedSupplier(u)) {
     const skus = (state.skus || []).map(({sku,name,category,currency,lowStock}) => ({sku,name,category,currency,lowStock}));
     const categories = [...new Set(skus.map(s => s.category))];
     const orders = (state.orders || []).filter(o => !isVoidedOrder(o) && o.fulfillmentSource !== 'external' &&
@@ -1150,6 +1149,8 @@ function validate(state, previous = null) {
   unique(state.customers, (x) => x.id, "分销商ID");
   unique(state.customers, (x) => x.account, "分销商账号");
   unique(state.systemUsers, (x) => x.username, "内部账号");
+  if (state.systemUsers?.some(account => account.role === '自营仓'))
+    errors.push('请从供应商管理开设公司自营账号');
   unique(state.categories, (x) => x, "品类");
   unique(
     state.purchases,
@@ -4046,7 +4047,7 @@ async function importSkuApi(req,env,u){
 // These two patches own no order fields. Validate the changed records independently
 // so an unrelated historical order cannot prevent a receipt or staff-account change.
 async function saveWorkspacePatch(env, row, state, u, body) {
-  const warehouse = u.role === 'warehouse';
+  const warehouse = isSelfOperatedSupplier(u);
   if (warehouse) {
     const receipts = Array.isArray(body.changes) ? body.changes.filter(c => c?.field === 'purchases') : [];
     if (!receipts?.length || body.changes.some(c => !c || (c.field === 'purchaseSequence'
@@ -4085,7 +4086,7 @@ async function saveWorkspacePatch(env, row, state, u, body) {
     }
     const updated = body.changes.flatMap(c => c.after);
     for (const account of updated) {
-      if (!['管理员','运营','财务','自营仓'].includes(account.role) ||
+      if (!['管理员','运营','财务'].includes(account.role) ||
           !['正常','停用'].includes(account.status) ||
           await env.DB.prepare('SELECT 1 FROM supplier_accounts WHERE username=? COLLATE NOCASE').bind(account.username).first())
         return json({error:'账号角色、状态或登录名无效'},422);
@@ -4164,6 +4165,7 @@ async function api(req, env, url, ctx) {
           role: account.role,
           distributorId: account.distributorId || null,
           supplierId: account.supplierId || null,
+          ...(account.role === "supplier" ? {supplierType: account.supplierType} : {}),
         },
       },
       200,
@@ -4174,7 +4176,7 @@ async function api(req, env, url, ctx) {
   }
   const u = await session(req, env);
   if (!u) return json({ error: "登录已失效" }, 401);
-  if (u.role === "warehouse" && !(
+  if (isSelfOperatedSupplier(u) && !(
     (req.method === "GET" && ["/api/state", "/api/session"].includes(url.pathname)) ||
     (req.method === "POST" && ["/api/state/changes", "/api/logout", "/api/change-password"].includes(url.pathname))
   )) return json({error:"自营仓账号仅可办理本仓业务"},403);
@@ -4188,7 +4190,8 @@ async function api(req, env, url, ctx) {
   }
   if(url.pathname.startsWith('/api/supplier-settlements'))return supplierSettlementsApi(req,env,u,url);
   if(url.pathname.startsWith('/api/suppliers')||url.pathname.startsWith('/api/supplier-tasks'))return suppliersApi(req,env,u,url);
-  if(u.role==='supplier'){
+  const warehouseStateRoute = isSelfOperatedSupplier(u) && ["/api/state", "/api/state/changes"].includes(url.pathname);
+  if(u.role==='supplier' && !warehouseStateRoute){
     if(/^\/api\/sku-images\/[^/]+$/.test(url.pathname)&&req.method==='GET')return skuImageApi(req,env,u,decodeURIComponent(url.pathname.split('/')[3]));
     if(url.pathname==='/api/session'&&req.method==='GET')return json({user:u});
     if(url.pathname==='/api/state'&&req.method==='GET')return json({version:0,state:{skus:[],orders:[],purchases:[],customers:[],systemUsers:[],categories:[],assignedCategories:[],auditLogs:[],priceOverrides:{},categoryMarkups:{},collectionMethodConfig:{}}});
@@ -4386,7 +4389,7 @@ async function api(req, env, url, ctx) {
       ) ||
       (state.systemUsers || []).some(
         (x) => String(x.username).toLowerCase() === account,
-      )
+      ) || await env.DB.prepare('SELECT 1 FROM supplier_accounts WHERE username=? COLLATE NOCASE').bind(account).first()
     )
       return json({ error: "该登录账号已存在" }, 409);
     if (
@@ -4644,7 +4647,7 @@ async function api(req, env, url, ctx) {
       if (updated.length || pending.size) row=await env.DB.prepare("SELECT payload,version,updated_at AS updatedAt,updated_by AS updatedBy FROM business_state WHERE id=1").first();
     }
     const state=row ? JSON.parse(row.payload) : null;
-    if (state && u.role !== "warehouse") {
+    if (state && !isSelfOperatedSupplier(u)) {
       await loadCancellationEvidence(env,state);
       if (u.role !== "distributor") await syncFinancialRecords(env,row,state);
     }
@@ -4670,7 +4673,7 @@ async function api(req, env, url, ctx) {
     if(row&&!scoped)return json({error:'页面版本已更新，请刷新页面后重试；当前输入请先保留',code:'CLIENT_UPGRADE_REQUIRED'},409);
     const staffOnly = scoped && u.role === 'admin' && Array.isArray(body.changes) &&
       body.changes.length && body.changes.every(c => c?.field === 'systemUsers');
-    if (scoped && (staffOnly || u.role === 'warehouse')) {
+    if (scoped && (staffOnly || isSelfOperatedSupplier(u))) {
       if (!row) return json({error:'数据库尚未初始化'},409);
       const result = await saveWorkspacePatch(env,row,JSON.parse(row.payload),u,body);
       if (result) return result;

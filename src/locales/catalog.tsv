@@ -1303,7 +1303,6 @@ SKU / 名称 / 规格 / 分类	SKU / name / specification / classification	SKU /
 待确认	Awaiting confirmation	Pendiente de confirmación
 替代已撤销补录	Replaces reversed allocation	Sustituye la asignación revertida
 自营仓	Company warehouse	Almacén propio
-自营仓工作台	Company warehouse workspace	Panel del almacén propio
 本仓履约	Company warehouse fulfillment	Preparación en almacén propio
 查看本仓履约	View company warehouse	Ver almacén propio
 等待付款 / 补差	Awaiting payment or top-up	Pendiente de pago o complemento
@@ -1318,4 +1317,10 @@ SKU / 名称 / 规格 / 分类	SKU / name / specification / classification	SKU /
 本仓库存与采购入库	Company stock and purchasing receipts	Existencias y recepción en almacén propio
 运营导入模板	Operations import templates	Plantillas de importación de operaciones
 个内部岗位账号	internal staff accounts	cuentas internas
-分销商、运营、自营仓、外部供应商、财务和管理员使用各自的工作台。	Distributors, operations, the company warehouse, external suppliers, finance and administrators each have a dedicated workspace.	Distribuidores, operaciones, almacén propio, proveedores externos, finanzas y administración tienen su propio espacio de trabajo.
+分销商、运营、供应商、财务和管理员使用各自的工作台。	Distributors, operations, suppliers, finance and administrators each have a dedicated workspace.	Distribuidores, operaciones, proveedores, finanzas y administración tienen su propio espacio de trabajo.
+供应商工作台 · 公司自营	Supplier workspace · Company warehouse	Panel de proveedores · Almacén propio
+供应商类型	Supplier type	Tipo de proveedor
+公司自营	Company-operated	Operación propia
+外部直发	External direct shipping	Envío directo externo
+此账号管理公司本仓库存和采购批次。	This account manages company stock and purchase receipts.	Esta cuenta gestiona el inventario propio y las recepciones de compras.
+公司自营账号管理本仓采购和库存。外部直发账号按品类或 SKU 接单结算。	Company accounts manage warehouse stock and purchases. External suppliers fulfill and settle orders for their assigned categories or SKUs.	Las cuentas propias gestionan inventario y compras. Los proveedores externos tramitan y liquidan pedidos por categoría o SKU.

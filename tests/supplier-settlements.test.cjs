@@ -1,5 +1,5 @@
 const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict'),{DatabaseSync}=require('node:sqlite');
-const db=new DatabaseSync(':memory:');for(const f of ['0000_profitflow_core.sql','0002_order_events.sql','0008_order_fx.sql','0011_supplier_direct.sql','0012_supplier_sku_bindings.sql','0013_supplier_finance.sql','0014_supplier_prices.sql','0015_supplier_shipping.sql','0016_supplier_settlements.sql','0017_supplier_calendar_month.sql','0018_supplier_payment_proofs.sql'])db.exec(fs.readFileSync('drizzle/'+f,'utf8'));
+const db=new DatabaseSync(':memory:');for(const f of ['0000_profitflow_core.sql','0002_order_events.sql','0008_order_fx.sql','0011_supplier_direct.sql','0012_supplier_sku_bindings.sql','0013_supplier_finance.sql','0014_supplier_prices.sql','0015_supplier_shipping.sql','0016_supplier_settlements.sql','0017_supplier_calendar_month.sql','0018_supplier_payment_proofs.sql','0028_self_operated_suppliers.sql'])db.exec(fs.readFileSync('drizzle/'+f,'utf8'));
 db.exec('PRAGMA foreign_keys=ON');
 const state={categories:['A'],skus:[{sku:'A1',category:'A'}],orders:[],customers:[],systemUsers:[]};
 db.prepare('INSERT INTO app_state VALUES(1,?,1,?,?)').run(JSON.stringify(state),'now','test');

@@ -120,10 +120,6 @@ function orderFxDetail(lines){
 }
 
 const roles = {
-  warehouse: {
-    name:"自营仓", en:"Company Warehouse", initial:"W", eyebrow:"COMPANY WAREHOUSE",
-    title:"自营仓工作台", nav:[["▦","库存管理"],["⇣","采购入库"]],
-  },
   supplier:{name:'供应商',en:'Supplier',initial:'S',eyebrow:'SUPPLIER WORKSPACE',title:'供应商工作台',nav:[['⌂','工作概览'],['▤','商品与 SKU'],['⇄','订单管理'],['$','财务中心']]},
   distributor: {
     name: "分销商",
@@ -235,11 +231,13 @@ function navIcon(label){
     /费用/.test(t)?'fee':/账户/.test(t)?'user':'home';
   return `<svg viewBox="0 0 24 24" aria-hidden="true">${NAV_ICONS[k]}</svg>`;
 }
-function roleNavigation(role) {
-  return roles[role].nav.map(([, label, page], index) => ({label, page: page ?? index}));
+const companyWarehouseNav = [["▦","库存管理"], ["⇣","采购入库"]];
+function roleNavigation(role, supplierType) {
+  const nav = role === "supplier" && supplierType === "self_operated" ? companyWarehouseNav : roles[role].nav;
+  return nav.map(([, label, page], index) => ({label, page: page ?? index}));
 }
-function renderNav(role, page) {
-  return roleNavigation(role).map(item => {
+function renderNav(role, page, supplierType) {
+  return roleNavigation(role, supplierType).map(item => {
     const active = item.page === page;
     return `<button type="button" class="nav-item${active ? ' active' : ''}" data-nav="${item.page}" title="${item.label}"${active ? ' aria-current="page"' : ''}>${navIcon(item.label)}<span>${item.label}</span></button>`;
   }).join('');
@@ -247,10 +245,11 @@ function renderNav(role, page) {
 // 顶栏「已打开页面」标签（GoodJob 导航特征：首页固定，其余可关）
 let openTabs=[], openTabsRole='';
 function renderOpenTabs(role,page){
-  if(openTabsRole!==role){openTabs=[];openTabsRole=role;}
+  const owner = sessionUser.username + '/' + role;
+  if(openTabsRole!==owner){openTabs=[];openTabsRole=owner;}
   if(!openTabs.includes(page))openTabs.push(page);
   openTabs.sort((a,b)=>a-b);
-  const labels=Object.fromEntries(roleNavigation(role).map(item=>[item.page,item.label]));
+  const labels=Object.fromEntries(roleNavigation(role,sessionUser.supplierType).map(item=>[item.page,item.label]));
   byId("top-open-tabs").innerHTML=openTabs.map(n=>
     `<button class="top-tab ${n===page?'active':''}" data-nav="${n}" title="${labels[n]}"><span>${labels[n]}</span>${n===0?'':`<i data-close-tab="${n}">×</i>`}</button>`
   ).join('');
@@ -1361,7 +1360,7 @@ function opHeader(title, desc, actions = "", options = {}) {
       ? ""
       : `<label>分销商<select id="customer-filter">${customers.map((c) => `<option ${c === currentCustomer ? "selected" : ""} value="${esc(c)}">${c === "ALL" ? "全部分销商" : esc(c)}</option>`).join("")}</select></label>`,
     filters = `${options.hideDates ? "" : dateControls()}${customerFilter}${options.hideCategory ? "" : `<label>品类<select id="category-filter">${cats.map((c) => `<option ${c === currentCategory ? "selected" : ""} value="${c}">${c === "ALL" ? "全部已分配品类" : c}</option>`).join("")}</select></label>`}${options.filters || ""}`;
-  return pageToolbar({ eyebrow: currentRole === "warehouse" ? roles.warehouse.eyebrow : "OPERATIONS CENTER", title, desc, filters, actions, cls: options.cls || "" });
+  return pageToolbar({ eyebrow: currentRole === "supplier" && sessionUser.supplierType === "self_operated" ? "COMPANY WAREHOUSE" : "OPERATIONS CENTER", title, desc, filters, actions, cls: options.cls || "" });
 }
 function importButton(type, label) {
   return `<button class="primary-button" data-import="${type}">⇧ ${label}</button><input class="file-input" id="file-${type}" type="file" accept=".xlsx,.xls,.csv" data-file="${type}">`;
@@ -3942,16 +3941,16 @@ function adminCollectionPage() {
 }
 function adminMatrixPage() {
   const rows = [
-    ["查看本人商品与价格", "允许", "—", "—", "全局查看", "本人商品", "—"],
-    ["提交订单与付款", "允许", "审核/执行", "对账复核", "全局查看", "—", "—"],
-    ["查看收件人完整信息", "本人订单", "允许", "业务必要时查看", "全局查看", "本人直发任务", "—"],
-    ["维护 SKU", "—", "允许", "成本查看", "规则查看", "查看绑定 SKU", "查看本仓 SKU"],
-    ["本仓库存与采购入库", "查看可用量", "查看本仓履约", "成本查看", "规则查看", "—", "允许"],
-    ["付款审核与发货", "—", "允许", "复核", "禁止代办", "直发履约", "—"],
-    ["返款登记", "确认到账", "允许", "复核", "禁止代办", "—", "—"],
-    ["账号、品类与专属价格", "—", "—", "—", "允许", "—", "—"],
-    ["代收费率配置", "—", "订单级核对", "查看快照", "允许", "—", "—"],
-    ["财务报表与审计", "本人结算", "业务数据", "允许", "全局查看", "本人结算", "—"],
+    ["查看本人商品与价格", "允许", "—", "—", "全局查看", "直发：本人商品"],
+    ["提交订单与付款", "允许", "审核/执行", "对账复核", "全局查看", "—"],
+    ["查看收件人完整信息", "本人订单", "允许", "业务必要时查看", "全局查看", "直发：本人任务"],
+    ["维护 SKU", "—", "允许", "成本查看", "规则查看", "直发：绑定 SKU；自营：本仓 SKU"],
+    ["本仓库存与采购入库", "查看可用量", "查看本仓履约", "成本查看", "规则查看", "自营：管理本仓"],
+    ["付款审核与发货", "—", "允许", "复核", "禁止代办", "直发：登记履约"],
+    ["返款登记", "确认到账", "允许", "复核", "禁止代办", "—"],
+    ["账号、品类与专属价格", "—", "—", "—", "允许", "—"],
+    ["代收费率配置", "—", "订单级核对", "查看快照", "允许", "—"],
+    ["财务报表与审计", "本人结算", "业务数据", "允许", "全局查看", "直发：本人结算"],
   ].map((r) =>
     r.map((x, i) =>
       i
@@ -3963,7 +3962,7 @@ function adminMatrixPage() {
         : "<strong>" + x + "</strong>",
     ),
   );
-  return `${adminHeader("角色权限矩阵", "各岗位按职责分工，供应商通过独立工作台处理直发与结算。")}${panel("功能权限", "管理员负责配置和监督，不直接代办运营或财务审批。", table(["功能", "分销商", "运营", "财务", "管理员", "外部供应商", "自营仓"], rows))}`;
+  return `${adminHeader("角色权限矩阵", "自营供应商管理公司本仓，外部供应商处理本人直发与结算。")}${panel("功能权限", "管理员负责配置和监督，不直接代办运营或财务审批。", table(["功能", "分销商", "运营", "财务", "管理员", "供应商"], rows))}`;
 }
 function adminAuditPage() {
   const rows = db.auditLogs
@@ -3975,7 +3974,7 @@ function openNewSystemUser() {
   showDrawer(
     "SYSTEM ACCOUNT",
     "新建内部账号",
-    `<label>姓名<input id="admin-user-name" placeholder="例如：Mia Chen"></label><label>登录账号<input id="admin-user-username" placeholder="例如：mia.ops"></label><label>角色<select id="admin-user-role"><option>运营</option><option>自营仓</option><option>财务</option><option>管理员</option></select></label><div class="drawer-section"><p class="drawer-help">初始密码统一为 Demo@2026，首次登录后应重置。运营账号的品类范围可在“品类权限”中配置。</p></div><div class="drawer-actions one"><button class="approve" data-save-system-user="1">创建账号</button></div>`,
+    `<label>姓名<input id="admin-user-name" placeholder="例如：Mia Chen"></label><label>登录账号<input id="admin-user-username" placeholder="例如：mia.ops"></label><label>角色<select id="admin-user-role"><option>运营</option><option>财务</option><option>管理员</option></select></label><div class="drawer-section"><p class="drawer-help">初始密码统一为 Demo@2026，首次登录后应重置。运营账号的品类范围可在“品类权限”中配置。</p></div><div class="drawer-actions one"><button class="approve" data-save-system-user="1">创建账号</button></div>`,
   );
 }
 async function saveInternalAccount(account, action) {
@@ -4376,9 +4375,11 @@ function renderRole(role, page = 0) {
     return logout("当前账号无权访问该角色");
   rememberSupplierOperationsView();
   currentRole = role;
+  const companyWarehouse = role === "supplier" && sessionUser.supplierType === "self_operated";
+  if (companyWarehouse && ![0,1].includes(page)) page = 0;
   currentPage = page;
-  document.body.classList.toggle("settlement-mode",(role==='supplier'&&page===3)||(role==='operations'&&page===10)||(role==='finance'&&page===7));
-  document.body.classList.toggle("supplier-portal-mode",role==="supplier");
+  document.body.classList.toggle("settlement-mode",(role==='supplier'&&!companyWarehouse&&page===3)||(role==='operations'&&page===10)||(role==='finance'&&page===7));
+  document.body.classList.toggle("supplier-portal-mode",role==="supplier"&&!companyWarehouse);
   PFLocale.setUser(sessionUser?.username, db);
   document.body.classList.toggle(
     "distributor-orders-mode",
@@ -4401,9 +4402,9 @@ function renderRole(role, page = 0) {
   byId("role-badge").textContent = d.en;
   byId("role-avatar").textContent = d.initial;
   byId("workspace-eyebrow").textContent = d.eyebrow;
-  byId("workspace-title").textContent = d.title;
+  byId("workspace-title").textContent = companyWarehouse ? "供应商工作台 · 公司自营" : d.title;
   byId("signed-username").textContent = sessionUser.username;
-  byId("role-nav").innerHTML = renderNav(role, page);
+  byId("role-nav").innerHTML = renderNav(role, page, sessionUser.supplierType);
   renderOpenTabs(role, page);
   const opViews = {
       0: operationsHome,
@@ -4448,7 +4449,7 @@ function renderRole(role, page = 0) {
       supplierAdminPage,
     ];
   byId("workspace-content").innerHTML =
-    role === "warehouse" ? warehousePage(page) : role === "supplier" ? supplierPortalPage(page) : role === "operations"
+    companyWarehouse ? warehousePage(page) : role === "supplier" ? supplierPortalPage(page) : role === "operations"
       ? opViews[page]()
       : role === "distributor"
         ? distViews[page]()
@@ -4456,7 +4457,7 @@ function renderRole(role, page = 0) {
           ? financeViews[page]()
           : adminViews[page]();
   if(role==='operations'&&page!==9)setTimeout(prefetchSupplierOperations,0);
-  if(['supplier','operations','finance'].includes(role)&&!byId('settlement-content'))setTimeout(prefetchSettlements,0);
+  if(!companyWarehouse&&['supplier','operations','finance'].includes(role)&&!byId('settlement-content'))setTimeout(prefetchSettlements,0);
   if (
     role !== "distributor" &&
     ((role === "operations" && page === 1) ||
@@ -4662,7 +4663,7 @@ function expandWideOrderRows(input) {
   });
 }
 async function importFile(type, file) {
-  if (type === "purchase" && currentRole !== "warehouse") throw Error("请使用自营仓账号登记采购入库");
+  if (type === "purchase" && (currentRole !== "supplier" || sessionUser.supplierType !== "self_operated")) throw Error("请使用自营仓账号登记采购入库");
   if (syncing) throw Error("数据正在保存，请稍候再导入");
   if (syncTimer) {
     clearTimeout(syncTimer);
@@ -6446,7 +6447,7 @@ byId("top-search-input").addEventListener("keydown", (e) => {
   if (e.key !== "Enter") return;
   const q = e.target.value.trim().toLowerCase();
   if (!q) return;
-  const match = roleNavigation(currentRole).find(item => item.label.toLowerCase().includes(q));
+  const match = roleNavigation(currentRole,sessionUser.supplierType).find(item => item.label.toLowerCase().includes(q));
   e.target.value = "";
   if (match) renderRole(currentRole, match.page);
 });

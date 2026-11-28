@@ -35,7 +35,7 @@ async function supplierSettlementsApi(req,env,u,url){
  if(!['supplier','operations','finance','admin'].includes(u.role))return json({error:'无结算权限'},403);
  const row=await env.DB.prepare('SELECT payload,version FROM business_state WHERE id=1').first();if(!row)return json({error:'系统尚未初始化'},409);
  const state=JSON.parse(row.payload),stamp=new Date().toISOString(),path=url.pathname,root='/api/supplier-settlements';
- const accounts=(await env.DB.prepare('SELECT id,name FROM supplier_accounts').all()).results||[];
+ const accounts=(await env.DB.prepare("SELECT id,name FROM supplier_accounts WHERE supplier_type='external'").all()).results||[];
  const tasks=(await env.DB.prepare('SELECT * FROM supplier_tasks').all()).results||[],visible=tasks.filter(t=>settlementScope(u,state,t)),taskMap=new Map(visible.map(t=>[t.id,t]));
  const bills=(await env.DB.prepare('SELECT * FROM supplier_bills').all()).results||[],billMap=new Map(bills.map(b=>[b.task_id,b]));
  const batches=(await env.DB.prepare('SELECT * FROM supplier_settlements ORDER BY created_at DESC').all()).results||[],allItems=(await env.DB.prepare('SELECT * FROM supplier_settlement_items').all()).results||[];
