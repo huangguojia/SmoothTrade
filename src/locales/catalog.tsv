@@ -1406,3 +1406,14 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 含主图	With product image	Con imagen
 未提交	Not submitted	Sin enviar
 正在提交	Submitting	Enviando
+只看未绑定 SKU	Unbound SKUs only	Solo SKU sin asignar
+清除筛选	Clear filters	Borrar filtros
+选择供应商	Select a supplier	Seleccionar proveedor
+所选供应商（当前无可见 SKU）	Selected supplier (no visible SKUs)	Proveedor seleccionado (sin SKU visibles)
+待刷新	Refresh needed	Se requiere actualizar
+读取失败	Could not load	Error al cargar
+供应商归属读取失败	Could not load supplier assignments	No se pudieron cargar las asignaciones de proveedor
+正在读取供应商归属…	Loading supplier assignments…	Cargando asignaciones de proveedor…
+点击刷新数据后重试。	Click Refresh data to try again.	Haz clic en Actualizar datos para volver a intentarlo.
+没有符合筛选条件的 SKU	No SKUs match these filters	Ningún SKU coincide con los filtros
+调整筛选条件或清除筛选后再试。	Change or clear the filters to try again.	Cambia o borra los filtros para volver a intentarlo.

@@ -632,6 +632,8 @@ let currentRole = "distributor",
   skuSearch = "",
   skuSpecFilter = "",
   skuClassFilter = "",
+  skuSupplierFilter = "", // Empty string selects all suppliers; null selects unbound SKUs.
+  skuCatalog = null,
   distOrderFlow = "all",
   distOrderType = "all",
   distOrderSearch = "",
@@ -944,7 +946,9 @@ function managedSkus() {
 }
 function skuItems() {
   return managedSkus().filter(
-    (s) => (!skuSearch || [s.sku,s.name,s.specType,...(s.classifications||[])].join(' ').toLocaleLowerCase().includes(skuSearch.toLocaleLowerCase())) && (!skuSpecFilter || (s.specType||'')===skuSpecFilter) && (!skuClassFilter || (s.classifications||[]).includes(skuClassFilter)),
+    (s) => (skuSupplierFilter === "" || skuCatalog?.rows?.get(s.sku)?.supplierId === skuSupplierFilter) &&
+      (!skuSearch || [s.sku,s.name,s.specType,...(s.classifications||[])].join(' ').toLocaleLowerCase().includes(skuSearch.toLocaleLowerCase())) &&
+      (!skuSpecFilter || (s.specType||'')===skuSpecFilter) && (!skuClassFilter || (s.classifications||[]).includes(skuClassFilter)),
   );
 }
 function orderCharges(lines) {
@@ -1556,15 +1560,46 @@ async function saveSkuImage(code,remove=false){
 
 function skuPage() {
   currentCustomer = "ALL";
-  setTimeout(loadOperationsSkuStock,0);
-  const items = skuItems(),
-    selected = items.filter((s) => selectedSkus.has(s.sku)).length,
-    more = '<button type="button" class="more-menu-item" data-optimize-stamps="1">压缩 Stamps 图片</button>',
-    search = `<label class="sku-search-control">搜索产品<input id="sku-search-input" value="${esc(skuSearch)}" placeholder="SKU / 名称 / 规格 / 分类"></label><button class="action-button secondary" data-search-sku="1">检索</button>${skuSearch || skuSpecFilter || skuClassFilter ? '<button class="action-button secondary" data-clear-sku-search="1">清除</button>' : ""}`,
+  if (!skuCatalog || skuCatalog.source !== db || skuCatalog.account !== sessionUser) {
+    skuCatalog = {source:db, account:sessionUser, rows:null, suppliers:[], error:false};
+    loadOperationsSkuStock(skuCatalog);
+  }
+  const more = '<button type="button" class="more-menu-item" data-optimize-stamps="1">压缩 Stamps 图片</button>',
+    search = `<label class="sku-search-control">搜索产品<input id="sku-search-input" value="${esc(skuSearch)}" placeholder="SKU / 名称 / 规格 / 分类"></label><button class="action-button secondary" data-search-sku="1">检索</button>${skuFiltersActive() ? '<button class="action-button secondary" data-clear-sku-search="1">清除筛选</button>' : ""}`,
     actions = `<div class="sku-workspace-actions"><button class="primary-button" data-new-sku="single">＋ 新增 SKU</button>${skuBatchTools('sku')}<button class="action-button" data-sku-review-list>SKU 审核</button>${moreMenu(more)}</div>`;
-  return `${opHeader("SKU 管理", "审核供应商提交的商品资料，也可直接新增 SKU。库存为当前供货方的可用数量。", actions, { hideCustomer: true, hideDates: true, actionsInHeading: true, cls: "sku-management-toolbar", filters: skuAttributeFilters() + search })}${panel(
+  return `${opHeader("SKU 管理", "审核供应商提交的商品资料，也可直接新增 SKU。库存为当前供货方的可用数量。", actions, { hideCustomer: true, hideDates: true, actionsInHeading: true, cls: "sku-management-toolbar", filters: skuSupplierControls() + skuAttributeFilters() + search })}${skuResultsPanel()}`;
+}
+function skuFiltersActive() {
+  return currentCategory !== "ALL" || skuSupplierFilter !== "" || !!(skuSearch || skuSpecFilter || skuClassFilter);
+}
+function skuSupplierOptions() {
+  const options = skuCatalog.suppliers.map(([id,label]) =>
+    `<option value="${esc(id)}" ${skuSupplierFilter===id?'selected':''}>${esc(label)}</option>`);
+  if (skuSupplierFilter && !skuCatalog.suppliers.some(([id])=>id===skuSupplierFilter))
+    options.push(`<option value="${esc(skuSupplierFilter)}" selected>${skuCatalog.rows?'所选供应商（当前无可见 SKU）':'所选供应商'}</option>`);
+  return `<option value="">${skuSupplierFilter===null?'选择供应商':'全部供应商'}</option>` + options.join("");
+}
+function skuSupplierControls() {
+  return `<label>供应商<select id="sku-supplier-filter" ${skuCatalog.rows?'':'disabled'}>${skuSupplierOptions()}</select></label><label class="sku-unbound-control"><input type="checkbox" id="sku-unbound-only" ${skuSupplierFilter===null?'checked':''}>只看未绑定 SKU</label>`;
+}
+function skuResultsPanel() {
+  const items = skuItems(), selected = items.filter(s=>selectedSkus.has(s.sku)).length;
+  const unknown = skuCatalog.error ? "读取失败" : skuCatalog.rows ? "待刷新" : "…";
+  const pendingFilter = skuSupplierFilter !== "" && !skuCatalog.rows;
+  const loadingMessage = skuCatalog.error ? "供应商归属读取失败" : "正在读取供应商归属…";
+  let empty = "";
+  if (!items.length) {
+    if (pendingFilter) empty = emptyState(loadingMessage, skuCatalog.error ? "点击刷新数据后重试。" : "");
+    else if (skuFiltersActive()) empty = emptyState("没有符合筛选条件的 SKU", "调整筛选条件或清除筛选后再试。");
+    else empty = emptyState(
+      "还没有产品数据",
+      "先新增一个 SKU，或用表格批量导入；产品主数据会同步到运营、分销商与供应商工作台。",
+      '<button class="primary-button" data-new-sku="single">＋ 新增 SKU</button><button class="action-button secondary" data-import="sku">表格导入</button>',
+    );
+  }
+  return panel(
     "产品数据表",
-    `${items.length} 个当前可见 SKU${skuSearch ? ` · 检索：${esc(skuSearch)}` : ""} · 已选择 ${selected} 个`,
+    pendingFilter ? loadingMessage : `${items.length} 个当前可见 SKU${skuSearch ? ` · 检索：${esc(skuSearch)}` : ""} · 已选择 ${selected} 个`,
     table(
       [
         `<label class="table-check"><input type="checkbox" data-select-all-skus="1" ${items.length && selected === items.length ? "checked" : ""}><span>全选</span></label>`,
@@ -1580,33 +1615,30 @@ function skuPage() {
         "库存",
         "操作",
       ],
-      items.map((s) => [
-        `<span class="check-cell"><input class="row-check" type="checkbox" data-select-sku="${esc(s.sku)}" ${selectedSkus.has(s.sku) ? "checked" : ""}></span>`,
-        `<strong>${esc(s.sku)}</strong>`,
-        skuProductCell(s),
-        esc(s.category),
-        esc(s.specType||'—'),
-        `<div class="sku-class-tags">${(s.classifications||[]).map(x=>`<span>${esc(x)}</span>`).join('')||'—'}</div>`,
-        s.currency,
-        money(s.channel1, s.currency),
-        `<span data-sku-owner="${esc(s.sku)}">…</span>`,
-        money(s.customerPrice, s.currency),
-        `<span data-sku-stock="${esc(s.sku)}">…</span>`,
-        `<div class="inline-actions"><button class="action-button" data-edit-sku="${esc(s.sku)}">编辑</button><button class="action-button danger" data-delete-sku="${esc(s.sku)}">删除</button></div>`,
-      ]),
+      items.map((s) => {
+        const product=skuCatalog.rows?.get(s.sku);
+        return [
+          `<span class="check-cell"><input class="row-check" type="checkbox" data-select-sku="${esc(s.sku)}" ${selectedSkus.has(s.sku) ? "checked" : ""}></span>`,
+          `<strong>${esc(s.sku)}</strong>`,
+          skuProductCell(s),
+          esc(s.category),
+          esc(s.specType||'—'),
+          `<div class="sku-class-tags">${(s.classifications||[]).map(x=>`<span>${esc(x)}</span>`).join('')||'—'}</div>`,
+          s.currency,
+          money(s.channel1, s.currency),
+          esc(product?.supplierId === null ? "未绑定" : product?.supplierName || unknown),
+          money(s.customerPrice, s.currency),
+          product ? (product.availableQty ?? "—") : unknown,
+          `<div class="inline-actions"><button class="action-button" data-edit-sku="${esc(s.sku)}">编辑</button><button class="action-button danger" data-delete-sku="${esc(s.sku)}">删除</button></div>`,
+        ];
+      }),
       "sku-attributes-scroll",
-      items.length
-        ? ""
-        : emptyState(
-            "还没有产品数据",
-            "先新增一个 SKU，或用表格批量导入；产品主数据会同步到运营、分销商与供应商工作台。",
-            `<button class="primary-button" data-new-sku="single">＋ 新增 SKU</button><button class="action-button secondary" data-import="sku">表格导入</button>`,
-          ),
+      empty,
     ),
     selected
       ? `<button class="action-button danger" data-delete-selected-skus="1">删除已选 (${selected})</button>`
       : "",
-  )}`;
+  );
 }
 function purchaseGroups() {
   const allowed = new Set(managedSkus().map((s) => s.sku)),
@@ -4383,6 +4415,7 @@ function renderRole(role, page = 0) {
     return logout("当前账号无权访问该角色");
   if(role==="operations" && page===4)page=9;
   rememberSupplierOperationsView();
+  if(role!=="operations" || page!==3)skuCatalog=null;
   currentRole = role;
   currentPage = page;
   document.body.classList.toggle("settlement-mode",(role==='supplier'&&page===3)||(role==='operations'&&page===10)||(role==='finance'&&page===7));
@@ -6356,6 +6389,7 @@ async function withFeedback(button, fn, opts = {}) {
   }
 }
 async function logout(message = "") {
+  skuCatalog=null;skuSupplierFilter="";
   closeDrawer();resetSettlementCache();resetSupplierResources();supplierCache={accounts:[],tasks:[]};supplierProducts=[];supplierSkuBindingRows=[];supplierFinanceRecords=[];supplierFinanceReview=false;
   customerQuoteDraft = null;
   historySelected=null;historyTrialPending=null;historySaveIds.clear();historyState={query:"",before:null,stack:[],next:null};
@@ -6461,6 +6495,7 @@ byId("top-search-input").addEventListener("keydown", (e) => {
 });
 byId("workspace-content").addEventListener("change", (e) => {
   if (e.target.id === "category-filter") {
+    if(currentRole==="operations" && currentPage===3)skuSearch=byId("sku-search-input").value.trim();
     currentCategory = e.target.value;
     renderRole(currentRole, currentPage);
   }
@@ -6977,7 +7012,7 @@ byId("workspace-content").addEventListener("click", (e) => {
     return renderRole("operations", 3);
   }
   if (e.target.closest("[data-clear-sku-search]")) {
-    skuSearch = "";skuSpecFilter="";skuClassFilter="";
+    skuSearch = "";skuSpecFilter="";skuClassFilter="";skuSupplierFilter="";currentCategory="ALL";
     return renderRole("operations", 3);
   }
   const add = e.target.closest("[data-new-sku]");
@@ -7669,7 +7704,19 @@ async function saveSingleSkuRecord(row,message){
   try{const data=await skuImportRequest('/api/skus/import',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({rows:[row]})},'SKU 保存',true);db = data.state;stateSaveBase=structuredClone(data.state);serverVersion=data.version;PFLocale.setUser(sessionUser?.username,db);closeDrawer();renderRole('operations',3);toast(message);}
   catch(error){toast(error.message);}finally{syncing=false;if(button)button.disabled=false;}
 }
-document.addEventListener('change',e=>{if(e.target.id==='sku-spec-filter'||e.target.id==='sku-class-filter'){skuSearch=byId('sku-search-input')?.value.trim()||'';if(e.target.id==='sku-spec-filter')skuSpecFilter=e.target.value;else skuClassFilter=e.target.value;renderRole('operations',3);}});
+document.addEventListener('change',e=>{
+  if(currentRole!=='operations'||currentPage!==3)return;
+  switch(e.target.id){
+    case 'sku-supplier-filter': skuSupplierFilter=e.target.value;break;
+    case 'sku-unbound-only': skuSupplierFilter=e.target.checked?null:'';break;
+    case 'sku-spec-filter': skuSpecFilter=e.target.value;break;
+    case 'sku-class-filter': skuClassFilter=e.target.value;break;
+    default:return;
+  }
+  skuSearch=byId('sku-search-input').value.trim();
+  renderRole('operations',3);
+  byId(e.target.id)?.focus();
+});
 
 function updateSinglePaymentFields(){
  const type=byId('single-order-type')?.value;if(type===undefined)return;

@@ -2,20 +2,31 @@ const skuRequestPath='suppliers/sku-requests';
 const skuReviewLabels={name:'产品名称',category:'品类',currency:'币种',supplyPrice:'采购价',specType:'规格类型',classifications:'分类'};
 let skuRequestRows=[],skuProposalBase=null;
 
-async function loadOperationsSkuStock(){
-  const table=document.querySelector('.sku-attributes-scroll');
-  if(!table||currentRole!=='operations'||currentPage!==3)return;
+async function loadOperationsSkuStock(catalog){
+  const isCurrent=()=>catalog===skuCatalog && catalog.source===db && catalog.account===sessionUser &&
+    currentRole==='operations' && currentPage===3;
   try{
     const {products}=await supplierRequest('suppliers/catalog');
-    if(!table.isConnected)return;
-    const rows=new Map(products.map(p=>[p.sku,p]));
-    for(const cell of table.querySelectorAll('[data-sku-owner]'))cell.textContent=rows.get(cell.dataset.skuOwner)?.supplierName||'未绑定';
-    for(const cell of table.querySelectorAll('[data-sku-stock]'))cell.textContent=rows.get(cell.dataset.skuStock)?.availableQty??'—';
+    if(!isCurrent())return;
+    catalog.rows=new Map(products.map(p=>[p.sku,p]));
+    const owners=new Map();
+    for(const p of products)if(p.supplierId)owners.set(p.supplierId,p.supplierName);
+    const counts=new Map();
+    for(const name of owners.values())counts.set(name,(counts.get(name)||0)+1);
+    catalog.suppliers=Array.from(owners,([id,name])=>[id,counts.get(name)>1?name+'（'+id+'）':name])
+      .sort((a,b)=>a[1].localeCompare(b[1]));
   }catch(error){
-    if(!table.isConnected)return;
-    for(const cell of table.querySelectorAll('[data-sku-stock],[data-sku-owner]'))cell.textContent='读取失败';
+    if(!isCurrent())return;
+    catalog.error=true;
     toast(error.message);
   }
+  const select=byId('sku-supplier-filter');
+  if(select){
+    select.innerHTML=skuSupplierOptions();
+    select.disabled=!catalog.rows;
+  }
+  const panel=document.querySelector('.sku-attributes-scroll')?.closest('.panel');
+  if(panel)panel.outerHTML=skuResultsPanel();
 }
 async function openSkuProposal(code='',retry=null){
   await fetchSupplierResource('products',true);
