@@ -214,7 +214,14 @@ async function session(req, env) {
   )
     .bind(tokenHash, now)
     .first();
-  if(regular){const {expiresAt,...user}=regular;return retainSession(req,env,'sessions',token,tokenHash,expiresAt,user);}
+  if(regular){
+    const {expiresAt,...user}=regular;
+    if (user.role === 'warehouse') {
+      const active = await env.DB.prepare("SELECT 1 FROM app_state, json_each(payload,'$.systemUsers') AS account WHERE app_state.id=1 AND account.value->>'username'=? AND account.value->>'role'='自营仓' AND account.value->>'status'='正常'").bind(user.username).first();
+      if (!active) return null;
+    }
+    return retainSession(req,env,'sessions',token,tokenHash,expiresAt,user);
+  }
   const supplier=await env.DB.prepare("SELECT a.username,a.id AS supplierId,s.expires_at AS expiresAt FROM supplier_sessions s JOIN supplier_accounts a ON a.id=s.supplier_id WHERE s.token_hash=? AND s.expires_at>? AND a.status='正常'").bind(tokenHash,now).first();
   if(!supplier)return null;
   const {expiresAt,...user}=supplier;return retainSession(req,env,'supplier_sessions',token,tokenHash,expiresAt,{...user,role:'supplier'});
@@ -244,7 +251,7 @@ async function audit(env, u, action, objectId = "", detail = "") {
     .run();
 }
 function stateUser(state, username) {
-  const roleMap = { 管理员: "admin", 运营: "operations", 财务: "finance" },
+  const roleMap = { 管理员: "admin", 运营: "operations", 财务: "finance", 自营仓: "warehouse" },
     normalized = String(username || "").trim().toLowerCase(),
     u = state?.systemUsers?.find(
       (x) => String(x.username || "").trim().toLowerCase() === normalized,
@@ -956,6 +963,16 @@ const internalOrderCosts = [
   'supplierPurchaseSnapshot', 'supplierShippingCostSnapshot', 'shippingCost', 'shippingCostSnapshot',
 ];
 function publicState(state, u) {
+  if (u.role === "warehouse") {
+    const skus = (state.skus || []).map(({sku,name,category,currency,lowStock}) => ({sku,name,category,currency,lowStock}));
+    const categories = [...new Set(skus.map(s => s.category))];
+    const orders = (state.orders || []).filter(o => !isVoidedOrder(o) && o.fulfillmentSource !== 'external' &&
+      !['supplier','external'].includes(o.fulfillmentMode)).map(({orderNo,sku,qty,date,fulfillmentStatus,orderReviewStatus}) =>
+      ({orderNo,sku,qty,date,fulfillmentStatus,orderReviewStatus}));
+    return {skus, categories, assignedCategories:categories, orders, purchases:state.purchases || [],
+      purchaseSequence:state.purchaseSequence || 0, customers:[], systemUsers:[], auditLogs:[],
+      collectionMethodConfig:{}, priceOverrides:{}, categoryMarkups:{}};
+  }
   const out = structuredClone(normalizeState(state));
   if (out.dataCorrections) {
     delete out.dataCorrections.seedCustomersPurgeV108;
@@ -1063,7 +1080,7 @@ function reconcileRestockedOrders(state){
   const groups=new Map();for(const x of state.orders||[]){if(!groups.has(x.orderNo))groups.set(x.orderNo,[]);groups.get(x.orderNo).push(x);}
   const inv=serverInventory(state),changed=[];
   for(const [no,lines] of [...groups].sort(([a],[b])=>a.localeCompare(b))){
-    if(lines.some(x=>x.orderReviewStatus!=='已确认'||x.fulfillmentStatus!=='待采购'||isVoidedOrder(x)||x.cancellationStatus==='待运营审核'||x.trackingNo||x.fulfillmentSource==='external'||x.fulfillmentMode==='supplier'))continue;
+    if(lines.some(x=>x.orderReviewStatus!=='已确认'||x.fulfillmentStatus!=='待采购'||isVoidedOrder(x)||x.cancellationStatus==='待运营审核'||x.trackingNo||x.fulfillmentSource==='external'||['supplier','external'].includes(x.fulfillmentMode)))continue;
     const needs=warehouseNeeds(lines);if(warehouseShort(needs,inv))continue;
     const reserve=lines.every(x=>x.paymentStatus==='已付款'||x.guaranteeStatus==='已担保');
     if(reserve)for(const [sku,q] of needs)inv[sku].available-=q;
@@ -1384,7 +1401,7 @@ function allowed(oldState, next, u) {
   }
   if (u.role === "operations")
     return sections
-      .filter((k) => !["skus", "purchases", "orders", "customers"].includes(k))
+      .filter((k) => !["skus", "orders", "customers"].includes(k))
       .every((k) => equal(oldState[k], next[k]));
   if (u.role === "finance") {
     if (
@@ -4026,6 +4043,69 @@ async function importSkuApi(req,env,u){
   }catch(error){await cleanup();return json({error:error.message||'导入失败，请重试'},422);}
 }
 
+// These two patches own no order fields. Validate the changed records independently
+// so an unrelated historical order cannot prevent a receipt or staff-account change.
+async function saveWorkspacePatch(env, row, state, u, body) {
+  const warehouse = u.role === 'warehouse';
+  if (warehouse) {
+    const receipts = Array.isArray(body.changes) ? body.changes.filter(c => c?.field === 'purchases') : [];
+    if (!receipts?.length || body.changes.some(c => !c || (c.field === 'purchaseSequence'
+      ? !Number.isSafeInteger(c.after) || c.after < Number(state.purchaseSequence || 0)
+      : c.field !== 'purchases' || !Array.isArray(c.before) || c.before.length || !Array.isArray(c.after) || !c.after.length)))
+      return json({error:'自营仓仅可新增采购批次'},403);
+    const codes = new Set(state.skus.map(s => s.sku));
+    for (const receipt of receipts) {
+      const seen = new Set();
+      for (const line of receipt.after) {
+        if (!line || !codes.has(line.sku) || seen.has(line.sku)) return json({error:'采购批次内的 SKU 无效或重复'},422);
+        seen.add(line.sku);
+        const received = line.receivedQty ?? line.qty, damaged = line.damagedQty ?? 0;
+        if (![line.qty,received,damaged].every(Number.isSafeInteger) || line.qty <= 0 ||
+            received > line.qty || damaged < 0 || damaged > received ||
+            ![line.price,line.domesticFreight ?? 0,line.internationalFreight ?? 0,line.otherCost ?? 0,line.tax ?? 0].every(n => Number.isFinite(n) && n >= 0))
+          return json({error:'采购数量或金额无效'},422);
+        line.operator = u.username;
+      }
+    }
+    body.auditLogs = [{action:'自营仓采购入库',orderNo:receipts.map(c=>c.key).join(', '),detail:'登记本仓采购批次'}];
+  }
+  let merged;
+  try { merged = StatePatch.apply(state,publicState(structuredClone(state),u),body); }
+  catch (e) { return json({error:e.message},422); }
+  if (merged.conflicts.length) return json({error:'记录已更新，请刷新后核对',code:'ENTITY_CONFLICT',conflicts:merged.conflicts},409);
+  const next = merged.state;
+  if (warehouse) {
+    reconcileRestockedOrders(next);
+  } else {
+    const names = new Set((next.customers || []).map(c => String(c.account).toLowerCase()));
+    for (const account of next.systemUsers) {
+      const key = String(account.username || '').trim().toLowerCase();
+      if (!key || names.has(key)) return json({error:'内部账号重复或为空'},422);
+      names.add(key);
+    }
+    const updated = body.changes.flatMap(c => c.after);
+    for (const account of updated) {
+      if (!['管理员','运营','财务','自营仓'].includes(account.role) ||
+          !['正常','停用'].includes(account.status) ||
+          await env.DB.prepare('SELECT 1 FROM supplier_accounts WHERE username=? COLLATE NOCASE').bind(account.username).first())
+        return json({error:'账号角色、状态或登录名无效'},422);
+    }
+    await credentials({systemUsers:state.systemUsers},{systemUsers:next.systemUsers});
+  }
+  next.auditLogs = [...body.auditLogs,...(state.auditLogs || [])];
+  if (!secureAuditLogs(state,next,u)) return json({error:'审计记录无效'},422);
+  const stamp = new Date().toISOString(), writer = u.username + ':' + crypto.randomUUID();
+  const action = warehouse ? '自营仓采购入库' : '维护内部账号';
+  const ids = body.changes.filter(c=>c.key).map(c=>c.key).join(', ').slice(0,1000);
+  const writes = await env.DB.batch([
+    env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?')
+      .bind(JSON.stringify(next),stamp,writer,row.version),
+    env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)')
+      .bind(stamp,u.username,u.role,action,ids,action,row.version+1,writer),
+  ]);
+  return writes[0].meta.changes ? json({ok:true,state:publicState(next,u),version:row.version+1}) : null;
+}
+
 async function api(req, env, url, ctx) {
   if(url.pathname==='/api/fx/latest'&&req.method==='GET'){try{return json(await latestUsdCny(env));}catch(e){return json({error:e.message},503);}}
 
@@ -4094,6 +4174,10 @@ async function api(req, env, url, ctx) {
   }
   const u = await session(req, env);
   if (!u) return json({ error: "登录已失效" }, 401);
+  if (u.role === "warehouse" && !(
+    (req.method === "GET" && ["/api/state", "/api/session"].includes(url.pathname)) ||
+    (req.method === "POST" && ["/api/state/changes", "/api/logout", "/api/change-password"].includes(url.pathname))
+  )) return json({error:"自营仓账号仅可办理本仓业务"},403);
   if (url.pathname==='/api/finance/statement-review' && req.method==='POST') return statementReviewApi(req,env,u);
   if (url.pathname === '/api/fx/order') return orderFxApi(req, env, u, url);
   if (url.pathname === '/api/state' && req.method === 'GET' && ['operations','finance'].includes(u.role) &&
@@ -4560,7 +4644,7 @@ async function api(req, env, url, ctx) {
       if (updated.length || pending.size) row=await env.DB.prepare("SELECT payload,version,updated_at AS updatedAt,updated_by AS updatedBy FROM business_state WHERE id=1").first();
     }
     const state=row ? JSON.parse(row.payload) : null;
-    if (state) {
+    if (state && u.role !== "warehouse") {
       await loadCancellationEvidence(env,state);
       if (u.role !== "distributor") await syncFinancialRecords(env,row,state);
     }
@@ -4584,7 +4668,17 @@ async function api(req, env, url, ctx) {
     const row = await env.DB.prepare("SELECT payload,version FROM business_state WHERE id=1").first(),
       oldState = row ? normalizeState(JSON.parse(row.payload)) : null;
     if(row&&!scoped)return json({error:'页面版本已更新，请刷新页面后重试；当前输入请先保留',code:'CLIENT_UPGRADE_REQUIRED'},409);
+    const staffOnly = scoped && u.role === 'admin' && Array.isArray(body.changes) &&
+      body.changes.length && body.changes.every(c => c?.field === 'systemUsers');
+    if (scoped && (staffOnly || u.role === 'warehouse')) {
+      if (!row) return json({error:'数据库尚未初始化'},409);
+      const result = await saveWorkspacePatch(env,row,JSON.parse(row.payload),u,body);
+      if (result) return result;
+      continue;
+    }
     if(scoped){
+      if(u.role==='operations' && body.changes?.some(c=>c.field==='purchases'||c.field==='purchaseSequence'))
+        return json({error:'请使用自营仓账号登记采购入库'},403);
       if(u.role==='distributor'&&body.changes?.some(c=>c.field!=='orders'))return json({error:'分销商仅可修改自己的订单'},403);
       if(!row)return json({error:'数据库尚未初始化'},409);
       let merged;try{merged=StatePatch.apply(oldState,publicState(oldState,u),body);}catch(e){return json({error:e.message},422);}
@@ -4676,7 +4770,6 @@ async function api(req, env, url, ctx) {
     if (errors.length) return json({ error: "数据验证失败", errors }, 422);
     if (row && !allowed(oldState, next, u))
       return json({ error: "当前角色无权修改这些数据" }, 403);
-    if(oldState&&['operations','admin'].includes(u.role)&&JSON.stringify(oldState.purchases)!==JSON.stringify(next.purchases))reconcileRestockedOrders(next);
     const now = new Date().toISOString(),
       payload = JSON.stringify(next);
     if (row) {

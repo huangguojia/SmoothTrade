@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const {randomUUID} = require('node:crypto');
 const {join} = require('node:path');
 const {DatabaseSync} = require('node:sqlite');
-const {signIn,proof,runLocalSite} = require('./helpers/local-site.cjs');
+const {signIn,proof,runLocalSite,createWarehouse} = require('./helpers/local-site.cjs');
 
 async function verifyArchivedRefunds(root,finance,buyer,source,target) {
   const db=new DatabaseSync(join(root,'db','profitflow.db'));
@@ -101,6 +101,7 @@ async function verifyArchivedRefunds(root,finance,buyer,source,target) {
 
 async function run(origin,password,root) {
   const [admin,ops,buyer,finance] = await Promise.all(['admin','operations','distributor','finance'].map(u=>signIn(origin,u,password)));
+  const warehouse = await createWarehouse(origin,admin,password);
   const {state} = await admin('state'), customer=state.customers[0];
   const categories=['仓库','直发'], sku='WH', other='DIRECT', date=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'});
   const address={recipientName:'Test Buyer',address1:'3 Test St',city:'Test Town',state:'CA',postalCode:'90001',country:'US'};
@@ -115,7 +116,7 @@ async function run(origin,password,root) {
   await admin('suppliers',{name:'Test Supplier',username:'sup.warehouse',password,categories:['直发']});
   await ops('skus/import',{rows:[sku,other].map((code,i)=>({sku:code,name:code,category:categories[i],currency:'USD',channel1:4,customerPrice:10,expected:null}))});
   async function restock(poNo,qty) {
-    return ops('state/changes',{changes:[{field:'purchases',key:poNo,before:[],after:[{poNo,sku,qty,receivedQty:qty,damagedQty:0,price:4,status:'已入库',currency:'USD',date}]}],auditLogs:[]});
+    return warehouse('state/changes',{changes:[{field:'purchases',key:poNo,before:[],after:[{poNo,sku,qty,receivedQty:qty,damagedQty:0,price:4,status:'已入库',currency:'USD',date}]}],auditLogs:[]});
   }
   async function create(ref,code,qty,collection=0,receipt=0,useBalance=false) {
     const requestId=randomUUID(), order={...address,date,referenceNo:ref,items:[{sku:code,qty}],cod:collection>0};

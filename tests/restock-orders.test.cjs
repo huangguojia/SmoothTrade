@@ -13,3 +13,9 @@ const h={orderReviewStatus:'已确认',fulfillmentStatus:'待采购',paymentStat
 const state={...base,orders:[{...h,orderNo:'1'},{...h,sku:'B',orderNo:'1'},{...h,orderNo:'2',paymentStatus:'已付款'},{...h,orderNo:'3',paymentStatus:'已付款'}],purchases:[{sku:'A1',qty:1,status:'已入库'}]};
 assert.deepEqual([...c.reconcileRestockedOrders(state)],['2']);assert.equal(state.orders[0].fulfillmentStatus,'待采购');assert.equal(state.orders[3].fulfillmentStatus,'待采购');
 state.purchases.push({sku:'B',qty:1,status:'已入库'},{sku:'A1',qty:3,status:'已入库'});assert.deepEqual([...c.reconcileRestockedOrders(state)],['1','3']);assert.equal(state.orders[0].paymentStatus,'待付款');assert.equal(state.orders[1].fulfillmentStatus,'待锁库');assert.equal(c.reconcileRestockedOrders(state).length,0);
+
+for(const mode of ['supplier','external']) {
+  const other={...h,orderNo:'OUTSIDE',fulfillmentMode:mode,paymentStatus:'已付款'};
+  assert.equal(c.reconcileRestockedOrders({...state,orders:[other]}).length,0);
+  assert.equal(other.fulfillmentStatus,'待采购');
+}

@@ -120,6 +120,10 @@ function orderFxDetail(lines){
 }
 
 const roles = {
+  warehouse: {
+    name:"自营仓", en:"Company Warehouse", initial:"W", eyebrow:"COMPANY WAREHOUSE",
+    title:"自营仓工作台", nav:[["▦","库存管理"],["⇣","采购入库"]],
+  },
   supplier:{name:'供应商',en:'Supplier',initial:'S',eyebrow:'SUPPLIER WORKSPACE',title:'供应商工作台',nav:[['⌂','工作概览'],['▤','商品与 SKU'],['⇄','订单管理'],['$','财务中心']]},
   distributor: {
     name: "分销商",
@@ -147,17 +151,15 @@ const roles = {
     title: "运营工作台",
     username: "operations.demo",
     nav: [
-      ["⌂", "运营概览"],
-      ["♙", "分销商管理"],
-      ["✓", "付款审核"],
-      ["▤", "SKU 管理"],
-      ["⇣", "采购入库"],
-      ["▦", "库存管理"],
-      ["⇄", "订单管理"],
-      ["↗", "报价导出"],
-      ["↓", "导入模板"],
-      ["▤", "供应商直发"],
-      ["$", "供应商结算"],
+      ["⌂", "运营概览", 0],
+      ["⇄", "订单管理", 6],
+      ["♙", "分销商管理", 1],
+      ["▤", "SKU 管理", 3],
+      ["⇣", "本仓履约", 4],
+      ["▤", "供应商直发", 9],
+      ["$", "供应商结算", 10],
+      ["↗", "报价导出", 7],
+      ["↓", "导入模板", 8],
     ],
   },
   finance: {
@@ -226,17 +228,20 @@ function navIcon(label){
   const t=String(label||'');
   const k=/概览/.test(t)?'home':/SKU|商品/.test(t)?'box':/订单/.test(t)?(t.includes('导入')?'plus':'orders'):
     /财务中心|采购付款|往来账/.test(t)?'wallet':/账号|分销商管理/.test(t)?'users':/审核|对账/.test(t)?'check':
-    /入库/.test(t)?'download':/库存|权限/.test(t)?'grid':/报价|报表/.test(t)?'trend':
+    /入库|本仓履约/.test(t)?'download':/库存|权限/.test(t)?'grid':/报价|报表/.test(t)?'trend':
     /模板/.test(t)?'file':/供应/.test(t)?(/结算/.test(t)?'wallet':'truck'):
     /代收资金/.test(t)?'cash':/返款/.test(t)?'refund':/成本/.test(t)?'cost':
     /审计|异常/.test(t)?'shield':/价格/.test(t)?'tag':/费率/.test(t)?'percent':
     /费用/.test(t)?'fee':/账户/.test(t)?'user':'home';
   return `<svg viewBox="0 0 24 24" aria-hidden="true">${NAV_ICONS[k]}</svg>`;
 }
+function roleNavigation(role) {
+  return roles[role].nav.map(([, label, page], index) => ({label, page: page ?? index}));
+}
 function renderNav(role, page) {
-  return roles[role].nav.map(([, label], index) => {
-    const active = index === page;
-    return `<button type="button" class="nav-item${active ? ' active' : ''}" data-nav="${index}" title="${label}"${active ? ' aria-current="page"' : ''}>${navIcon(label)}<span>${label}</span></button>`;
+  return roleNavigation(role).map(item => {
+    const active = item.page === page;
+    return `<button type="button" class="nav-item${active ? ' active' : ''}" data-nav="${item.page}" title="${item.label}"${active ? ' aria-current="page"' : ''}>${navIcon(item.label)}<span>${item.label}</span></button>`;
   }).join('');
 }
 // 顶栏「已打开页面」标签（GoodJob 导航特征：首页固定，其余可关）
@@ -245,7 +250,7 @@ function renderOpenTabs(role,page){
   if(openTabsRole!==role){openTabs=[];openTabsRole=role;}
   if(!openTabs.includes(page))openTabs.push(page);
   openTabs.sort((a,b)=>a-b);
-  const labels=roles[role].nav.map(x=>x[1]);
+  const labels=Object.fromEntries(roleNavigation(role).map(item=>[item.page,item.label]));
   byId("top-open-tabs").innerHTML=openTabs.map(n=>
     `<button class="top-tab ${n===page?'active':''}" data-nav="${n}" title="${labels[n]}"><span>${labels[n]}</span>${n===0?'':`<i data-close-tab="${n}">×</i>`}</button>`
   ).join('');
@@ -1356,7 +1361,7 @@ function opHeader(title, desc, actions = "", options = {}) {
       ? ""
       : `<label>分销商<select id="customer-filter">${customers.map((c) => `<option ${c === currentCustomer ? "selected" : ""} value="${esc(c)}">${c === "ALL" ? "全部分销商" : esc(c)}</option>`).join("")}</select></label>`,
     filters = `${options.hideDates ? "" : dateControls()}${customerFilter}${options.hideCategory ? "" : `<label>品类<select id="category-filter">${cats.map((c) => `<option ${c === currentCategory ? "selected" : ""} value="${c}">${c === "ALL" ? "全部已分配品类" : c}</option>`).join("")}</select></label>`}${options.filters || ""}`;
-  return pageToolbar({ eyebrow: "OPERATIONS CENTER", title, desc, filters, actions, cls: options.cls || "" });
+  return pageToolbar({ eyebrow: currentRole === "warehouse" ? roles.warehouse.eyebrow : "OPERATIONS CENTER", title, desc, filters, actions, cls: options.cls || "" });
 }
 function importButton(type, label) {
   return `<button class="primary-button" data-import="${type}">⇧ ${label}</button><input class="file-input" id="file-${type}" type="file" accept=".xlsx,.xls,.csv" data-file="${type}">`;
@@ -1428,7 +1433,6 @@ function financeStats() {
     received:f.settled,cost:f.productCost,shipping:f.logistics,
     pendingRefund:cod.filter(g=>g[0].settlementStatus === "待返款").reduce((n,g)=>n+Math.max(0,codCalc(g).refund),0),
     sentUnconfirmed:cod.filter(g=>g[0].settlementStatus === "运营已返款").reduce((n,g)=>n+Number(g[0].actualRefundAmount ?? codCalc(g).refund),0),
-    review:orders.filter(g=>["审核中","付款异常"].includes(g[0].paymentStatus)).length,
     exceptions:orders.filter(g=>g[0].paymentStatus === "付款异常" || g[0].settlementStatus === "返款异常").length};
 }
 function inventoryValue(skus, inventoryBySku) {
@@ -1452,7 +1456,7 @@ function operationsHome() {
       (s) => (inv[s.sku]?.available || 0) <= Number(s.lowStock || 0),
     ).length,
     f = financeStats();
-  return `${opHeader("运营数据中心", `当前统计周期：${periodLabel()}。${currentCustomer === "ALL" ? "全部分销商" : currentCustomer}。`, importButton("sku", "导入 SKU") + importButton("purchase", "导入采购") + importButton("order", "导入订单"))}<div class="scope-note"><strong>Olivia Ops</strong><span>可管理品类</span>${db.assignedCategories.map((c) => status(c, "green")).join("")}<small>品类范围由管理员账号分配</small></div><div class="metric-grid finance-metrics operations-finance-summary">${collectionTotalMetric(f.orders, f.codCollected)}${metric("订单总应收", money(f.receivable), `剩余应收 ${money(f.remaining)}`, "$")}${metric("已结算金额", money(f.received), "已确认资金＋余额抵扣；不含授信", "✓", "up")}${metric("商品与物流成本", f.incomplete ? "待核对" : money(f.totalCost), `仅计已付款 · 商品 ${money(f.cost)} · 物流 ${money(f.shipping)} · 手续费 ${money(f.fees)}`, "−")}${metric("预计公司利润", f.incomplete ? "待核对" : money(f.profit), financeProfitBreakdown(f), "↗", f.profit >= 0 ? "up" : "warn")}</div><div class="metric-grid settlement-metrics operations-refund-summary">${distributorRefundMetric(f.orders)}${metric("待返代收货款", money(f.pendingRefund), "公司暂时代管负债", "↩", f.pendingRefund ? "warn" : "up")}${metric("已返待确认", money(f.sentUnconfirmed), "等待分销商确认到账", "…")}${metric("异常订单", f.exceptions, "付款或返款异常", "!", f.exceptions ? "warn" : "up")}${metric("已付款待发货", f.orders.filter((g) => g[0].paymentStatus === "已付款" && !["已发货", "已签收"].includes(g[0].fulfillmentStatus)).length, "需要仓库履约", "⇢")}</div><div class="metric-grid">${metric("分销商账号", db.customers.length, "运营可创建和查看", "♙")}${metric("本仓可用库存", stock, `已锁定 ${locked} 件 · 待锁库需求 ${pending} 件`, "▦")}${metric("库存货值", value, "共享库存 · 现存数量 × 到岸均价", "$")}${metric("待审核付款", f.review, low ? `${low} 个 SKU 低库存` : "库存状态正常", "!", f.review ? "warn" : "up")}</div><div class="content-grid">${paymentPanel(true)}${panel("快捷操作", "付款审核通过后锁定库存并进入待发货", `<div class="quick-grid"><button data-page="1"><strong>分销商管理</strong><span>账号、品类、代收额度与风险</span></button><button data-page="2"><strong>付款审核</strong><span>核对金额、流水和付款凭证</span></button><button data-page="4"><strong>采购</strong><span>批次、到岸成本与入库差异</span></button><button data-page="6"><strong>订单</strong><span>主单、收件人和多 SKU 明细</span></button></div>`)}</div>`;
+  return `${opHeader("运营数据中心", `当前统计周期：${periodLabel()}。${currentCustomer === "ALL" ? "全部分销商" : currentCustomer}。`, importButton("sku", "导入 SKU") + importButton("order", "导入订单"))}<div class="scope-note"><strong data-i18n-raw>${esc(sessionUser.username)}</strong><span>可管理品类</span>${db.assignedCategories.map((c) => status(c, "green")).join("")}<small>品类范围由管理员账号分配</small></div>${operationsWorkQueue()}<div class="metric-grid finance-metrics operations-finance-summary">${collectionTotalMetric(f.orders, f.codCollected)}${metric("订单总应收", money(f.receivable), `剩余应收 ${money(f.remaining)}`, "$")}${metric("已结算金额", money(f.received), "已确认资金＋余额抵扣；不含授信", "✓", "up")}${metric("商品与物流成本", f.incomplete ? "待核对" : money(f.totalCost), `仅计已付款 · 商品 ${money(f.cost)} · 物流 ${money(f.shipping)} · 手续费 ${money(f.fees)}`, "−")}${metric("预计公司利润", f.incomplete ? "待核对" : money(f.profit), financeProfitBreakdown(f), "↗", f.profit >= 0 ? "up" : "warn")}</div><div class="metric-grid settlement-metrics operations-refund-summary">${distributorRefundMetric(f.orders)}${metric("待返代收货款", money(f.pendingRefund), "公司暂时代管负债", "↩", f.pendingRefund ? "warn" : "up")}${metric("已返待确认", money(f.sentUnconfirmed), "等待分销商确认到账", "…")}${metric("异常订单", f.exceptions, "付款或返款异常", "!", f.exceptions ? "warn" : "up")}${metric("已付款待发货", f.orders.filter((g) => g[0].paymentStatus === "已付款" && !["已发货", "已签收"].includes(g[0].fulfillmentStatus)).length, "需要仓库履约", "⇢")}</div><div class="metric-grid">${metric("分销商账号", db.customers.length, "运营可创建和查看", "♙")}${metric("本仓可用库存", stock, `已锁定 ${locked} 件 · 待锁库需求 ${pending} 件`, "▦")}${metric("库存货值", value, "共享库存 · 现存数量 × 到岸均价", "$")}${metric("低库存 SKU", low, "按本仓可用量与补货阈值统计", "!", low ? "warn" : "up")}</div>`;
 }
 function customerPage() {
   const rows = db.customers
@@ -1500,75 +1504,26 @@ function customerPage() {
     });
   return `${opHeader("分销商管理", "分销商拥有系统账号；收件人仅属于订单，不创建运营账号。", "<button class='primary-button' data-new-customer='1'>＋ 开设分销商账号</button>")}${panel("分销商账户", `${rows.length} 个分销商 · 支持品类、代收额度和风险资料`, table(["分销商ID", "公司/名称", "登录账号", "联系方式", "可见品类", "代收权限", "代收额度", "状态", "订单数", "累计订单额", "待返款", "操作"], rows))}`;
 }
-function paymentPanel(compact = false) {
-  const allowed = new Set(visibleSkus().map((s) => s.sku)),
-    groups = orderGroups(
-      customerOrders().filter(
-        (o) =>
-          allowed.has(o.sku) &&
-          !isVoidedOrder(o) &&
-          inPeriod(o.date) &&
-          ["审核中", "待付款", "付款异常", "已付款"].includes(o.paymentStatus),
-      ),
-    );
-  return panel(
-    compact ? "付款审核队列" : "订单付款审核",
-    compact
-      ? "优先处理审核中和付款异常订单"
-      : "应付金额与实付金额不一致时进入付款异常；代收方式决定手续费",
-    table(
-      [
-        "订单号",
-        "日期",
-        "分销商",
-        "应付金额",
-        "实付金额",
-        "代收方式",
-        "手续费",
-        "应返分销商",
-        "付款状态",
-        "操作",
-      ],
-      groups.map((g) => {
-        const o = g[0],
-          c = o.cod ? codCalc(g) : null,
-          record = financialRows([g])[0],
-          due = record?.receivable || 0,
-          paid = Number(record?.cashReceived || 0);
-        return [
-          o.orderNo,
-          o.date,
-          o.distributor,
-          money(due),
-          money(paid),
-          o.cod
-            ? `${status(o.collectionMethod || "PayPal", "blue")}<small class="fee-caption">${o.feeRate}% + ${money(o.fixedFee)}</small>`
-            : status("非代收", "green"),
-          o.cod ? money(c.fee) : "—",
-          o.cod
-            ? `<strong class="refund-amount">${codSettlementText(o,c)}</strong>`
-            : "—",
-          o.guaranteeStatus === "已担保"
-            ? status("担保发货", "purple")
-            : paymentBadge(o.paymentStatus),
-          ["审核中", "付款异常"].includes(o.paymentStatus)
-            ? `<button class="action-button" data-review="${esc(o.orderNo)}">审核</button>`
-            : o.cod && o.paymentStatus === "待付款"
-              ? `<button class="action-button" data-guarantee-shipping="${esc(o.orderNo)}">担保发货</button>`
-              : `<button class="action-button secondary" disabled>${o.guaranteeStatus === "已担保" ? "已担保" : o.paymentStatus}</button>`,
-        ];
-      }),
-    ),
-  );
+function operationsWorkQueue() {
+  const orders = sortedOperationsOrders();
+  const queues = [
+    ["review", "待订单审核"],
+    ["payment_review", "待付款审核"],
+    ["fulfillment", "待采购 / 发货"],
+    ["exception", "异常待处理"],
+  ];
+  const buttons = queues.map(([flow, label]) => {
+    const count = orders.filter(([order]) => operationsOrderMatchesFlow(order, flow)).length;
+    return `<button type="button" data-ops-queue="${flow}"><strong>${label}</strong><span>${count} 笔</span></button>`;
+  }).join("");
+  return panel("运营待办", "点击待办查看当前筛选范围内的订单", `<div class="quick-grid">${buttons}</div>`);
 }
-function paymentPage() {
-  const rateRows = Object.entries(collectionMethods).map(([name, v]) => [
-    name,
-    `${v.rate}%`,
-    money(v.fixed),
-    status("启用", "green"),
+function openCollectionRates() {
+  const rows = Object.entries(collectionMethods).map(([name, value]) => [
+    esc(name), `${value.rate}%`, money(value.fixed),
   ]);
-  return `${opHeader("付款审核", `当前统计周期：${periodLabel()}。审核通过后锁定库存，可安排仓库发货。`)}${paymentPanel(false)}${panel("代收方式配置", "默认费率由管理员维护；运营调整时必须填写原因并写入操作日志。", table(["代收方式", "比例手续费", "固定手续费", "状态"], rateRows))}`;
+  showDrawer("COLLECTION METHODS", "代收方式与手续费",
+    table(["代收方式", "比例手续费", "固定手续费"], rows));
 }
 function skuImageUrl(s,view='preview'){return `/api/sku-images/${encodeURIComponent(s.sku)}?v=${encodeURIComponent(s.imageUpdatedAt||'')}&view=${view}&u=${encodeURIComponent(sessionUser?.username||'')}`;}
 function skuProductCell(s){
@@ -1662,10 +1617,9 @@ function purchaseGroups() {
     });
   return [...map.values()];
 }
-function purchasePage() {
-  currentCustomer = "ALL";
+function purchaseBatchPanel() {
   const groups = purchaseGroups();
-  return `${opHeader("采购入库", `当前统计周期：${periodLabel()}。一个采购批次可以包含多个 SKU，每个 SKU 分别记录采购、实收和破损数量。`, importButton("purchase", "导入采购"), { hideCustomer: true })}${panel(
+  return panel(
     "采购批次",
     `${groups.length} 个采购批次 · ${groups.reduce((n, g) => n + g.length, 0)} 条 SKU 明细`,
     table(
@@ -1702,9 +1656,9 @@ function purchasePage() {
           received = g.reduce((n, p) => n + Number(p.receivedQty || 0), 0),
           damaged = g.reduce((n, p) => n + Number(p.damagedQty || 0), 0);
         return [
-          h.poNo || h.batch,
-          h.date,
-          h.supplier,
+          `<strong>${esc(h.poNo || h.batch)}</strong>`,
+          `<strong>${esc(h.date)}</strong>`,
+          `<strong>${esc(h.supplier)}</strong>`,
           items,
           qty,
           `${received} / ${damaged}`,
@@ -1716,7 +1670,7 @@ function purchasePage() {
         ];
       }),
     ),
-  )}`;
+  );
 }
 function inventoryPanel() {
   const inv = inventory(),
@@ -1770,7 +1724,12 @@ function inventoryPanel() {
   );
 }
 function inventoryPage() {
-  return `${opHeader("库存管理", "共享库存覆盖所有分销商，按授权品类统计。", "", { hideCustomer: true })}${inventoryPanel()}`;
+  return opHeader("本仓履约", "查看本仓现存、锁定和可用数量，缺货时联系自营仓补货。", "", {hideCustomer:true}) + inventoryPanel();
+}
+function warehousePage(page) {
+  if (page === 0) return opHeader("库存管理", "公司本仓库存，按 SKU 查看可用量、锁定量与建议补货量。", "", {hideCustomer:true}) + inventoryPanel();
+  const actions = '<button class="action-button secondary" data-template="purchase">下载采购模板</button>' + importButton("purchase", "导入采购");
+  return opHeader("采购入库", "登记公司本仓实收与破损数量。入库后系统会重新检查待采购订单。", actions, {hideCustomer:true}) + purchaseBatchPanel();
 }
 function orderReviewState(o) {
   return (
@@ -2127,10 +2086,12 @@ function operationsOrderNextStep(o) {
   const review = orderReviewState(o);
   if (o.cancellationStatus === "待运营审核")
     return { label: "待审核取消申请", tone: "red", flow: "exception" };
-  if (o.cancellationStatus === "待退款")
+  if (o.cancellationStatus === "待退款" || o.orderStatus === "取消待退款")
     return { label: "取消待退款", tone: "amber", flow: "exception" };
   if (["已取消", "已退款"].includes(o.cancellationStatus))
     return { label: o.cancellationStatus, tone: "gray", flow: "complete" };
+  if (o.fulfillmentStatus === "已取消" || o.orderStatus === "已取消")
+    return { label: "已取消", tone: "gray", flow: "complete" };
   if (review === "待运营审核")
     return { label: "待运营审核", tone: "amber", flow: "review" };
   if (review === "审核驳回")
@@ -2179,6 +2140,19 @@ function sortedOperationsOrders() {
       ),
   );
 }
+function operationsOrderMatchesFlow(o, flow) {
+  if (flow === "all") return true;
+  const next = operationsOrderNextStep(o);
+  if (isVoidedOrder(o) || o.cancellationStatus === "待运营审核") return next.flow === flow;
+  if (flow === "payment_review")
+    return orderReviewState(o) === "已确认" && ["审核中", "付款异常"].includes(o.paymentStatus);
+  if (flow === "waiting_payment")
+    return orderReviewState(o) === "已确认" && (["待付款", "待补差额"].includes(o.paymentStatus) ||
+      (o.guaranteeStatus === "已担保" && o.paymentStatus === "已付款"));
+  if (flow === "refund")
+    return o.cod && o.paymentStatus === "已付款" && ["待返款", "返款异常", "运营已返款"].includes(o.settlementStatus);
+  return next.flow === flow;
+}
 function filteredOperationsOrders(all) {
   const query = opsOrderSearch.trim().toLocaleLowerCase();
   return all.filter((g) => {
@@ -2188,22 +2162,7 @@ function filteredOperationsOrders(all) {
       (opsOrderType === "normal" && o.cod)
     )
       return false;
-    if (opsOrderFlow !== "all") {
-      const matches =
-        opsOrderFlow === "refund"
-          ? o.cod &&
-            o.paymentStatus === "已付款" &&
-            ["待返款", "返款异常", "运营已返款"].includes(o.settlementStatus)
-          : opsOrderFlow === "fulfillment"
-            ? o.paymentStatus === "已付款" &&
-              ["待采购", "已锁库", "待发货", "待锁库"].includes(
-                o.fulfillmentStatus,
-              )
-            : opsOrderFlow === "shipped"
-              ? o.fulfillmentStatus === "已发货"
-              : operationsOrderNextStep(o).flow === opsOrderFlow;
-      if (!matches) return false;
-    }
+    if (!operationsOrderMatchesFlow(o, opsOrderFlow)) return false;
     if (!query) return true;
     return [
       o.orderNo,
@@ -2252,7 +2211,7 @@ function operationsOrdersTable(groups) {
             ? `<button class="action-button danger" data-review-cancel="${esc(o.orderNo)}">审核取消</button>`
             : o.cancellationStatus === "待退款"
               ? `<button class="action-button" data-cancel-refund="${esc(o.orderNo)}">办理退款</button>`
-              : ["已取消", "已退款"].includes(o.cancellationStatus)
+              : isVoidedOrder(o)
                 ? ""
                 : review === "待运营审核"
                   ? `<button class="action-button" data-review-order-open="${esc(o.orderNo)}">审核订单</button>`
@@ -2262,10 +2221,12 @@ function operationsOrdersTable(groups) {
                       ? `<button class="action-button" data-retry-cod-balance="${esc(o.orderNo)}">抵扣待返余额</button>`
                       : ["审核中", "付款异常"].includes(o.paymentStatus)
                       ? `<button class="action-button" data-review="${esc(o.orderNo)}">审核付款</button>`
+                      : o.cod && o.orderReviewStatus === "已确认" && o.paymentStatus === "待付款" && o.guaranteeStatus !== "已担保" && !isVoidedOrder(o)
+                        ? `<button class="action-button" data-guarantee-shipping="${esc(o.orderNo)}">担保发货</button>`
                       : o.paymentStatus !== "已付款"
                         ? ""
-                        : o.fulfillmentStatus === "待采购"
-                          ? ""
+                        : o.fulfillmentStatus === "待采购" && orderFulfillmentRoute(o) === "warehouse"
+                          ? `<button class="action-button" data-page="4">查看本仓履约</button>`
                           : orderFulfillmentRoute(o) === "supplier" && !["已发货", "已签收"].includes(o.fulfillmentStatus)
                             ? `<button class="action-button" data-upload-tracking="${esc(o.orderNo)}">跟进直发物流</button>`
                           : !o.trackingNo
@@ -2306,6 +2267,7 @@ function orderPage() {
       ["all", "全部进度"],
       ["review", "待订单审核"],
       ["payment_review", "待付款审核"],
+      ["waiting_payment", "等待付款 / 补差"],
       ["fulfillment", "待采购 / 发货"],
       ["shipped", "已发货"],
       ["refund", "代收待返款"],
@@ -2314,7 +2276,7 @@ function orderPage() {
     ],
     customers = ["ALL", ...db.customers.map((c) => c.name)],
     categories = ["ALL", ...db.assignedCategories];
-  return `<section class="orders-compact-head"><h2>订单管理</h2><div>${importButton("order", "导入订单")}<button class="primary-button secondary-primary" data-export-orders="operations">⇩ 导出筛选结果</button></div></section><section class="distributor-order-filters operations-order-filters" data-date-mode="${dateMode}" aria-label="运营订单筛选">${compactOrderDateControls()}<label class="order-search-field">搜索订单<input id="ops-order-search" type="search" value="${esc(opsOrderSearch)}" placeholder="订单号、分销商、收件人、SKU、物流"></label><label>业务进度<select id="ops-order-flow">${flowOptions.map(([v, label]) => `<option value="${v}" ${v === opsOrderFlow ? "selected" : ""}>${label}</option>`).join("")}</select></label><label>订单类型<select id="ops-order-type"><option value="all" ${opsOrderType === "all" ? "selected" : ""}>全部类型</option><option value="cod" ${opsOrderType === "cod" ? "selected" : ""}>代收订单</option><option value="normal" ${opsOrderType === "normal" ? "selected" : ""}>非代收订单</option></select></label><label>分销商<select id="customer-filter">${customers.map((c) => `<option value="${esc(c)}" ${c === currentCustomer ? "selected" : ""}>${c === "ALL" ? "全部分销商" : esc(c)}</option>`).join("")}</select></label><label>品类<select id="category-filter">${categories.map((c) => `<option value="${esc(c)}" ${c === currentCategory ? "selected" : ""}>${c === "ALL" ? "全部品类" : esc(c)}</option>`).join("")}</select></label><button type="button" class="order-filter-clear" data-clear-ops-orders="1">清除</button></section><div id="ops-order-results">${operationsOrderResults()}</div>`;
+  return `<section class="orders-compact-head"><h2>订单管理</h2><div><button class="action-button secondary" data-view-collection-rates>代收费率</button>${importButton("order", "导入订单")}<button class="primary-button secondary-primary" data-export-orders="operations">⇩ 导出筛选结果</button></div></section><section class="distributor-order-filters operations-order-filters" data-date-mode="${dateMode}" aria-label="运营订单筛选">${compactOrderDateControls()}<label class="order-search-field">搜索订单<input id="ops-order-search" type="search" value="${esc(opsOrderSearch)}" placeholder="订单号、分销商、收件人、SKU、物流"></label><label>业务进度<select id="ops-order-flow">${flowOptions.map(([v, label]) => `<option value="${v}" ${v === opsOrderFlow ? "selected" : ""}>${label}</option>`).join("")}</select></label><label>订单类型<select id="ops-order-type"><option value="all" ${opsOrderType === "all" ? "selected" : ""}>全部类型</option><option value="cod" ${opsOrderType === "cod" ? "selected" : ""}>代收订单</option><option value="normal" ${opsOrderType === "normal" ? "selected" : ""}>非代收订单</option></select></label><label>分销商<select id="customer-filter">${customers.map((c) => `<option value="${esc(c)}" ${c === currentCustomer ? "selected" : ""}>${c === "ALL" ? "全部分销商" : esc(c)}</option>`).join("")}</select></label><label>品类<select id="category-filter">${categories.map((c) => `<option value="${esc(c)}" ${c === currentCategory ? "selected" : ""}>${c === "ALL" ? "全部品类" : esc(c)}</option>`).join("")}</select></label><button type="button" class="order-filter-clear" data-clear-ops-orders="1">清除</button></section><div id="ops-order-results">${operationsOrderResults()}</div>`;
 }
 function quoteRows() {
   const inv = inventory(),
@@ -2348,7 +2310,7 @@ function quotePage() {
   return `${opHeader("报价与利润", "按分销商订单、库存成本和物流费计算利润。", "<button class='primary-button' data-export='quote'>⇩ 导出报价表</button>")}${panel("报价利润明细", "同一订单的物流费只计入第一条 SKU 明细，避免重复计算", table(["订单号", "分销商", "SKU", "数量", "分销单价", "订单行金额", "库存成本", "物流", "利润", "利润率"], quoteRows()))}`;
 }
 function templatePage() {
-  return `${opHeader("导入模板", "先下载模板填写，再从对应页面导入 Excel 或 CSV。", "", { hideCustomer: true })}${panel("三类标准模板", "一行一个订单，多组 SKU 与数量；代收方式随系统配置更新。旧版逐 SKU 模板仍可导入。", `<div class="template-grid"><article><span>01</span><h3>SKU 导入模板</h3><p>SKU、产品名称、品类、价格、库存与产品图片；已有 SKU 可仅更新图片。</p><button data-template="sku">⇩ 下载含图片 Excel 模板</button></article><article><span>02</span><h3>采购导入模板</h3><p>商品 SKU、单价、数量、SKU 货值、全部商品货值以及三项运费；系统自动核对合计。</p><button data-template="purchase">⇩ 下载 CSV 模板</button></article><article><span>03</span><h3>统一订单导入模板</h3><p>运营填写分销商列，分销商自己导入时留空；两端下载同一张表。</p><button data-template="order">⇩ 下载 Excel 模板</button></article></div>`)}`;
+  return `${opHeader("导入模板", "先下载模板填写，再从对应页面导入 Excel 或 CSV。", "", { hideCustomer: true })}${panel("运营导入模板", "一行一个订单，多组 SKU 与数量；代收方式随系统配置更新。旧版逐 SKU 模板仍可导入。", `<div class="template-grid"><article><span>01</span><h3>SKU 导入模板</h3><p>SKU、产品名称、品类、价格、库存与产品图片；已有 SKU 可仅更新图片。</p><button data-template="sku">⇩ 下载含图片 Excel 模板</button></article><article><span>02</span><h3>统一订单导入模板</h3><p>运营填写分销商列，分销商自己导入时留空；两端下载同一张表。</p><button data-template="order">⇩ 下载 Excel 模板</button></article></div>`)}`;
 }
 function table(headers, rows, scrollClass = "", emptyHtml = "") {
   const isMarkup = (c) =>
@@ -3724,9 +3686,9 @@ function financePurchasePage() {
             Number(h.tax || 0) +
             Number(h.otherCost || 0);
         return [
-          h.poNo || h.batch,
-          h.date,
-          h.supplier,
+          `<strong>${esc(h.poNo || h.batch)}</strong>`,
+          `<strong>${esc(h.date)}</strong>`,
+          `<strong>${esc(h.supplier)}</strong>`,
           g.length,
           g.reduce((n, p) => n + p.qty, 0),
           g.reduce((n, p) => n + p.receivedQty, 0),
@@ -3921,7 +3883,7 @@ function adminAccountsPage() {
         `<div class="inline-actions"><button class="action-button" data-edit-cod-access="${esc(c.id)}">代收设置</button><button class="action-button secondary" data-reset-customer-password="${esc(c.id)}">重置密码</button><button class="action-button secondary" data-toggle-distributor-user="${esc(c.id)}">${c.status === "正常" ? "停用" : "启用"}</button></div>`,
       ];
     });
-  return `${adminHeader("账号与角色", "管理内部岗位账号、分销商登录身份以及代收权限与额度。", "<button class='primary-button' data-new-system-user='1'>＋ 新建内部账号</button>")}${panel("内部账号", `${systemRows.length} 个管理员、运营与财务账号`, table(["账号ID", "姓名", "登录账号", "角色", "数据范围", "状态", "操作"], systemRows))}<div style="height:15px"></div>${panel("分销商登录账号", `${distRows.length} 个外部业务账号 · 新账号默认不开通代收`, table(["分销商ID", "公司", "登录账号", "联系方式", "可见品类", "代收权限", "代收额度", "风险等级", "状态", "操作"], distRows))}`;
+  return `${adminHeader("账号与角色", "管理内部岗位账号、分销商登录身份以及代收权限与额度。", "<button class='primary-button' data-new-system-user='1'>＋ 新建内部账号</button>")}${panel("内部账号", `${systemRows.length} 个内部岗位账号`, table(["账号ID", "姓名", "登录账号", "角色", "数据范围", "状态", "操作"], systemRows))}<div style="height:15px"></div>${panel("分销商登录账号", `${distRows.length} 个外部业务账号 · 新账号默认不开通代收`, table(["分销商ID", "公司", "登录账号", "联系方式", "可见品类", "代收权限", "代收额度", "风险等级", "状态", "操作"], distRows))}`;
 }
 function adminPermissionsPage() {
   const categories = db.categories || [];
@@ -3980,15 +3942,16 @@ function adminCollectionPage() {
 }
 function adminMatrixPage() {
   const rows = [
-    ["查看本人商品与价格", "允许", "—", "—", "全局查看"],
-    ["提交订单与付款", "允许", "审核/执行", "对账复核", "全局查看"],
-    ["查看收件人完整信息", "本人订单", "允许", "业务必要时查看", "全局查看"],
-    ["维护 SKU 与采购入库", "—", "允许", "成本查看", "规则查看"],
-    ["付款审核与发货", "—", "允许", "复核", "禁止代办"],
-    ["返款登记", "确认到账", "允许", "复核", "禁止代办"],
-    ["账号、品类与专属价格", "—", "—", "—", "允许"],
-    ["代收费率配置", "—", "订单级核对", "查看快照", "允许"],
-    ["财务报表与审计", "本人结算", "业务数据", "允许", "全局查看"],
+    ["查看本人商品与价格", "允许", "—", "—", "全局查看", "本人商品", "—"],
+    ["提交订单与付款", "允许", "审核/执行", "对账复核", "全局查看", "—", "—"],
+    ["查看收件人完整信息", "本人订单", "允许", "业务必要时查看", "全局查看", "本人直发任务", "—"],
+    ["维护 SKU", "—", "允许", "成本查看", "规则查看", "查看绑定 SKU", "查看本仓 SKU"],
+    ["本仓库存与采购入库", "查看可用量", "查看本仓履约", "成本查看", "规则查看", "—", "允许"],
+    ["付款审核与发货", "—", "允许", "复核", "禁止代办", "直发履约", "—"],
+    ["返款登记", "确认到账", "允许", "复核", "禁止代办", "—", "—"],
+    ["账号、品类与专属价格", "—", "—", "—", "允许", "—", "—"],
+    ["代收费率配置", "—", "订单级核对", "查看快照", "允许", "—", "—"],
+    ["财务报表与审计", "本人结算", "业务数据", "允许", "全局查看", "本人结算", "—"],
   ].map((r) =>
     r.map((x, i) =>
       i
@@ -4000,7 +3963,7 @@ function adminMatrixPage() {
         : "<strong>" + x + "</strong>",
     ),
   );
-  return `${adminHeader("角色权限矩阵", "四个角色遵循最小权限、岗位分离和全程留痕。")}${panel("功能权限", "管理员负责配置和监督，不直接代办运营或财务审批。", table(["功能", "分销商", "运营", "财务", "管理员"], rows))}`;
+  return `${adminHeader("角色权限矩阵", "各岗位按职责分工，供应商通过独立工作台处理直发与结算。")}${panel("功能权限", "管理员负责配置和监督，不直接代办运营或财务审批。", table(["功能", "分销商", "运营", "财务", "管理员", "外部供应商", "自营仓"], rows))}`;
 }
 function adminAuditPage() {
   const rows = db.auditLogs
@@ -4012,10 +3975,22 @@ function openNewSystemUser() {
   showDrawer(
     "SYSTEM ACCOUNT",
     "新建内部账号",
-    `<label>姓名<input id="admin-user-name" placeholder="例如：Mia Chen"></label><label>登录账号<input id="admin-user-username" placeholder="例如：mia.ops"></label><label>角色<select id="admin-user-role"><option>运营</option><option>财务</option><option>管理员</option></select></label><div class="drawer-section"><p class="drawer-help">初始密码统一为 Demo@2026，首次登录后应重置。运营账号的品类范围可在“品类权限”中配置。</p></div><div class="drawer-actions one"><button class="approve" data-save-system-user="1">创建账号</button></div>`,
+    `<label>姓名<input id="admin-user-name" placeholder="例如：Mia Chen"></label><label>登录账号<input id="admin-user-username" placeholder="例如：mia.ops"></label><label>角色<select id="admin-user-role"><option>运营</option><option>自营仓</option><option>财务</option><option>管理员</option></select></label><div class="drawer-section"><p class="drawer-help">初始密码统一为 Demo@2026，首次登录后应重置。运营账号的品类范围可在“品类权限”中配置。</p></div><div class="drawer-actions one"><button class="approve" data-save-system-user="1">创建账号</button></div>`,
   );
 }
-function saveSystemUser() {
+async function saveInternalAccount(account, action) {
+  const original = (stateSaveBase?.systemUsers || []).find(x => x.id === account.id);
+  const body = {changes:[{field:"systemUsers", key:account.id, before:original ? [original] : [], after:[account]}],
+    auditLogs:[{action, orderNo:account.username, detail:account.role + " · " + account.status}]};
+  try {
+    const response = await fetch("/api/state/changes",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const result = await response.json();
+    if (!response.ok) throw Error(result.error || "账号保存失败");
+    await hydrateState();
+    return true;
+  } catch (error) { toast(error.message); return false; }
+}
+async function saveSystemUser() {
   const name = byId("admin-user-name").value.trim(),
     username = byId("admin-user-username").value.trim().toLowerCase(),
     role = byId("admin-user-role").value;
@@ -4025,17 +4000,11 @@ function saveSystemUser() {
     db.customers.some((x) => x.account.toLowerCase() === username)
   )
     return toast("登录账号已存在");
-  db.systemUsers.push({
-    id: `USR-${String(db.systemUsers.length + 1).padStart(3, "0")}`,
-    name,
-    username,
-    password: "Demo@2026",
-    role,
-    status: "正常",
-    categories: role === "运营" ? [...db.assignedCategories] : ["全部"],
-  });
-  logAction("创建内部账号", username, role);
-  save();
+  const account = {
+    id: "USR-" + crypto.randomUUID(), name, username, role, password:"Demo@2026", status:"正常",
+    categories:role === "运营" ? [...db.assignedCategories] : ["全部"],
+  };
+  if (!(await saveInternalAccount(account,"创建内部账号"))) return;
   closeDrawer();
   toast("内部账号已创建，初始密码为 Demo@2026");
   renderRole("admin", 1);
@@ -4436,19 +4405,17 @@ function renderRole(role, page = 0) {
   byId("signed-username").textContent = sessionUser.username;
   byId("role-nav").innerHTML = renderNav(role, page);
   renderOpenTabs(role, page);
-  const opViews = [
-      operationsHome,
-      customerPage,
-      paymentPage,
-      skuPage,
-      purchasePage,
-      inventoryPage,
-      orderPage,
-      quotePage,
-      templatePage,
-      supplierOperationsPage,
-      settlementPage,
-    ],
+  const opViews = {
+      0: operationsHome,
+      1: customerPage,
+      3: skuPage,
+      4: inventoryPage,
+      6: orderPage,
+      7: quotePage,
+      8: templatePage,
+      9: supplierOperationsPage,
+      10: settlementPage,
+    },
     distViews = [
       distributorHome,
       distributorProducts,
@@ -4481,7 +4448,7 @@ function renderRole(role, page = 0) {
       supplierAdminPage,
     ];
   byId("workspace-content").innerHTML =
-    role === "supplier" ? supplierPortalPage(page) : role === "operations"
+    role === "warehouse" ? warehousePage(page) : role === "supplier" ? supplierPortalPage(page) : role === "operations"
       ? opViews[page]()
       : role === "distributor"
         ? distViews[page]()
@@ -4695,6 +4662,7 @@ function expandWideOrderRows(input) {
   });
 }
 async function importFile(type, file) {
+  if (type === "purchase" && currentRole !== "warehouse") throw Error("请使用自营仓账号登记采购入库");
   if (syncing) throw Error("数据正在保存，请稍候再导入");
   if (syncTimer) {
     clearTimeout(syncTimer);
@@ -5207,8 +5175,8 @@ async function importFile(type, file) {
   }
   if (sourceType === "purchase") {
     currentCustomer = "ALL";
-    currentPage = 4;
-    applyPreset("month");
+    currentPage = 1;
+    applyPreset("all");
   }
   if (sourceType === "order") {
     try {
@@ -5710,7 +5678,7 @@ function openPurchaseDetail(batch) {
   showDrawer(
     "PURCHASE BATCH",
     `采购批次 · ${batch}`,
-    `<div class="drawer-section purchase-summary"><h4>批次信息</h4><div class="purchase-summary-grid"><div><span>供应商</span><strong>${esc(h.supplier)}</strong></div><div><span>采购日期</span><strong>${h.date}</strong></div><div><span>SKU 数量</span><strong>${lines.length} 个</strong></div><div><span>状态</span><strong>${h.status}</strong></div></div></div><div class="drawer-section purchase-sku-section"><div class="purchase-detail-heading"><div><h4>SKU 明细</h4><small id="purchase-result-count">显示全部 ${lines.length} 个 SKU</small></div><label>搜索 SKU<input id="purchase-detail-search" placeholder="输入 SKU 编码或产品名称" autocomplete="off"></label></div><div class="purchase-detail-table"><div class="purchase-detail-row purchase-detail-header"><span>SKU / 产品</span><span>单价</span><span>采购 / 实收 / 破损</span><span>货值</span></div><div id="purchase-detail-rows">${lines
+    `<div class="drawer-section purchase-summary"><h4>批次信息</h4><div class="purchase-summary-grid"><div><span>供应商</span><strong>${esc(h.supplier)}</strong></div><div><span>采购日期</span><strong>${esc(h.date)}</strong></div><div><span>SKU 数量</span><strong>${lines.length} 个</strong></div><div><span>状态</span><strong>${esc(h.status)}</strong></div></div></div><div class="drawer-section purchase-sku-section"><div class="purchase-detail-heading"><div><h4>SKU 明细</h4><small id="purchase-result-count">显示全部 ${lines.length} 个 SKU</small></div><label>搜索 SKU<input id="purchase-detail-search" placeholder="输入 SKU 编码或产品名称" autocomplete="off"></label></div><div class="purchase-detail-table"><div class="purchase-detail-row purchase-detail-header"><span>SKU / 产品</span><span>单价</span><span>采购 / 实收 / 破损</span><span>货值</span></div><div id="purchase-detail-rows">${lines
       .map((p) => {
         const product = db.skus.find((s) => s.sku === p.sku),
           search = esc(`${p.sku} ${product?.name || ""}`.toLowerCase());
@@ -6287,7 +6255,7 @@ async function confirmGuaranteeShipping(orderNo) {
   if (!(await persistOrderAction(orderNo, "guarantee_shipping", { mode, note }))) return;
   closeDrawer();
   toast("担保资金已锁定，订单已进入履约");
-  renderRole("operations", 2);
+  renderRole("operations", 6);
 }
 openDistributorPayment = openDistributorPaymentV44;
 submitDistributorPayment = submitDistributorPaymentV44;
@@ -6478,15 +6446,14 @@ byId("top-search-input").addEventListener("keydown", (e) => {
   if (e.key !== "Enter") return;
   const q = e.target.value.trim().toLowerCase();
   if (!q) return;
-  const nav = roles[currentRole]?.nav || [];
-  const idx = nav.findIndex((x) => x[1].toLowerCase().includes(q));
+  const match = roleNavigation(currentRole).find(item => item.label.toLowerCase().includes(q));
   e.target.value = "";
-  if (idx >= 0) renderRole(currentRole, idx);
+  if (match) renderRole(currentRole, match.page);
 });
 byId("workspace-content").addEventListener("change", (e) => {
   if (e.target.id === "category-filter") {
     currentCategory = e.target.value;
-    renderRole("operations", currentPage);
+    renderRole(currentRole, currentPage);
   }
   if (e.target.id === "customer-filter") {
     currentCustomer = e.target.value;
@@ -6517,6 +6484,14 @@ byId("workspace-content").addEventListener("change", (e) => {
 byId("workspace-content").addEventListener("click", (e) => {
   const b = e.target.closest("button");
   if (!b) return;
+  if (currentRole === "operations" && b.dataset.opsQueue) {
+    opsOrderFlow = b.dataset.opsQueue;
+    opsOrderType = "all";
+    opsOrderSearch = "";
+    return renderRole(currentRole, 6);
+  }
+  if (currentRole === "operations" && b.hasAttribute("data-view-collection-rates"))
+    return openCollectionRates();
   if (b.dataset.page !== undefined)
     return renderRole(currentRole, +b.dataset.page);
   if (b.dataset.viewPaymentProofs) return openOrderPaymentProofs(b.dataset.viewPaymentProofs);
@@ -6896,7 +6871,7 @@ byId("workspace-content").addEventListener("change", (e) => {
     toast("分销商品类权限已更新");
   }
 });
-byId("workspace-content").addEventListener("click", (e) => {
+byId("workspace-content").addEventListener("click", async (e) => {
   if (currentRole !== "admin") return;
   const add = e.target.closest("[data-new-system-user]");
   if (add) return openNewSystemUser();
@@ -6907,9 +6882,7 @@ byId("workspace-content").addEventListener("click", (e) => {
     const u = db.systemUsers.find(
       (x) => x.id === system.dataset.toggleSystemUser,
     );
-    u.status = u.status === "正常" ? "停用" : "正常";
-    logAction("变更内部账号状态", u.username, u.status);
-    save();
+    if (!(await saveInternalAccount({...u, status:u.status === "正常" ? "停用" : "正常"}, "变更内部账号状态"))) return;
     toast("账号状态已更新");
     return renderRole("admin", 1);
   }

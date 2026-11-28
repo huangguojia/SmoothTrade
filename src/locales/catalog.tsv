@@ -1302,3 +1302,20 @@ SKU / 名称 / 规格 / 分类	SKU / name / specification / classification	SKU /
 待补录	Still unallocated	Pendiente de asignar
 待确认	Awaiting confirmation	Pendiente de confirmación
 替代已撤销补录	Replaces reversed allocation	Sustituye la asignación revertida
+自营仓	Company warehouse	Almacén propio
+自营仓工作台	Company warehouse workspace	Panel del almacén propio
+本仓履约	Company warehouse fulfillment	Preparación en almacén propio
+查看本仓履约	View company warehouse	Ver almacén propio
+等待付款 / 补差	Awaiting payment or top-up	Pendiente de pago o complemento
+运营待办	Operations work queue	Tareas de operaciones
+点击待办查看当前筛选范围内的订单	Open a queue to see matching orders	Abra una tarea para ver los pedidos filtrados
+低库存 SKU	Low-stock SKUs	SKU con pocas existencias
+按本仓可用量与补货阈值统计	Based on available stock and reorder levels	Según existencias disponibles y umbrales de reposición
+查看本仓现存、锁定和可用数量，缺货时联系自营仓补货。	Check stock on hand, reserved and available. Contact the company warehouse for replenishment.	Consulte las existencias, reservas y unidades disponibles. Solicite reposición al almacén propio.
+公司本仓库存，按 SKU 查看可用量、锁定量与建议补货量。	Check available stock, reservations and replenishment suggestions by SKU.	Consulte disponibilidad, reservas y reposición sugerida por SKU.
+登记公司本仓实收与破损数量。入库后系统会重新检查待采购订单。	Record received and damaged quantities. Receiving stock rechecks orders awaiting replenishment.	Registre las cantidades recibidas y dañadas. Al recibir existencias se revisan los pedidos pendientes de reposición.
+下载采购模板	Download purchase template	Descargar plantilla de compras
+本仓库存与采购入库	Company stock and purchasing receipts	Existencias y recepción en almacén propio
+运营导入模板	Operations import templates	Plantillas de importación de operaciones
+个内部岗位账号	internal staff accounts	cuentas internas
+分销商、运营、自营仓、外部供应商、财务和管理员使用各自的工作台。	Distributors, operations, the company warehouse, external suppliers, finance and administrators each have a dedicated workspace.	Distribuidores, operaciones, almacén propio, proveedores externos, finanzas y administración tienen su propio espacio de trabajo.
