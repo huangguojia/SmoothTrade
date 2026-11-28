@@ -662,7 +662,7 @@ body.supplier-portal-mode .supplier-table .supplier-order-actions .supplier-proc
 #single-order-summary{white-space:pre-line;background:#f0f6ff;border:1px solid #bfd2f2;border-radius:var(--radius);line-height:1.8;font-size:var(--fs-3)}.collection-type-banner{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px;margin:8px 0;border-radius:var(--radius);border:1px solid #bfcee4;background:#eff6ff;color:#1e40af}.collection-type-banner.is-cod{background:#f0fdfa;border-color:#e4e8f0;color:#115e59}
 
 /* ===== GoodJob CRM 导航与壳体（整套照搬，值取自 GoodJob frontend/index.html） =====
-   侧栏 248px / 一级 38px / 二级折叠 31px / 纸白纸白主题；用 .erp-shell 前缀压过旧规则。 */
+   侧栏 248px / 导航项 38px / 纸白纸白主题；用 .erp-shell 前缀压过旧规则。 */
 .erp-shell{display:grid;grid-template-columns:248px minmax(0,1fr);min-height:100vh;background:linear-gradient(180deg,#f7f8fc 0%,#f7f8fc 100%)}
 .erp-shell .sidebar{position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:10px;padding:14px 11px 12px;color:#5f6878;background:#fbfcfd;border-right:1px solid #e4e8f0}
 .erp-shell .brand{position:relative;display:flex;align-items:center;gap:12px;min-height:58px;padding:4px 8px 13px;border:0;margin:0}
@@ -676,38 +676,18 @@ body.supplier-portal-mode .supplier-table .supplier-order-actions .supplier-proc
 .erp-shell .brand:hover .brand-mark::after{width:15px}
 .erp-shell .brand > div:last-child strong{display:block;color:#3f4759;font-size:var(--fs-3);font-weight:720;line-height:1.2}
 .erp-shell .brand > div:last-child span{display:block;margin-top:3px;color:#5f6878;font-size:var(--fs-1);line-height:1.2}
-.erp-shell .nav{display:grid;gap:2px;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:2px 2px 6px 0;scrollbar-width:none}
-.erp-shell .nav::-webkit-scrollbar{display:none}
-.erp-shell .nav button{appearance:none;position:relative;border:0;width:100%;height:38px;overflow:hidden;border-radius:var(--radius);display:grid;grid-template-columns:30px 1fr auto;align-items:center;gap:7px;padding:0 9px;color:#5f6878;background:transparent;cursor:pointer;text-align:left;transition:background .2s ease,color .2s ease,transform .3s cubic-bezier(.16,1,.3,1),box-shadow .3s ease}
-.erp-shell .nav-primary{display:grid;gap:2px}
-.erp-shell .nav-primary>.nav-item::before{content:"";position:absolute;left:0;top:9px;width:3px;height:20px;border-radius:0 3px 3px 0;background:var(--brand);opacity:0;transform:scaleY(.35);transition:opacity .2s ease,transform .3s cubic-bezier(.16,1,.3,1)}
+.erp-shell .nav{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:2px;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:2px 2px 6px 0;scrollbar-width:thin}
+.erp-shell .nav button{appearance:none;position:relative;border:0;width:100%;height:38px;overflow:hidden;border-radius:var(--radius);display:grid;grid-template-columns:30px minmax(0,1fr);align-items:center;gap:7px;padding:0 9px;color:#5f6878;background:transparent;cursor:pointer;text-align:left;transition:background .2s ease,color .2s ease,transform .3s cubic-bezier(.16,1,.3,1),box-shadow .3s ease}
+.erp-shell .nav>.nav-item::before{content:"";position:absolute;left:0;top:9px;width:3px;height:20px;border-radius:0 3px 3px 0;background:var(--brand);opacity:0;transform:scaleY(.35);transition:opacity .2s ease,transform .3s cubic-bezier(.16,1,.3,1)}
 .erp-shell .nav button:hover,.erp-shell .nav button.active{color:#3f4759;background:#f7f8fc;box-shadow:none}
-.erp-shell .nav-primary>.nav-item:hover{transform:translateX(3px)}
-.erp-shell .nav-primary>.nav-item.active{color:var(--brand-strong);background:var(--brand-tint);box-shadow:0 4px 14px rgba(23,34,48,.06)}
-.erp-shell .nav-primary>.nav-item.active::before{opacity:1;transform:scaleY(1)}
+.erp-shell .nav>.nav-item:hover{transform:translateX(3px)}
+.erp-shell .nav>.nav-item.active{color:var(--brand-strong);background:var(--brand-tint);box-shadow:0 4px 14px rgba(23,34,48,.06)}
+.erp-shell .nav>.nav-item.active::before{opacity:1;transform:scaleY(1)}
 .erp-shell .nav svg{width:17px;height:17px;stroke:currentColor;stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}
-.erp-shell .nav-primary>.nav-item>svg{transition:transform .3s cubic-bezier(.16,1,.3,1),color .2s ease}
-.erp-shell .nav-primary>.nav-item:hover>svg{transform:scale(1.12) rotate(-3deg)}
-.erp-shell .nav-primary>.nav-item.active>svg{color:var(--brand);transform:scale(1.08)}
+.erp-shell .nav>.nav-item>svg{transition:transform .3s cubic-bezier(.16,1,.3,1),color .2s ease}
+.erp-shell .nav>.nav-item:hover>svg{transform:scale(1.12) rotate(-3deg)}
+.erp-shell .nav>.nav-item.active>svg{color:var(--brand);transform:scale(1.08)}
 .erp-shell .nav span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-3);font-weight:560}
-.erp-shell .nav-section{margin-top:4px}
-.erp-shell .nav-section-title{display:grid;grid-template-columns:30px minmax(0,1fr) auto;align-items:center;gap:8px;min-height:38px;padding:0 9px;border-radius:var(--radius);color:#5f6878;font-size:var(--fs-3);font-weight:650;cursor:pointer;user-select:none;list-style:none;transition:background .2s ease,color .2s ease,transform .3s cubic-bezier(.16,1,.3,1)}
-.erp-shell .nav-section-title::-webkit-details-marker{display:none}
-.erp-shell .nav-section-title svg{width:17px;height:17px;stroke:currentColor;stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}
-.erp-shell .nav-section-title:hover,.erp-shell .nav-section[open] .nav-section-title{color:#3f4759;background:#f7f8fc;transform:translateX(3px)}
-.erp-shell .nav-section:has(.nav-secondary-button.active) .nav-section-title{color:#3f4759;background:#f3f5fa}
-.erp-shell .nav-section-title span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-3)}
-.erp-shell .nav-chevron{width:22px;height:22px;display:inline-grid;place-items:center;border-radius:999px;color:#5f6878;background:#f7f8fc;transition:transform .3s cubic-bezier(.16,1,.3,1),background .2s ease,color .2s ease}
-.erp-shell .nav-chevron::before{content:"";width:6px;height:6px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg) translate(-1px,-1px)}
-.erp-shell .nav-section[open] .nav-chevron{color:#fff;background:var(--brand-strong);transform:rotate(180deg)}
-.erp-shell .nav-secondary-grid{display:grid;grid-template-columns:1fr;gap:2px;padding:3px 0 5px 12px;margin-left:10px;border-left:1px solid #e4e8f0;animation:navDropdown .3s cubic-bezier(.16,1,.3,1) both}
-@keyframes navDropdown{from{opacity:0;transform:translateY(-7px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
-.erp-shell .nav button.nav-secondary-button{height:32px;grid-template-columns:1fr;gap:0;padding:0 10px 0 14px;border-radius:var(--radius);color:#5f6878;background:transparent;font-size:var(--fs-2)}
-.erp-shell .nav button.nav-secondary-button::before{content:"";position:absolute;left:5px;top:10px;bottom:10px;width:2px;border-radius:999px;background:transparent;transition:background .2s ease,top .2s ease,bottom .2s ease}
-.erp-shell .nav button.nav-secondary-button:hover{color:#3f4759;background:#f7f8fc;transform:translateX(3px)}
-.erp-shell .nav button.nav-secondary-button.active{color:var(--brand-strong);background:var(--brand-tint);box-shadow:none;animation:navActiveIn .34s cubic-bezier(.16,1,.3,1) both}
-.erp-shell .nav button.nav-secondary-button:hover::before,.erp-shell .nav button.nav-secondary-button.active::before{top:6px;bottom:6px;background:var(--brand)}
-@keyframes navActiveIn{from{opacity:.72;transform:translateX(-5px) scale(.985)}to{opacity:1;transform:translateX(0) scale(1)}}
 .erp-shell .nav-footer{margin-top:auto;display:grid;gap:8px;padding:12px 9px 2px;border-top:1px solid #e4e8f0}
 .erp-shell .nav-footer .row{display:flex;justify-content:space-between;align-items:center;gap:10px;color:#5f6878;font-size:var(--fs-1)}
 .dot-ok{width:7px;height:7px;border-radius:50%;background:#35d399;box-shadow:0 0 0 3px rgba(53,211,153,.1)}
@@ -919,7 +899,6 @@ body:has(#workspace-content .permission-cards) .workspace{display:flex;flex-dire
 .login-button{background:var(--brand-strong);border-color:var(--brand-strong)}
 .login-button:hover{background:#4338ca}
 .erp-shell .page-head .eyebrow{color:var(--brand-strong)}
-.erp-shell .nav button.nav-secondary-button{color:#5f6878}
 .empty-cell{color:#5f6878}
 /* ===== 移动端：侧栏改为抽屉（2026-11-25 重写，替换旧的横向工具条方案） ===== */
 @media (max-width:1024px){
@@ -939,9 +918,6 @@ body:has(#workspace-content .permission-cards) .workspace{display:flex;flex-dire
   .erp-shell .brand{min-height:0;padding:4px 6px 14px;border:0}
   .erp-shell .brand::after{display:none}
   .erp-shell .brand>div:last-child{display:block}
-  .erp-shell .nav{display:block;overflow:visible}
-  .erp-shell .nav-primary{display:block}
-  .erp-shell .nav-section{display:block}
   .erp-shell .nav-footer{display:block}
   body.nav-open .erp-shell .sidebar{transform:translateX(0)}
   body.nav-open{overflow:hidden}
@@ -1044,7 +1020,7 @@ body:has(#workspace-content .permission-cards) .workspace{display:flex;flex-dire
 .supplier-empty .empty-state{padding:44px 20px}
 
 /* ===== 移动端触控目标下限 =====
-   桌面保持 GoodJob 的紧凑密度（一级 38 / 二级 31 / 标签 30 / 表内按钮 28），
+   桌面保持 GoodJob 的紧凑密度（导航 38 / 标签 30 / 表内按钮 28），
    窄屏统一提到 40px 以上，避免手指点不准（Apple HIG 44 / Material 48 的折中）。 */
 @media (max-width:720px){
   .action-button,.small-button,.panel-head button,.sidebar-foot button,.drawer-actions button,
@@ -1052,7 +1028,7 @@ body:has(#workspace-content .permission-cards) .workspace{display:flex;flex-dire
     min-height:40px;padding-top:9px;padding-bottom:9px;
   }
   .top-tab{min-height:38px;padding-top:6px;padding-bottom:6px}
-  .nav-button,.nav-secondary-button{min-height:44px}
+  .nav-button,.nav-item{min-height:44px}
   .icon-button{width:44px;height:44px}
   .password-wrap button{height:38px}
   input,select{min-height:46px}
@@ -1069,7 +1045,7 @@ textarea,option{color:var(--ink);font-family:inherit}
 :where(button,a[href],input,select,textarea,[tabindex]:not([tabindex="-1"])):focus-visible{
   outline:2px solid var(--brand);outline-offset:2px;border-radius:var(--radius-sm)
 }
-:where(.nav-button,.nav-secondary-button,.top-tab):focus-visible{outline-offset:-2px}
+:where(.nav-button,.nav-item,.top-tab):focus-visible{outline-offset:-2px}
 
 /* ===== 触控与表头收尾 ===== */
 /* 1) 表头一律不折行：窄列（如「序号」）之前会竖排折成两行，行高被顶到 43px */
@@ -1084,11 +1060,6 @@ textarea,option{color:var(--ink);font-family:inherit}
 /* 3) 命令键提示：原宽 17px，抓不住 */
 .command-toggle{min-width:32px;width:auto}
 
-/* 4) 二级导航实测 31.6px（line-height 挤压），提到 34px 保证 ≥32 的可点高度 */
-.nav-secondary-button{height:34px}
-
-/* 收尾加固：前面有更高优先级的规则（.erp-shell .nav button.xxx）覆盖了下面的默认值 */
-.erp-shell .nav button.nav-secondary-button{height:34px}
 .erp-shell .action-button,.erp-shell .small-button{min-height:32px}
 .erp-shell thead th{white-space:nowrap}
 

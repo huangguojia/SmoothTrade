@@ -199,8 +199,7 @@ const roles = {
   },
 };
 
-/* ===== GoodJob 式导航：SVG 描边图标 + 一级高频 / 二级折叠分组 =====
-   分组只决定呈现，data-nav 仍用原 page 索引，视图取用逻辑零改动。 */
+/* 角色工作台的导航图标 */
 const NAV_ICONS = {
   home:'<path d="M4 13h6V4H4zM14 20h6V4h-6zM4 20h6v-3H4z"/>',
   box:'<path d="M3 7l9-4 9 4-9 4z"/><path d="M3 7v10l9 4 9-4V7"/><path d="M12 11v10"/>',
@@ -226,7 +225,7 @@ const NAV_ICONS = {
 function navIcon(label){
   const t=String(label||'');
   const k=/概览/.test(t)?'home':/SKU|商品/.test(t)?'box':/订单/.test(t)?(t.includes('导入')?'plus':'orders'):
-    /财务中心/.test(t)?'wallet':/账号|分销商管理/.test(t)?'users':/审核|对账/.test(t)?'check':
+    /财务中心|采购付款|往来账/.test(t)?'wallet':/账号|分销商管理/.test(t)?'users':/审核|对账/.test(t)?'check':
     /入库/.test(t)?'download':/库存|权限/.test(t)?'grid':/报价|报表/.test(t)?'trend':
     /模板/.test(t)?'file':/供应/.test(t)?(/结算/.test(t)?'wallet':'truck'):
     /代收资金/.test(t)?'cash':/返款/.test(t)?'refund':/成本/.test(t)?'cost':
@@ -234,27 +233,11 @@ function navIcon(label){
     /费用/.test(t)?'fee':/账户/.test(t)?'user':'home';
   return `<svg viewBox="0 0 24 24" aria-hidden="true">${NAV_ICONS[k]}</svg>`;
 }
-// 每角色导航分组：primary 直出，sections 折叠；数字为原 page 索引，顺序递增
-const NAV_LAYOUT = {
-  supplier:{primary:[0],sections:[{title:'商品与订单',items:[1,2]},{title:'财务',items:[3]}]},
-  distributor:{primary:[0],sections:[{title:'商品与订单',items:[1,2,3]},{title:'资金',items:[4,5,7]},{title:'账户',items:[6]}]},
-  operations:{primary:[0],sections:[{title:'客户与审核',items:[1,2]},{title:'商品与库存',items:[3,4,5]},{title:'订单与报价',items:[6,7,8]},{title:'供应商',items:[9,10]}]},
-  finance:{primary:[0],sections:[{title:'资金对账',items:[1,2,3]},{title:'成本与报表',items:[4,5]},{title:'审计与结算',items:[6,7]}]},
-  admin:{primary:[0],sections:[{title:'账号与权限',items:[1,2]},{title:'价格与费率',items:[3,4]},{title:'治理',items:[5,6,7]},{title:'供应商',items:[8]}]},
-};
-function renderNav(role,page){
-  const d=roles[role],layout=NAV_LAYOUT[role]||{primary:[],sections:[]};
-  const label=n=>d.nav[n][1];
-  const primary=layout.primary.map(n=>
-    `<button class="nav-item ${n===page?'active':''}" data-nav="${n}" title="${label(n)}">${navIcon(label(n))}<span>${label(n)}</span></button>`
-  ).join('');
-  const sections=layout.sections.map(s=>{
-    const items=s.items.map(n=>
-      `<button class="nav-secondary-button ${n===page?'active':''}" data-nav="${n}" title="${label(n)}"><span>${label(n)}</span></button>`
-    ).join('');
-    return `<details class="nav-section" ${s.items.includes(page)?'open':''}><summary class="nav-section-title">${navIcon(s.title)}<span>${s.title}</span><i class="nav-chevron"></i></summary><div class="nav-secondary-grid">${items}</div></details>`;
+function renderNav(role, page) {
+  return roles[role].nav.map(([, label], index) => {
+    const active = index === page;
+    return `<button type="button" class="nav-item${active ? ' active' : ''}" data-nav="${index}" title="${label}"${active ? ' aria-current="page"' : ''}>${navIcon(label)}<span>${label}</span></button>`;
   }).join('');
-  return `<div class="nav-primary">${primary}</div>${sections}`;
 }
 // 顶栏「已打开页面」标签（GoodJob 导航特征：首页固定，其余可关）
 let openTabs=[], openTabsRole='';
