@@ -39,12 +39,13 @@ runLocalSite(async (origin,password,root)=>{
   const admin=await signIn(origin,'admin',password), ops=await signIn(origin,'operations',password);
   const initial=(await admin('state')).state;
   await admin('state/changes',{changes:['categories','assignedCategories'].map(field=>({field,before:initial[field],after:['Company']})),auditLogs:[]});
-  await ops('skus/import',{rows:[{sku:'IN-1',name:'Inbound',category:'Company',currency:'USD',channel1:12,customerPrice:19,expected:null}]});
   const dbFile=path.join(root,'db','profitflow.db');
   const db=new DatabaseSync(dbFile);
   let previous;
   try {
     previous=JSON.parse(db.prepare('SELECT payload FROM business_state').get().payload);
+    // Historical data predates the mandatory supplier binding.
+    previous.skus.push({sku:'IN-1',name:'Inbound',category:'Company',currency:'USD',channel1:12,customerPrice:19,lowStock:0});
     const old={orderNo:'LEGACY',sku:'IN-1',qty:1,fulfillmentStatus:'待审核',recipientName:'Historical record',paidAmount:12,
       distributor:initial.customers[0].name,date:'2026-11-28',cod:false,orderReviewStatus:'待运营审核',paymentStatus:'待付款',
       settlementStatus:'非代收',salePrice:19,distributorPrice:19};

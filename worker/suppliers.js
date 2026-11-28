@@ -169,10 +169,29 @@ async function suppliersApi(req,env,u,url){
   const status=b.status??a.status;if(!['正常','停用'].includes(status))return json({error:'无效账号状态'},422);
   let passwordHash=a.password_hash;
   if(b.password){if(typeof b.password!=='string'||b.password.length<10||b.password.length>128||!/[a-z]/.test(b.password)||!/[A-Z]/.test(b.password)||!/[0-9]/.test(b.password)||!/[\W_]/.test(b.password))return json({error:'密码需10–128位，包含大小写字母、数字、特殊字符'},422);passwordHash=await strongHash(b.password);}
-  const changes=[env.DB.prepare('UPDATE supplier_accounts SET status=?,password_hash=?,version=version+1,updated_at=? WHERE id=? AND version=?').bind(status,passwordHash,stamp,id,b.version),env.DB.prepare('DELETE FROM supplier_sessions WHERE supplier_id=?').bind(id),supplierEvent(env,u,id,'更新供应商账号',status,stamp,'EXISTS(SELECT 1 FROM supplier_accounts WHERE id=? AND version=? AND updated_at=?)',[id,b.version+1,stamp])];
-  if(b.categories!==undefined){if(!Array.isArray(b.categories)||new Set(b.categories).size!==b.categories.length||b.categories.some(c=>!(state.categories||[]).includes(c)))return json({error:'请选择有效且不重复的品类'},422);const guard='EXISTS(SELECT 1 FROM supplier_accounts WHERE id=? AND version=? AND updated_at=?)';changes.push(env.DB.prepare('DELETE FROM supplier_categories WHERE supplier_id=? AND '+guard).bind(id,id,b.version+1,stamp),...b.categories.map(c=>env.DB.prepare('INSERT INTO supplier_categories(category,supplier_id) SELECT ?,? WHERE '+guard).bind(c,id,id,b.version+1,stamp)),supplierEvent(env,u,id,'调整供应商品类',JSON.stringify(b.categories),stamp,guard,[id,b.version+1,stamp]));}
+  const categories=b.categories;
+  if(categories!==undefined && (!Array.isArray(categories)||new Set(categories).size!==categories.length||categories.some(c=>!(state.categories||[]).includes(c))))
+    return json({error:'请选择有效且不重复的品类'},422);
+  // Removing a category default must leave every affected SKU an explicit owner.
+  const orphaned=`SELECT json_extract(p.value,'$.sku') AS sku FROM app_state s,json_each(s.payload,'$.skus') p
+    JOIN supplier_categories c ON c.category=json_extract(p.value,'$.category')
+    WHERE s.id=1 AND c.supplier_id=? AND c.category NOT IN (SELECT value FROM json_each(?))
+    AND NOT EXISTS (SELECT 1 FROM supplier_sku_bindings b JOIN supplier_accounts a ON a.id=b.supplier_id WHERE b.sku=json_extract(p.value,'$.sku'))`;
+  const categoryArgs=categories===undefined?[]:[id,JSON.stringify(categories)];
+  const eventId=crypto.randomUUID(),changed='EXISTS(SELECT 1 FROM supplier_events WHERE id=?)',proof=[eventId];
+  const eligible='EXISTS(SELECT 1 FROM supplier_accounts WHERE id=? AND version=?)'+(categoryArgs.length?' AND NOT EXISTS ('+orphaned+')':'');
+  const changes=[
+    env.DB.prepare('INSERT INTO supplier_events(id,object_id,username,action,detail,created_at) SELECT ?,?,?,?,?,? WHERE '+eligible)
+      .bind(eventId,id,u.username,'更新供应商账号',status,stamp,id,b.version,...categoryArgs),
+    env.DB.prepare('UPDATE supplier_accounts SET status=?,password_hash=?,version=version+1,updated_at=? WHERE id=? AND '+changed).bind(status,passwordHash,stamp,id,...proof),
+    env.DB.prepare('DELETE FROM supplier_sessions WHERE supplier_id=? AND '+changed).bind(id,...proof)];
+  if(categoryArgs.length)changes.push(env.DB.prepare('DELETE FROM supplier_categories WHERE supplier_id=? AND '+changed).bind(id,...proof),
+    ...categories.map(c=>env.DB.prepare('INSERT INTO supplier_categories(category,supplier_id) SELECT ?,? WHERE '+changed).bind(c,id,...proof)),
+    supplierEvent(env,u,id,'调整供应商品类',JSON.stringify(categories),stamp,changed,proof));
   const result=await env.DB.batch(changes);
-  return result[0].meta.changes?json({ok:true}):json({error:'账号已更新，请刷新'},409);
+  if(result[0].meta.changes)return json({ok:true});
+  const orphan=categoryArgs.length && await env.DB.prepare(orphaned+' LIMIT 1').bind(...categoryArgs).first();
+  return orphan?json({error:'移除品类会使 SKU '+orphan.sku+' 缺少供应商，请先为相关 SKU 指定供应商'},422):json({error:'账号已更新，请刷新'},409);
  }
  if(path==='/api/supplier-tasks'&&method==='GET'){
   const tasks=(await env.DB.prepare(u.role==='supplier'?"SELECT t.*,a.name AS supplier_name FROM supplier_tasks t JOIN supplier_accounts a ON a.id=t.supplier_id WHERE supplier_id=? AND t.status NOT IN ('待放行','已撤回') ORDER BY t.created_at DESC":'SELECT t.*,a.name AS supplier_name FROM supplier_tasks t JOIN supplier_accounts a ON a.id=t.supplier_id ORDER BY t.created_at DESC').bind(...(u.role==='supplier'?[u.supplierId]:[])).all()).results||[];
@@ -333,7 +352,18 @@ async function supplierCatalogApi(req,env,u,url,state){
   if(u.role!=='admin')return json({error:'仅管理员可以修改 SKU 绑定'},403);
   const b=await req.json(),sku=String(b.sku||''),id=String(b.supplierId||''),version=Number(b.version),stamp=new Date().toISOString();
   if(!(state.skus||[]).some(s=>s.sku===sku)||!Number.isInteger(version)||version<0)return json({error:'SKU 或版本无效'},422);
-  if(!id){if(version===0)return json({ok:true});const guard='EXISTS(SELECT 1 FROM supplier_sku_bindings WHERE sku=? AND version=?)';const r=await env.DB.batch([supplierEvent(env,u,sku,'恢复SKU默认供应商','按品类继承',stamp,guard,[sku,version]),env.DB.prepare('DELETE FROM supplier_sku_bindings WHERE sku=? AND version=?').bind(sku,version)]);return r[1].meta.changes?json({ok:true}):json({error:'绑定已更新，请刷新'},409);}
+  if(!id){
+    const fallback=`EXISTS(SELECT 1 FROM app_state s,json_each(s.payload,'$.skus') p
+      JOIN supplier_categories c ON c.category=json_extract(p.value,'$.category')
+      JOIN supplier_accounts a ON a.id=c.supplier_id WHERE s.id=1 AND json_extract(p.value,'$.sku')=?)`;
+    if(!(await env.DB.prepare('SELECT 1 AS ok WHERE '+fallback).bind(sku).first()))
+      return json({error:'此 SKU 的品类没有默认供应商，请先指定供应商'},422);
+    if(version===0)return (await env.DB.prepare('SELECT 1 FROM supplier_sku_bindings WHERE sku=?').bind(sku).first())?json({error:'绑定已更新，请刷新'},409):json({ok:true});
+    const guard='EXISTS(SELECT 1 FROM supplier_sku_bindings WHERE sku=? AND version=?) AND '+fallback;
+    const r=await env.DB.batch([supplierEvent(env,u,sku,'恢复SKU默认供应商','按品类继承',stamp,guard,[sku,version,sku]),
+      env.DB.prepare('DELETE FROM supplier_sku_bindings WHERE sku=? AND version=? AND '+fallback).bind(sku,version,sku)]);
+    return r[1].meta.changes?json({ok:true}):json({error:'绑定已更新，请刷新'},409);
+  }
   const owner=await env.DB.prepare("SELECT id FROM supplier_accounts WHERE id=? AND status='正常'").bind(id).first();if(!owner)return json({error:'请选择启用的供应商'},422);
   const guard='EXISTS(SELECT 1 FROM supplier_sku_bindings WHERE sku=? AND version=? AND updated_at=?)';
   const r=await env.DB.batch([env.DB.prepare('INSERT INTO supplier_sku_bindings(sku,supplier_id,version,updated_at,updated_by) SELECT ?,?,1,?,? WHERE (?=0 AND NOT EXISTS(SELECT 1 FROM supplier_sku_bindings WHERE sku=?)) OR EXISTS(SELECT 1 FROM supplier_sku_bindings WHERE sku=? AND version=?) ON CONFLICT(sku) DO UPDATE SET supplier_id=excluded.supplier_id,version=supplier_sku_bindings.version+1,updated_at=excluded.updated_at,updated_by=excluded.updated_by WHERE supplier_sku_bindings.version=?').bind(sku,id,stamp,u.username,version,sku,sku,version,version),supplierEvent(env,u,sku,'绑定SKU供应商',id,stamp,guard,[sku,version+1,stamp])]);return r[0].meta.changes?json({ok:true}):json({error:'绑定已更新，请刷新'},409);

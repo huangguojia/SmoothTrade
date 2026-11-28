@@ -18,9 +18,13 @@ async function skuDisplayImage(file,maxEdge,maxBytes){
     throw Error('无法生成合适大小的预览图');
   }finally{bitmap?.close();if(canvas){canvas.width=0;canvas.height=0;}}
 }
+function stampImagesForMaintenance(){
+  const allowed=sessionUser?.categories || db.assignedCategories;
+  return allowed.includes('Stamps') ? db.skus.filter(s=>s.category==='Stamps' && s.imageKey) : [];
+}
 async function optimizeStampImages(){
   if(syncing)return toast('数据正在同步，请稍候');
-  const items=db.skus.filter(s=>s.category==='Stamps'&&s.imageKey);
+  const items=stampImagesForMaintenance();
   if(!items.length)return toast('Stamps 暂无产品图片');
   syncing=true;let done=0,before=0,after=0;const failed=[];
   showDrawer('PRODUCT IMAGES','压缩 Stamps 产品图片','<div class="drawer-section"><p id="sku-optimize-progress"></p><p>保留原图，为列表和预览生成轻量图片。请保持页面打开。</p></div>');
@@ -329,7 +333,7 @@ function skuTemplateWorkbook(supplier=false){
     '填写说明',
     supplier?'每行单独提交给运营审核。审核通过后生效，驳回原因见申请记录。':'确认导入后统一保存正式商品。所有行通过校验后整批生效。',
     '每行填写一个 SKU。含前导零的编码请使用文本格式。新增必填 SKU、产品名称、品类、币种和'+priceLabel+'。币种为 USD 或 CNY。',
-    supplier?'供货价为本方向平台供应该 SKU 的单价，审核通过后在商品列表中显示。修改已有 SKU 时编码和币种固定。':'采购价为平台向供应商采购该 SKU 的单价。默认分销价为商品的默认对外分销单价。低库存预警阈值用于库存提醒。',
+    supplier?'供货价为本方向平台供应该 SKU 的单价，审核通过后在商品列表中显示。修改已有 SKU 时编码和币种固定。':'新品按品类绑定默认供应商，请先配置品类供货方。采购价为平台向供应商采购该 SKU 的单价。默认分销价为商品的默认对外分销单价。低库存预警阈值用于库存提醒。',
     '修改已有 SKU 时只填编码和要更新的字段；留空保留现有资料。分类可用顿号、逗号或分号分隔。',
     '每行可插入一张 JPG、PNG 或 WEBP 主图。支持 Excel / WPS 单元格内图片。浮动图片左上角须位于对应行的“产品图片”列。',
     '每批最多 2000 行，文件及图片总量分别不超过 1 GB。单图不超过 100 MB，超过 5 MB 自动压缩。CSV 和旧 XLS 仅用于文字数据。',

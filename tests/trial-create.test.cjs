@@ -5,7 +5,7 @@ vm.runInContext(worker.split('export default {')[0].replace('__HTML__','""').rep
 vm.runInContext('normalizeState=s=>s;publicState=s=>s;',c);
 const id='12345678-1234-4321-8765-123456789012';
 let state={customers:[{id:'C1',name:'Hugo',status:'正常',visibleCategories:['Test']}],orders:[{orderNo:'SO-TEST',distributor:'Hugo',creationRequestId:id}],skus:[{sku:'A',category:'Test',currency:'USD'}]};
-const env={DB:{prepare(){return {async first(){return {payload:JSON.stringify(state),version:10}}}}}};
+const env={DB:{prepare(){return {bind(){return this},async all(){return {results:[]}},async first(){return {payload:JSON.stringify(state),version:10}}}}}};
 (async()=>{
 const user={role:'distributor',distributorId:'C1'};
 const replay=await c.performOrderCollectionAction(env,user,'create',{requestId:id});

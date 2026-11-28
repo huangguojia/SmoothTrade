@@ -630,9 +630,8 @@ let currentRole = "distributor",
   dateStart = initialRange.start,
   dateEnd = initialRange.end,
   skuSearch = "",
-  skuSpecFilter = "",
   skuClassFilter = "",
-  skuSupplierFilter = "", // Empty string selects all suppliers; null selects unbound SKUs.
+  skuSupplierFilter = "",
   skuCatalog = null,
   distOrderFlow = "all",
   distOrderType = "all",
@@ -948,7 +947,7 @@ function skuItems() {
   return managedSkus().filter(
     (s) => (skuSupplierFilter === "" || skuCatalog?.rows?.get(s.sku)?.supplierId === skuSupplierFilter) &&
       (!skuSearch || [s.sku,s.name,s.specType,...(s.classifications||[])].join(' ').toLocaleLowerCase().includes(skuSearch.toLocaleLowerCase())) &&
-      (!skuSpecFilter || (s.specType||'')===skuSpecFilter) && (!skuClassFilter || (s.classifications||[]).includes(skuClassFilter)),
+      (!skuClassFilter || (s.classifications||[]).includes(skuClassFilter)),
   );
 }
 function orderCharges(lines) {
@@ -1564,27 +1563,29 @@ function skuPage() {
     skuCatalog = {source:db, account:sessionUser, rows:null, suppliers:[], error:false};
     loadOperationsSkuStock(skuCatalog);
   }
-  const more = '<button type="button" class="more-menu-item" data-optimize-stamps="1">压缩 Stamps 图片</button>',
+  const more = stampImagesForMaintenance().length ? moreMenu('<button type="button" class="more-menu-item" data-optimize-stamps="1">生成 Stamps 图片缩略图和预览图</button>') : "",
     search = `<label class="sku-search-control">搜索产品<input id="sku-search-input" value="${esc(skuSearch)}" placeholder="SKU / 名称 / 规格 / 分类"></label><button class="action-button secondary" data-search-sku="1">检索</button>${skuFiltersActive() ? '<button class="action-button secondary" data-clear-sku-search="1">清除筛选</button>' : ""}`,
-    actions = `<div class="sku-workspace-actions"><button class="primary-button" data-new-sku="single">＋ 新增 SKU</button>${skuBatchTools('sku')}<button class="action-button" data-sku-review-list>SKU 审核</button>${moreMenu(more)}</div>`;
+    actions = `<div class="sku-workspace-actions"><button class="primary-button" data-new-sku="single">＋ 新增 SKU</button>${skuBatchTools('sku')}<button class="action-button" data-sku-review-list>SKU 审核</button>${more}</div>`;
   return `${opHeader("SKU 管理", "审核供应商提交的商品资料，也可直接新增 SKU。库存为当前供货方的可用数量。", actions, { hideCustomer: true, hideDates: true, actionsInHeading: true, cls: "sku-management-toolbar", filters: skuSupplierControls() + skuAttributeFilters() + search })}${skuResultsPanel()}`;
 }
 function skuFiltersActive() {
-  return currentCategory !== "ALL" || skuSupplierFilter !== "" || !!(skuSearch || skuSpecFilter || skuClassFilter);
+  return currentCategory !== "ALL" || skuSupplierFilter !== "" || !!(skuSearch || skuClassFilter);
 }
 function skuSupplierOptions() {
   const options = skuCatalog.suppliers.map(([id,label]) =>
     `<option value="${esc(id)}" ${skuSupplierFilter===id?'selected':''}>${esc(label)}</option>`);
   if (skuSupplierFilter && !skuCatalog.suppliers.some(([id])=>id===skuSupplierFilter))
     options.push(`<option value="${esc(skuSupplierFilter)}" selected>${skuCatalog.rows?'所选供应商（当前无可见 SKU）':'所选供应商'}</option>`);
-  return `<option value="">${skuSupplierFilter===null?'选择供应商':'全部供应商'}</option>` + options.join("");
+  return `<option value="">全部供应商</option>` + options.join("");
 }
 function skuSupplierControls() {
-  return `<label>供应商<select id="sku-supplier-filter" ${skuCatalog.rows?'':'disabled'}>${skuSupplierOptions()}</select></label><label class="sku-unbound-control"><input type="checkbox" id="sku-unbound-only" ${skuSupplierFilter===null?'checked':''}>只看未绑定 SKU</label>`;
+  return `<label>供应商<select id="sku-supplier-filter" ${skuCatalog.rows?'':'disabled'}>${skuSupplierOptions()}</select></label>`;
 }
 function skuResultsPanel() {
   const items = skuItems(), selected = items.filter(s=>selectedSkus.has(s.sku)).length;
   const unknown = skuCatalog.error ? "读取失败" : skuCatalog.rows ? "待刷新" : "…";
+  const unbound = items.filter(s=>skuCatalog.rows?.get(s.sku)?.supplierId===null).length;
+  const bindingWarning = unbound ? ` · 供应商绑定异常 ${unbound} 个` : "";
   const pendingFilter = skuSupplierFilter !== "" && !skuCatalog.rows;
   const loadingMessage = skuCatalog.error ? "供应商归属读取失败" : "正在读取供应商归属…";
   let empty = "";
@@ -1599,7 +1600,7 @@ function skuResultsPanel() {
   }
   return panel(
     "产品数据表",
-    pendingFilter ? loadingMessage : `${items.length} 个当前可见 SKU${skuSearch ? ` · 检索：${esc(skuSearch)}` : ""} · 已选择 ${selected} 个`,
+    pendingFilter ? loadingMessage : `${items.length} 个当前可见 SKU${skuSearch ? ` · 检索：${esc(skuSearch)}` : ""} · 已选择 ${selected} 个${bindingWarning}`,
     table(
       [
         `<label class="table-check"><input type="checkbox" data-select-all-skus="1" ${items.length && selected === items.length ? "checked" : ""}><span>全选</span></label>`,
@@ -1626,7 +1627,7 @@ function skuResultsPanel() {
           `<div class="sku-class-tags">${(s.classifications||[]).map(x=>`<span>${esc(x)}</span>`).join('')||'—'}</div>`,
           s.currency,
           money(s.channel1, s.currency),
-          esc(product?.supplierId === null ? "未绑定" : product?.supplierName || unknown),
+          product?.supplierId === null ? '<span class="status red" title="请管理员在供应商管理中修复绑定">供应商绑定异常</span>' : esc(product?.supplierName || unknown),
           money(s.customerPrice, s.currency),
           product ? (product.availableQty ?? "—") : unknown,
           `<div class="inline-actions"><button class="action-button" data-edit-sku="${esc(s.sku)}">编辑</button><button class="action-button danger" data-delete-sku="${esc(s.sku)}">删除</button></div>`,
@@ -5613,7 +5614,7 @@ function openNewSku(mode = "single") {
   showDrawer(
     "CREATE SKU",
     "新增单个 SKU",
-    `<div class="drawer-section"><p class="drawer-help">SKU 编码保存后不可修改，且不能与现有 SKU 重复。</p></div><label>SKU 编码<input id="new-sku-code" placeholder="例如：GB-NEW01"></label><label>产品名称<input id="new-sku-name" placeholder="请输入产品名称"></label><div class="payment-amounts"><label>品类<select id="new-sku-category">${db.assignedCategories.map((c) => `<option>${esc(c)}</option>`).join("")}</select></label><label>币种<select id="new-sku-currency"><option>USD</option><option>CNY</option></select></label></div>${skuAttributeInputs("new")}<div class="fee-inputs"><label>采购价<input id="new-sku-channel1" type="number" min="0" step="0.01" value="0"></label><label>默认分销价<input id="new-sku-price" type="number" min="0" step="0.01" value="0"></label></div><label>低库存预警阈值<input id="new-sku-low" type="number" min="0" step="1" value="0"></label><label>新增原因<textarea id="new-sku-reason" placeholder="必填"></textarea></label><div class="drawer-actions one"><button class="approve" data-save-new-skus="single">保存新 SKU</button></div>`,
+    `<div class="drawer-section"><p class="drawer-help">新品按品类绑定默认供应商。请先确认该品类已配置供货方。SKU 编码保存后不可修改。</p></div><label>SKU 编码<input id="new-sku-code" placeholder="例如：GB-NEW01"></label><label>产品名称<input id="new-sku-name" placeholder="请输入产品名称"></label><div class="payment-amounts"><label>品类<select id="new-sku-category">${db.assignedCategories.map((c) => `<option>${esc(c)}</option>`).join("")}</select></label><label>币种<select id="new-sku-currency"><option>USD</option><option>CNY</option></select></label></div>${skuAttributeInputs("new")}<div class="fee-inputs"><label>采购价<input id="new-sku-channel1" type="number" min="0" step="0.01" value="0"></label><label>默认分销价<input id="new-sku-price" type="number" min="0" step="0.01" value="0"></label></div><label>低库存预警阈值<input id="new-sku-low" type="number" min="0" step="1" value="0"></label><label>新增原因<textarea id="new-sku-reason" placeholder="必填"></textarea></label><div class="drawer-actions one"><button class="approve" data-save-new-skus="single">保存新 SKU</button></div>`,
   );
 }
 async function saveNewSkus() {
@@ -7019,7 +7020,7 @@ byId("workspace-content").addEventListener("click", (e) => {
     return renderRole("operations", 3);
   }
   if (e.target.closest("[data-clear-sku-search]")) {
-    skuSearch = "";skuSpecFilter="";skuClassFilter="";skuSupplierFilter="";currentCategory="ALL";
+    skuSearch = "";skuClassFilter="";skuSupplierFilter="";currentCategory="ALL";
     return renderRole("operations", 3);
   }
   const add = e.target.closest("[data-new-sku]");
@@ -7702,8 +7703,8 @@ function skuAttributeInputs(prefix,s={}){
   return `<div class="payment-amounts"><label>规格类型<input id="${prefix}-sku-spec-type" maxlength="80" list="sku-spec-suggestions" value="${esc(s.specType||'')}" placeholder="例如：单枚、整版、卷筒"></label><label>分类（可多个）<input id="${prefix}-sku-classifications" maxlength="410" list="sku-class-suggestions" value="${esc((s.classifications||[]).join('、'))}" placeholder="例如：节日、纪念"></label></div><datalist id="sku-spec-suggestions">${specs.map(x=>`<option value="${esc(x)}"></option>`).join('')}</datalist><datalist id="sku-class-suggestions">${labels.map(x=>`<option value="${esc(x)}"></option>`).join('')}</datalist><p class="drawer-help">分类用顿号、逗号或分号分隔，最多 10 个；留空保存可清空。品类仍决定权限和费用；需要独立价格、库存的规格请分别建立 SKU。</p>`;
 }
 function skuAttributeFilters(){
-  const products=managedSkus(),specs=[...new Set([...products.map(s=>s.specType).filter(Boolean),...(skuSpecFilter?[skuSpecFilter]:[])])].sort(),labels=[...new Set([...products.flatMap(s=>s.classifications||[]),...(skuClassFilter?[skuClassFilter]:[])])].sort();
-  return `<label>规格类型<select id="sku-spec-filter"><option value="">全部规格</option>${specs.map(x=>`<option value="${esc(x)}" ${skuSpecFilter===x?'selected':''}>${esc(x)}</option>`).join('')}</select></label><label>分类<select id="sku-class-filter"><option value="">全部分类</option>${labels.map(x=>`<option value="${esc(x)}" ${skuClassFilter===x?'selected':''}>${esc(x)}</option>`).join('')}</select></label>`;
+  const labels=[...new Set([...managedSkus().flatMap(s=>s.classifications||[]),...(skuClassFilter?[skuClassFilter]:[])])].sort();
+  return `<label>分类<select id="sku-class-filter"><option value="">全部分类</option>${labels.map(x=>`<option value="${esc(x)}" ${skuClassFilter===x?'selected':''}>${esc(x)}</option>`).join('')}</select></label>`;
 }
 async function saveSingleSkuRecord(row,message){
   if(syncing)return toast('数据正在同步，请稍候');syncing=true;
@@ -7715,8 +7716,6 @@ document.addEventListener('change',e=>{
   if(currentRole!=='operations'||currentPage!==3)return;
   switch(e.target.id){
     case 'sku-supplier-filter': skuSupplierFilter=e.target.value;break;
-    case 'sku-unbound-only': skuSupplierFilter=e.target.checked?null:'';break;
-    case 'sku-spec-filter': skuSpecFilter=e.target.value;break;
     case 'sku-class-filter': skuClassFilter=e.target.value;break;
     default:return;
   }

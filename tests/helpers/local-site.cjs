@@ -82,9 +82,9 @@ async function runLocalSite(trade) {
     fs.rmSync(root, {recursive:true,force:true,maxRetries:4,retryDelay:100});
   }
 }
-async function createWarehouse(origin, admin, password) {
+async function createWarehouse(origin, admin, password, categories=[]) {
   const username = 'sup.warehouse.test';
-  const {id}=await admin('suppliers',{name:'公司自营仓',username,password,supplierType:'self_operated'});
+  const {id}=await admin('suppliers',{name:'公司自营仓',username,password,supplierType:'self_operated',categories});
   await admin('suppliers/'+id+'/legacy-stock',{});
   return signIn(origin,username,password);
 }

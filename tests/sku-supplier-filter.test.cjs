@@ -27,10 +27,10 @@ const select = {focus(){}}, search = {value:''}, results = {};
 let grid, caption, deletion;
 const context = vm.createContext({
   currentRole:'operations', currentPage:3, currentCategory:'ALL', sessionUser:{username:'ops'},
-  skuSupplierFilter:'', skuSearch:'', skuSpecFilter:'', skuClassFilter:'', skuCatalog:null,
+  skuSupplierFilter:'', skuSearch:'', skuClassFilter:'', skuCatalog:null,
   selectedSkus:new Set(), db, esc:String, money:String, skuProductCell:s=>s.name,
-  skuBatchTools:()=>'', moreMenu:()=>'', skuAttributeFilters:()=>'',
-  opHeader:(_t,_d,_a,o)=>o.filters, emptyState:(title,hint)=>title+hint,
+  skuBatchTools:()=>'', moreMenu:html=>html,
+  opHeader:(_t,_d,a,o)=>a+o.filters, emptyState:(title,hint)=>title+hint,
   table:(headers, rows, _cls, empty)=>{grid={headers,rows,empty};return '';},
   panel:(_title, sub)=>{caption=sub;return sub;},
   byId:id=>({
@@ -47,6 +47,9 @@ const context = vm.createContext({
 });
 const run = s=>vm.runInContext(s,context);
 run(between('function managedSkus()', 'function orderCharges'));
+run(between('function skuAttributeFilters()', 'async function saveSingleSkuRecord'));
+const imageImport=fs.readFileSync('src/sku-import.js','utf8');
+run(imageImport.slice(imageImport.indexOf('function stampImagesForMaintenance'),imageImport.indexOf('async function optimizeStampImages')));
 run(between('function skuPage()', 'function purchaseGroups()'));
 const reviews = fs.readFileSync('src/sku-reviews.js','utf8');
 run(reviews.slice(reviews.indexOf('async function loadOperationsSkuStock'),reviews.indexOf('async function openSkuProposal')));
@@ -59,16 +62,25 @@ const click = selector=>workspaceEvents.click({target:{closest:s=>s===selector}}
 const tick = ()=>new Promise(setImmediate);
 
 (async()=>{
-  context.skuPage();
-  change('sku-unbound-only','',true);
-  assert.deepEqual(codes(),[]);
-  assert.match(caption,/正在读取/);
+  const page=context.skuPage();
+  assert.doesNotMatch(page,/sku-unbound-only|sku-spec-filter|data-optimize-stamps/);
+  assert.match(page,/sku-class-filter/);
   assert.equal(requests.length,1);
   requests.shift().resolve({products});
   await tick();
-  assert.deepEqual(codes(),['FREE']);
-  assert.match(caption,/1 个当前可见 SKU/);
-  assert.equal(grid.rows[0][grid.headers.indexOf('供应商')],'未绑定');
+  assert.equal(grid.rows.length,5);
+  assert.match(caption,/供应商绑定异常 1 个/);
+  assert.match(grid.rows[3][grid.headers.indexOf('供应商')],/供应商绑定异常/);
+  assert.equal(grid.rows[4][grid.headers.indexOf('供应商')],'待刷新');
+  const stamps={sku:'STAMP',category:'Stamps',imageKey:'photo'};
+  db.skus.push(stamps);
+  assert.doesNotMatch(context.skuPage(),/data-optimize-stamps/);
+  db.assignedCategories.push('Stamps');
+  assert.match(context.skuPage(),/data-optimize-stamps/);
+  context.sessionUser.categories=['Paper'];
+  assert.doesNotMatch(context.skuPage(),/data-optimize-stamps/);
+  delete context.sessionUser.categories;
+  db.skus.pop();db.assignedCategories.pop();
   assert.match(select.innerHTML,/同名供应商（A）/);
   assert.match(select.innerHTML,/同名供应商（B）/);
 
@@ -78,8 +90,7 @@ const tick = ()=>new Promise(setImmediate);
   assert.equal(context.skuSearch,'card');
   assert.deepEqual(codes(),['CARD-A']);
   assert.equal(grid.rows[0][grid.headers.indexOf('库存')],0);
-  assert.doesNotMatch(context.skuSupplierControls(),/id="sku-unbound-only" checked/);
-  change('sku-spec-filter','Sheet');
+  assert(grid.headers.includes('规格类型'));
   change('sku-class-filter','Wholesale');
   assert.deepEqual(codes(),[]);
   assert.match(grid.empty,/没有符合筛选条件的 SKU/);
@@ -92,14 +103,9 @@ const tick = ()=>new Promise(setImmediate);
   assert.match(caption,/已选择 1 个/);
   click('[data-delete-selected-skus]');
   assert.deepEqual(deletion,['CARD-A']);
-  change('sku-unbound-only','',true);
-  assert.deepEqual(codes(),[]); // The keyword and category survive the switch.
-  search.value='free';
-  workspaceEvents.keydown({target:{id:'sku-search-input',value:'free'},key:'Enter',preventDefault(){}});
-  assert.deepEqual(codes(),['FREE']);
-  change('sku-unbound-only','',false);
-  assert.equal(context.skuSupplierFilter,'');
-  assert.deepEqual(codes(),['FREE']);
+  change('sku-supplier-filter','');
+  assert.equal(context.skuSearch,'card');
+  assert.deepEqual(codes(),['CARD-A','CARD-B']);
   click('[data-clear-sku-search]');
   assert.equal(context.skuFiltersActive(),false);
   assert.deepEqual(codes(),['CARD-A','CARD-B','BOX-A','FREE','UNKNOWN']);
@@ -122,7 +128,7 @@ const tick = ()=>new Promise(setImmediate);
 
   context.db={...db};
   context.skuPage();
-  change('sku-unbound-only','',true);
+  change('sku-supplier-filter','B');
   requests.shift().reject(new Error('offline'));
   await tick();
   assert.deepEqual(errors,['offline']);
@@ -132,6 +138,6 @@ const tick = ()=>new Promise(setImmediate);
   context.skuPage();
   requests.shift().resolve({products});
   await tick();
-  assert.deepEqual(codes(),['FREE']);
+  assert.deepEqual(codes(),['CARD-B']);
   console.log('PASS supplier/ownership filters, combined search, visible selection, refresh, failure and retry');
 })().catch(error=>{console.error(error);process.exitCode=1;});

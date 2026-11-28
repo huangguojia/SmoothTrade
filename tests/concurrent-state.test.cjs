@@ -1,6 +1,7 @@
 const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict'),{test}=require('node:test'),{DatabaseSync}=require('node:sqlite');
 test('normalized storage and concurrent scoped saves preserve unrelated changes and reject stale/unauthorized writes',async()=>{
  const db=new DatabaseSync(':memory:');for(const f of fs.readdirSync('drizzle').filter(f=>f.endsWith('.sql')).sort())db.exec(fs.readFileSync('drizzle/'+f,'utf8'));
+ require('./helpers/sku-owner.cjs')(db,'A');
  const base={categories:['A'],assignedCategories:['A'],skus:Array.from({length:10},(_,i)=>({sku:'SKU'+i,name:'original',category:'A',currency:'USD',channel1:3,customerPrice:10})),customers:[{id:'C1',account:'buyer1',name:'Buyer1',status:'正常',visibleCategories:['A']},{id:'C2',account:'buyer2',name:'Buyer2',status:'正常',visibleCategories:['A']}],systemUsers:[],purchases:[],orders:[],auditLogs:[],priceOverrides:{},categoryMarkups:{},collectionMethodConfig:{}};
  db.prepare("INSERT INTO app_state VALUES(1,?,1,'now','test')").run(JSON.stringify(base));
  const env={DB:{prepare(sql){return {args:[],bind(...a){this.args=a;return this},async first(){return db.prepare(sql).get(...this.args)||null},async all(){return {results:db.prepare(sql).all(...this.args)}},async run(){return {meta:{changes:db.prepare(sql).run(...this.args).changes}}}}}}};

@@ -1099,8 +1099,6 @@ textarea,option{color:var(--ink);font-family:inherit}
 .sku-review-diff td,.sku-review-diff th{padding:7px;overflow-wrap:anywhere}
 #sku-proposal-form,#sku-decision-form{display:grid;gap:10px;margin:12px 0}
 
-.sku-management-toolbar .toolbar-filters label.sku-unbound-control{display:inline-flex;flex-direction:row;align-items:center;gap:7px;min-height:36px;white-space:nowrap;cursor:pointer}
-.sku-management-toolbar .sku-unbound-control input[type="checkbox"]{width:16px;min-width:16px;height:16px;min-height:16px;margin:0;accent-color:var(--brand)}
 .sku-management-toolbar #sku-supplier-filter{max-width:min(260px,100%)}
 .sku-management-toolbar .toolbar-head{flex-wrap:wrap;align-items:center;gap:12px}
 .sku-management-toolbar .toolbar-head .toolbar-actions{margin-left:auto}

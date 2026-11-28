@@ -1,5 +1,7 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict'),{DatabaseSync}=require('node:sqlite');
 const sql=new DatabaseSync(':memory:');sql.exec(fs.readFileSync('drizzle/0000_profitflow_core.sql','utf8'));sql.exec(fs.readFileSync('drizzle/0010_sku_attributes.sql','utf8'));
+for(const file of ['0011_supplier_direct.sql','0012_supplier_sku_bindings.sql'])sql.exec(fs.readFileSync('drizzle/'+file,'utf8'));
+require('./helpers/sku-owner.cjs')(sql,'Stamps');
 const base={skus:[{sku:'A',name:'Stamp',category:'Stamps',currency:'USD',channel1:1,customerPrice:2,lowStock:0,imageKey:'existing'}],categories:['Stamps'],assignedCategories:['Stamps'],customers:[],orders:[{sku:'A',qty:2,priceSnapshot:2}],purchases:[]};
 sql.prepare('INSERT INTO app_state(id,payload,version,updated_at,updated_by) VALUES(1,?,1,?,?)').run(JSON.stringify(base),'now','test');
 let conflict=false;

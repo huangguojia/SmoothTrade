@@ -1406,7 +1406,6 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 含主图	With product image	Con imagen
 未提交	Not submitted	Sin enviar
 正在提交	Submitting	Enviando
-只看未绑定 SKU	Unbound SKUs only	Solo SKU sin asignar
 清除筛选	Clear filters	Borrar filtros
 选择供应商	Select a supplier	Seleccionar proveedor
 所选供应商（当前无可见 SKU）	Selected supplier (no visible SKUs)	Proveedor seleccionado (sin SKU visibles)
@@ -1426,3 +1425,11 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 运营模板的价格列应为「采购价」，请使用运营 SKU 导入模板	Use the operations SKU template with the Purchase price column	Usa la plantilla de SKU de operaciones con la columna Precio de compra
 对应多列，请只保留一列后重新导入	matches multiple columns. Keep one and import again	corresponde a varias columnas. Conserva una y vuelve a importar
 可导入采购价、默认分销价、低库存预警阈值和产品图片。已有 SKU 可只填写需要更新的字段。	Import purchase prices, default distributor prices, low-stock thresholds and product images. For existing SKUs, fill in only the fields to update.	Importa precios de compra, precios predeterminados del distribuidor, umbrales de stock bajo e imágenes. Para los SKU existentes, rellena solo los campos que quieras actualizar.
+生成 Stamps 图片缩略图和预览图	Generate Stamps thumbnails and previews	Generar miniaturas y vistas previas de Stamps
+供应商绑定异常	Missing supplier assignment	Falta la asignación de proveedor
+请管理员在供应商管理中修复绑定	Ask an administrator to fix the assignment in Supplier management	Solicita a un administrador que corrija la asignación en Gestión de proveedores
+新品按品类绑定默认供应商。请先确认该品类已配置供货方。SKU 编码保存后不可修改。	New SKUs inherit the category supplier. Set up the category supplier first. SKU codes are fixed once saved.	Los SKU nuevos heredan el proveedor de su categoría. Configúralo primero. El código SKU queda fijo al guardar.
+缺少供应商绑定，请管理员配置品类默认供应商或指定 SKU 供应商	has no supplier. Ask an administrator to set a category default or assign a supplier to the SKU	no tiene proveedor. Solicita a un administrador que asigne un proveedor a la categoría o al SKU
+此 SKU 的品类没有默认供应商，请先指定供应商	This SKU has no category supplier. Assign a supplier first.	Este SKU no tiene proveedor de categoría. Asigna primero un proveedor.
+移除品类会使 SKU	Removing the category would leave SKU	Quitar la categoría dejaría el SKU
+缺少供应商，请先为相关 SKU 指定供应商	without a supplier. Assign suppliers to the affected SKUs first.	sin proveedor. Asigna primero proveedores a los SKU afectados.

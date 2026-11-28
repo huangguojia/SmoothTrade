@@ -101,7 +101,6 @@ async function verifyArchivedRefunds(root,finance,buyer,source,target) {
 
 async function run(origin,password,root) {
   const [admin,ops,buyer,finance] = await Promise.all(['admin','operations','distributor','finance'].map(u=>signIn(origin,u,password)));
-  const warehouse = await createWarehouse(origin,admin,password);
   const {state} = await admin('state'), customer=state.customers[0];
   const categories=['仓库','直发'], sku='WH', other='DIRECT', date=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'});
   const address={recipientName:'Test Buyer',address1:'3 Test St',city:'Test Town',state:'CA',postalCode:'90001',country:'US'};
@@ -114,6 +113,7 @@ async function run(origin,password,root) {
   const expected=Object.fromEntries(['allowCod','codLimit','codOutstandingLimit','codShortfallCreditLimit','riskLevel','codEffectiveDate','codApprovalReason'].map(k=>[k,customer[k]??null]));
   await admin('customers/'+customer.id+'/cod-settings',{expected,reason:'验收担保与取消',settings:{...expected,allowCod:true,codLimit:1000,codOutstandingLimit:2000,codShortfallCreditLimit:1000,riskLevel:'正常',codEffectiveDate:date,allowedCollectionMethods:['PayPal']}});
   await admin('suppliers',{name:'Test Supplier',username:'sup.warehouse',password,categories:['直发']});
+  const warehouse=await createWarehouse(origin,admin,password,['仓库']);
   await ops('skus/import',{rows:[sku,other].map((code,i)=>({sku:code,name:code,category:categories[i],currency:'USD',channel1:4,customerPrice:10,expected:null}))});
   async function restock(poNo,qty) {
     return warehouse('state/changes',{changes:[{field:'purchases',key:poNo,before:[],after:[{poNo,sku,qty,receivedQty:qty,damagedQty:0,price:4,status:'已入库',currency:'USD',date}]}],auditLogs:[]});
@@ -146,7 +146,7 @@ async function run(origin,password,root) {
   await ops(action(a,'review_order'),{approved:false,operation:0,logistics:0,note:'请换成本仓商品'});
   assert.equal((await read(a)).reviewNote,'请换成本仓商品');
   const corrected=line(await buyer(action(a,'update_rejected'),{...address,items:[{sku,qty:3}],cod:true,collectionMethod:'PayPal',collectionAmount:60}),a);
-  assert.deepEqual([corrected.fulfillmentMode,corrected.paymentStatus,corrected.paymentProofKey],['warehouse','审核中',original]);
+  assert.deepEqual([corrected.fulfillmentMode,corrected.paymentStatus,corrected.paymentProofKey],['supplier','审核中',original]);
   await review(a,{confirmPayment:true,paid:60});
   assert.equal((await read(a)).fulfillmentStatus,'待采购');
   await ops(action(a,'shipment'),shipment,409);

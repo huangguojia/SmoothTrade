@@ -1016,12 +1016,36 @@ function publicState(state, u) {
   }
   return out;
 }
+// Check the effective owner inside the same statement that publishes SKUs or accepts an order.
+const missingSkuOwnerSql = `SELECT json_extract(p.value,'$.sku') AS sku FROM json_each(?) p
+  WHERE NOT EXISTS (SELECT 1 FROM supplier_accounts a WHERE a.id=COALESCE(
+    (SELECT supplier_id FROM supplier_sku_bindings WHERE sku=json_extract(p.value,'$.sku')),
+    (SELECT supplier_id FROM supplier_categories WHERE category=json_extract(p.value,'$.category'))))`;
+function skuOwnerGuard(products) {
+  const pairs=new Map(products.map(p=>[p.sku,p.category]));
+  const args=pairs.size?[JSON.stringify(Array.from(pairs,([sku,category])=>({sku,category})))]:[];
+  return {args,sql:args.length?' AND NOT EXISTS ('+missingSkuOwnerSql+')':''};
+}
+async function missingSkuOwnerError(env,guard) {
+  if(!guard.args.length)return '';
+  const row=await env.DB.prepare(missingSkuOwnerSql+' LIMIT 1').bind(...guard.args).first();
+  return row?'SKU '+row.sku+' 缺少供应商绑定，请管理员配置品类默认供应商或指定 SKU 供应商':'';
+}
+async function buyerCatalogState(env,state,u) {
+  const view=publicState(state,u);
+  if(u.role!=='distributor'||!view.skus.length)return view;
+  const guard=skuOwnerGuard(view.skus);
+  const rows=(await env.DB.prepare(missingSkuOwnerSql).bind(...guard.args).all()).results;
+  const missing=new Set(rows.map(p=>p.sku));
+  view.skus=view.skus.filter(p=>!missing.has(p.sku));
+  return view;
+}
 async function orderResponseState(env,state,u) {
   if (u.role!=='distributor') return publicState(state,u);
   // Action responses must carry the same archived links as a fresh GET. Only enrich the response copy.
   const snapshot={...state,orders:(state.orders || []).map(o=>({...o}))};
   await loadCancellationEvidence(env,snapshot);
-  return publicState(snapshot,u);
+  return buyerCatalogState(env,snapshot,u);
 }
 function equal(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
@@ -2191,7 +2215,7 @@ async function performOrderCollectionAction(env, u, action, body) {
       return { error: e.message, status: 422 };
     }
     if (!incoming.length) return { error: "没有可导入的订单", status: 422 };
-    const refs = new Set(),
+    const refs = new Set(), orderProducts = [],
       created = [],
       stamp = new Date().toLocaleString("sv-SE", {
         timeZone: "Asia/Shanghai",
@@ -2244,6 +2268,7 @@ async function performOrderCollectionAction(env, u, action, body) {
         const expected = body.expectedPrices?.[item.sku];
         if (action === "create" && expected && (Number(expected.price) !== serverEffectivePrice(state,customer.name,item.sku) || expected.currency !== (sku.currency || "USD")))
           return {error:`SKU ${item.sku} 的价格或币种已更新，请刷新商品价格后重新确认订单`,status:409};
+        orderProducts.push(sku);
         skuSeen.add(item.sku);
       }
       if (order.referenceNo) {
@@ -2374,14 +2399,19 @@ async function performOrderCollectionAction(env, u, action, body) {
     ].slice(0, 1000);
     const now=new Date().toISOString(),writer=u.username+':create:'+crypto.randomUUID();
     const guard=' WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)';
-    const statements=[env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?').bind(JSON.stringify(state),now,writer,row.version)];
+    const ownership=skuOwnerGuard(orderProducts);
+    const statements=[env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?'+ownership.sql).bind(JSON.stringify(state),now,writer,row.version,...ownership.args)];
     for(const entry of created){
       const head=state.orders.find(x=>x.orderNo===entry.orderNo);
       for(const eventAction of [action==='import'?'import_order':'create_order',...(head.paymentProofKey?['submit_payment']:[])])statements.push(env.DB.prepare('INSERT INTO order_events(order_no,action,username,role,occurred_at,before_state,after_state,detail) SELECT ?,?,?,?,?,?,?,?'+guard).bind(entry.orderNo,eventAction,u.username,u.role,now,'{}',orderEventSnapshot(head),eventAction==='submit_payment'?JSON.stringify({proof:head.paymentProofKey,amount:head.paidAmount,reference:head.paymentReference}):`${entry.items} 条 SKU 明细`,row.version+1,writer));
     }
     statements.push(env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,?'+guard).bind(now,u.username,u.role,label,created.map(x=>x.orderNo).join(','),detail,row.version+1,writer));
     const result=await env.DB.batch(statements);
-    if(!result[0]?.meta?.changes)continue;
+    if(!result[0]?.meta?.changes){
+      const error=await missingSkuOwnerError(env,ownership);
+      if(error)return {error,status:422};
+      continue;
+    }
     return {
       ok: true,
       version: row.version + 1,
@@ -3547,6 +3577,7 @@ async function performRejectedOrderAction(env, u, orderNo, action, body) {
       timeZone: "Asia/Shanghai",
       hour12: false,
     });
+    const orderProducts=[];
     let detail, label;
     if (action === "delete_rejected") {
       state.orders = state.orders.filter((x) => x.orderNo !== orderNo);
@@ -3575,6 +3606,7 @@ async function performRejectedOrderAction(env, u, orderNo, action, body) {
       for(const item of items){
         const sku=state.skus.find(s=>s.sku===item.sku);
         if(!sku||!customer.visibleCategories?.includes(sku.category))return {error:'商品不可采购',status:422};
+        orderProducts.push(sku);
         const unit=serverEffectivePrice(state,customer.name,sku.sku);
         const original = lines.find(x => x.sku === item.sku);
         const line = {...(original || o),sku:sku.sku,qty:item.qty,sourceCurrency:sku.currency||'USD',sourceUnitPrice:unit,paymentDue:0};
@@ -3657,17 +3689,22 @@ async function performRejectedOrderAction(env, u, orderNo, action, body) {
       action === "delete_rejected"
         ? JSON.stringify({ deleted: true })
         : orderEventSnapshot(lines[0]);
+    const ownership=skuOwnerGuard(orderProducts);
     const result = await env.DB.prepare(
-      "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?",
+      "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?"+ownership.sql,
     )
       .bind(
         JSON.stringify(state),
         new Date().toISOString(),
         u.username,
-        row.version,
+        row.version,...ownership.args,
       )
       .run();
-    if (!result.meta.changes) continue;
+    if (!result.meta.changes){
+      const error=await missingSkuOwnerError(env,ownership);
+      if(error)return {error,status:422};
+      continue;
+    }
     const now = new Date().toISOString();
     await env.DB.batch([
       env.DB.prepare(
@@ -4041,13 +4078,17 @@ async function importSkuApi(req,env,u){
       if(!stored){stored=true;for(const image of uploads.values())if(image.file)await env.FILES.put(image.key,image.file.stream(),{httpMetadata:{contentType:image.type},customMetadata:{originalName:image.name}});}
       const stamp=new Date().toISOString(),writer=u.username+':sku-import:'+crypto.randomUUID();
       const attributes=rows.map(r=>{const s=state.skus.find(x=>x.sku===(r.expected?.sku??String(r.sku).trim().toUpperCase()));return {sku:s.sku,specType:s.specType||'',classifications:s.classifications||[]};});
+      const imported=new Set(attributes.map(a=>a.sku));
+      const ownership=skuOwnerGuard(state.skus.filter(p=>imported.has(p.sku)));
       const detail=JSON.stringify({...result,skus:rows.map(r=>r.sku),attributes,reasons:rows.map(r=>String(r.reason||'').slice(0,500)),images:[...uploads.values()].map(x=>({key:x.key,name:x.name}))});
       const writes=await env.DB.batch([
-        env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?').bind(JSON.stringify(state),stamp,writer,row.version),
+        env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?'+ownership.sql).bind(JSON.stringify(state),stamp,writer,row.version,...ownership.args),
         env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)').bind(stamp,u.username,u.role,rows.length===1?'保存SKU资料':'批量导入SKU及图片','SKU',detail,row.version+1,writer),
         env.DB.prepare("INSERT INTO sku_attributes(sku,spec_type,classifications,updated_at,updated_by) SELECT json_extract(value,'$.sku'),json_extract(value,'$.specType'),json_extract(value,'$.classifications'),?,? FROM json_each(?) WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?) ON CONFLICT(sku) DO UPDATE SET spec_type=excluded.spec_type,classifications=excluded.classifications,updated_at=excluded.updated_at,updated_by=excluded.updated_by").bind(stamp,u.username,JSON.stringify(attributes),row.version+1,writer)
       ]);
       if(writes[0]?.meta?.changes)return json({ok:true,...result,state:publicState(state,u),version:row.version+1});
+      const error=await missingSkuOwnerError(env,ownership);
+      if(error)throw Error(error);
     }
     await cleanup();return json({error:'数据正在更新，请重新导入'},409);
   }catch(error){await cleanup();return json({error:error.message||'导入失败，请重试'},422);}
@@ -4671,7 +4712,7 @@ async function api(req, env, url, ctx) {
     return json(
       row
         ? {
-            state: u.role === 'supplier' ? await supplierStockState(env,state,u) : publicState(state,u),
+            state: u.role === 'supplier' ? await supplierStockState(env,state,u) : await buyerCatalogState(env,state,u),
             version: row.version,
             updatedAt: row.updatedAt,
             updatedBy: row.updatedBy,
@@ -4794,19 +4835,26 @@ async function api(req, env, url, ctx) {
       return json({ error: "当前角色无权修改这些数据" }, 403);
     const now = new Date().toISOString(),
       payload = JSON.stringify(next);
+    const previousSkus=new Map((oldState?.skus||[]).map(p=>[p.sku,p]));
+    const previousQuantities=new Map((oldState?.orders||[]).map(o=>[JSON.stringify([o.orderNo,o.sku]),Number(o.qty)]));
+    const newOrderSkus=new Set((next.orders||[]).filter(o=>Number(o.qty)>(previousQuantities.get(JSON.stringify([o.orderNo,o.sku]))??0)).map(o=>o.sku));
+    const ownership=skuOwnerGuard((next.skus||[]).filter(p=>newOrderSkus.has(p.sku)||!equal(previousSkus.get(p.sku),p)));
     if (row) {
       const result = await env.DB.prepare(
-        "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?",
+        "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?"+ownership.sql,
       )
-        .bind(payload, now, u.username, row.version)
+        .bind(payload, now, u.username, row.version,...ownership.args)
         .run();
-      if (!result.meta.changes){if(scoped)continue;return json({ error: "并发更新冲突", code: "VERSION_CONFLICT" }, 409);}
-    } else
-      await env.DB.prepare(
-        "INSERT INTO app_state(id,payload,version,updated_at,updated_by) VALUES(1,?,1,?,?)",
-      )
-        .bind(payload, now, u.username)
-        .run();
+      if (!result.meta.changes){
+        const error=await missingSkuOwnerError(env,ownership);
+        if(error)return json({error},422);
+        if(scoped)continue;return json({ error: "并发更新冲突", code: "VERSION_CONFLICT" }, 409);}
+    } else {
+      const result=await env.DB.prepare(
+        "INSERT INTO app_state(id,payload,version,updated_at,updated_by) SELECT 1,?,1,?,? WHERE 1"+ownership.sql,
+      ).bind(payload,now,u.username,...ownership.args).run();
+      if(!result.meta.changes)return json({error:await missingSkuOwnerError(env,ownership)||'数据已更新，请刷新'},422);
+    }
     await audit(
       env,
       u,

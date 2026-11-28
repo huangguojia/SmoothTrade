@@ -1,11 +1,13 @@
 const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict'),{DatabaseSync}=require('node:sqlite');
-const db=new DatabaseSync(':memory:');for(const f of ['0000_profitflow_core.sql','0002_order_events.sql','0008_order_fx.sql','0011_supplier_direct.sql','0012_supplier_sku_bindings.sql'])db.exec(fs.readFileSync('drizzle/'+f,'utf8'));
+const db=new DatabaseSync(':memory:');for(const f of ['0000_profitflow_core.sql','0002_order_events.sql','0008_order_fx.sql','0011_supplier_direct.sql','0012_supplier_sku_bindings.sql','0013_supplier_finance.sql','0014_supplier_prices.sql'])db.exec(fs.readFileSync('drizzle/'+f,'utf8'));
+require('./helpers/sku-owner.cjs')(db,'A');
 const base={categories:['A'],assignedCategories:['A'],skus:[{sku:'A1',category:'A',currency:'USD',channel1:3,customerPrice:10}],customers:[{id:'C',account:'buyer',name:'Buyer',status:'正常',visibleCategories:['A'],allowCod:true,codLimit:1000,codOutstandingLimit:1000,allowedCollectionMethods:['PayPal']}],systemUsers:[],purchases:[{sku:'A1',qty:100,price:3,status:'已入库'}],auditLogs:[],orders:[],collectionMethodConfig:{PayPal:{rate:0,fixed:0}}};
 db.prepare('INSERT INTO app_state VALUES(1,?,1,?,?)').run(JSON.stringify(base),'now','test');
 db.exec(fs.readFileSync('drizzle/0022_normalized_orders.sql','utf8'));db.exec(fs.readFileSync('drizzle/0023_remove_order_compatibility_copy.sql','utf8'));
 const env={FILES:{head:async()=>({})},DB:{prepare(sql){return {args:[],bind(...a){this.args=a;return this},async first(){return db.prepare(sql).get(...this.args)||null},async all(){return {results:db.prepare(sql).all(...this.args)}},async run(){return {meta:{changes:db.prepare(sql).run(...this.args).changes}}}}},async batch(stmts){db.exec('BEGIN');try{const results=[];for(const s of stmts)results.push(await s.run());db.exec('COMMIT');return results;}catch(e){db.exec('ROLLBACK');throw e;}}}};
 const c={console,Date,Request,Response,URL,AbortSignal,crypto:require('crypto').webcrypto,structuredClone};vm.createContext(c);
 vm.runInContext(fs.readFileSync('shared/finance.js','utf8'),c);
+vm.runInContext(fs.readFileSync('worker/suppliers.js','utf8'),c);
 vm.runInContext(fs.readFileSync('worker/index.js','utf8').split('export default {')[0].replace('__HTML__','""').replace('__CSS__','""').replace('__APP__','""'),c);
 const user={role:'distributor',username:'buyer',distributorId:'C'},ops={role:'operations',username:'ops'},get=()=>JSON.parse(db.prepare('SELECT payload FROM business_state').get().payload);
 const order={date:'2026-11-08',recipientName:'Test',address1:'Road',city:'Town',state:'CA',postalCode:'12345',country:'US',cod:false,items:[{sku:'A1',qty:2}]};
@@ -13,7 +15,7 @@ async function create(n,cod=false,amount=25){const requestId='request-test-0000'
 
 (async()=>{let st=get();st.skus[0].currency='CNY';db.prepare('UPDATE app_state SET payload=?,version=version+1').run(JSON.stringify(st));
 const no=await create(65);let o=get().orders[0];assert.equal(o.fxPending,true);assert.equal(o.distributorPrice,null);assert.equal(o.sourceUnitPrice,10);assert.equal(o.paymentProofs.length,2);assert.equal(o.orderReviewStatus,'待运营审核');
-const review=()=>c.performOrderAction(env,ops,no,'review_order',{approved:true,operation:2,logistics:3});assert.equal((await review()).status,503);assert.equal(get().orders[0].fxLockedAt,undefined);
+const review=()=>c.performOrderAction(env,ops,no,'review_order',{source:'warehouse',approved:true,operation:2,logistics:3});assert.equal((await review()).status,503);assert.equal(get().orders[0].fxLockedAt,undefined);
 const quote={base:'USD',quote:'CNY',rate:5,updatedAt:new Date(Date.now()-7200000).toISOString(),fetchedAt:Date.now()-7200000,validUntil:Date.now()+60000};db.prepare('INSERT INTO fx_rate_cache VALUES(?,?)').run('USD/CNY',JSON.stringify(quote));
 const r=await review();assert(r.ok,JSON.stringify(r));o=get().orders[0];assert.equal(o.orderNo,no);assert.equal(o.distributorPrice,2);assert.equal(o.fxPending,false);assert(o.fxLockedAt);assert.equal(o.paymentStatus,'审核中');
 
@@ -43,7 +45,7 @@ assert.equal(manual.validUntil-Date.parse(manual.confirmedAt),24*3600000);
 assert.equal((await readQuote(finance,pending,confirmation)).status,200);
 assert.equal(audits(pending),1);
 assert.equal((await readQuote(ops,other)).status,503);
-const approve = expectedFx => c.performOrderAction(env,ops,pending,'review_order',{approved:true,operation:2,logistics:3,expectedFx});
+const approve = expectedFx => c.performOrderAction(env,ops,pending,'review_order',{source:'warehouse',approved:true,operation:2,logistics:3,expectedFx});
 assert.equal((await readQuote(finance,pending,{...confirmation,rate:4})).status,200);
 assert.equal((await approve(manual.id)).code,'FX_RECONFIRM');
 assert.equal(get().orders.find(x=>x.orderNo===pending).fxLockedAt,undefined);
