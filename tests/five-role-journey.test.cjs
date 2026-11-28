@@ -57,6 +57,14 @@ async function trade(origin, password,supplierType) {
   const released = line(await ops(action + 'payment_review', {approved:true, paid:35, paymentReference:'FLOW-RECEIPT'}));
   assert.equal(released.fulfillmentStatus, '待发货');
   assert.equal(released.paymentDue, 0);
+  const follow = async () => {
+    const view = await ops('supplier-tasks?view=fulfillment');
+    const rows = view.fulfillment.filter(row => row.orderNo === orderNo);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].supplierId, supplierId);
+    return rows[0];
+  };
+  assert.equal((await supplier('supplier-tasks?view=fulfillment')).fulfillment, undefined);
   const [task] = await tasks();
   assert.equal(task.status, '待接单');
   const {records:bills} = await supplier('suppliers/finance');
@@ -67,12 +75,31 @@ async function trade(origin, password,supplierType) {
   const shipping={action:'ship',version:(await tasks())[0].version,carrier:'UPS',trackingNo:'TEST-FLOW-01'};
   await ops('supplier-tasks/'+task.id+'/action',shipping,403);
   assert.match((await supplier('supplier-tasks/'+task.id+'/action',shipping,409)).error,/可用库存/);
+  assert.deepEqual((await follow()).shortages,[{sku,required:2,available:0,missing:2}]);
+  const updateTask = async (actor, fields) => actor('supplier-tasks/'+task.id+'/action', {
+    version:(await tasks())[0].version, ...fields,
+  });
+  await updateTask(supplier, {action:'exception',issueKind:'申报缺货',note:'补货途中'});
+  assert.equal((await follow()).exception,'申报缺货');
+  assert.equal((await follow()).note,'补货途中');
+  await updateTask(ops, {action:'resume',note:'已联系补货'});
+  assert.equal((await follow()).progress,'备货中');
+  assert.equal((await follow()).exception,'');
   await supplier('state/changes',{changes:[{field:'purchases',key:'OPEN',before:[],after:[{poNo:'OPEN',sku,qty:5,price:3,status:'已入库',currency:'USD',date}]}],auditLogs:[]});
+  assert.deepEqual((await follow()).shortages,[]);
   await supplier('supplier-tasks/' + task.id + '/action', {action:'ship', version:(await tasks())[0].version, carrier:'UPS', trackingNo:'TEST-FLOW-01'});
   const shipped = line(await buyer('state'));
   assert.equal(shipped.trackingNo, 'TEST-FLOW-01');
   assert.equal(shipped.fulfillmentStatus, '已发货');
+  assert.equal((await follow()).progress,'已发货');
+  await updateTask(ops, {action:'return',note:'物流单号需更正'});
+  assert.equal((await follow()).exception,'物流异常');
+  assert.equal((await follow()).trackingNo,'TEST-FLOW-01');
+  await updateTask(ops, {action:'ship',carrier:'UPS',trackingNo:'TEST-FLOW-02',note:'承运商已核实'});
+  assert.equal((await follow()).exception,'');
+  assert.equal((await follow()).trackingNo,'TEST-FLOW-02');
   assert.equal(line(await ops(action + 'delivery', {})).fulfillmentStatus, '已签收');
+  assert.equal((await follow()).progress,'已签收');
   assert(line(await finance(action + 'finance_reconcile', {})).financeReconciled);
   const record = (await finance('finance/records')).records.find(r => r.orderNo === orderNo);
   assert.deepEqual([record.receivable,record.settled,record.remaining,record.productCost,record.logistics,record.totalCost,record.profit], [35,35,0,16,3,19,16]);

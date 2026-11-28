@@ -17,8 +17,8 @@ run('supplierResources.products.at=0');const old=c.fetchSupplierResource('produc
 const stale=c.fetchSupplierResource('products');c.invalidateSupplierResources();const fresh=c.fetchSupplierResource('products');pending.shift()({ok:true,json:async()=>({products:[{sku:'stale'}]})});pending.shift()({ok:true,json:async()=>({products:[{sku:'fresh'}]})});await Promise.all([stale,fresh]);assert.equal(run('supplierProducts[0].sku'),'fresh');
 c.resetSupplierResources();assert.equal(run('Object.keys(supplierResources).length'),0);
 delay=false;c.currentRole='operations';c.currentPage=0;c.sessionUser={username:'ops',role:'operations'};c.esc=String;c.status=String;host.scrollTop=0;
-const opsBefore=calls.length;await c.prefetchSupplierOperations();assert.equal(calls.length,opsBefore+1);assert.equal(calls.at(-1),'/api/supplier-tasks');
-c.currentPage=9;const html=c.supplierLoadingPlaceholder();assert(html.includes('暂无匹配的直发任务'));assert(!html.includes('读取'),'Operations shell renders cached HTML synchronously');await c.loadSupplierWorkspace(false);assert.equal(calls.length,opsBefore+1,'Entering direct fulfillment reuses preload');
+const opsBefore=calls.length;await c.prefetchSupplierOperations();assert.equal(calls.length,opsBefore+1);assert.equal(calls.at(-1),'/api/supplier-tasks?view=fulfillment');
+c.currentPage=9;const html=c.supplierLoadingPlaceholder();assert(html.includes('暂无匹配的履约记录'));assert(!html.includes('读取'),'Operations shell renders cached HTML synchronously');await c.loadSupplierWorkspace(false);assert.equal(calls.length,opsBefore+1,'Entering direct fulfillment reuses preload');
 await c.readSupplierTasks(false);assert.equal(calls.length,opsBefore+1,'Review and tracking reuse the same cache');
 host.scrollTop=120;await c.loadSupplierWorkspace(false);assert.equal(run('supplierOperationsScroll'),120);host.scrollTop=0;await c.loadSupplierWorkspace(false);assert.equal(run('supplierOperationsScroll'),0,'Explicit scroll to top is preserved');
 c.invalidateSupplierResources();await c.loadSupplierWorkspace(false);assert.equal(calls.length,opsBefore+2,'Mutations force a new read');

@@ -1081,3 +1081,14 @@ textarea,option{color:var(--ink);font-family:inherit}
 .statement-progress summary {cursor:pointer;color:var(--brand)}
 .statement-progress small {display:block}
 .statement-progress > div {margin-top:6px;border-top:1px solid var(--line-soft);padding-top:4px}
+
+.fulfillment-filters{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 16px;margin:8px 0 16px}
+.fulfillment-filters label{display:grid;gap:4px;font-size:12px;color:#475569}
+.fulfillment-filters select{min-width:105px;max-width:240px;height:34px;padding:0 8px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#1e293b}
+.fulfillment-scroll{overflow-x:auto;border:1px solid #e4e8f0;border-radius:8px;background:#fff}
+.fulfillment-table{width:100%;min-width:770px;text-align:left}
+.fulfillment-table .fulfillment-group th{background:#edf2f8;color:#26364e;text-align:left;padding:9px 12px}
+.fulfillment-group small{margin-left:12px;font-weight:400;color:#526176}
+.fulfillment-table td{vertical-align:top}
+.fulfillment-table td small{display:block;line-height:1.5;overflow-wrap:anywhere}
+.fulfillment-table .inline-actions{display:flex;flex-wrap:wrap;gap:6px}

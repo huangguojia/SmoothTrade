@@ -3233,7 +3233,7 @@ async function performOrderAction(env, u, orderNo, action, body) {
       );
       detail = JSON.stringify({amount,method,reference,voucher,note,totalPaid,remaining:orderMoney(expected-totalPaid)});
     } else if (action === "shipment") {
-      if(await env.DB.prepare("SELECT id FROM supplier_tasks WHERE order_no=? AND status!='已撤回' LIMIT 1").bind(orderNo).first())return {error:'供应商直发订单请在供应商直发模块登记各任务物流',status:409};
+      if(await env.DB.prepare("SELECT id FROM supplier_tasks WHERE order_no=? AND status!='已撤回' LIMIT 1").bind(orderNo).first())return {error:'请在供应商履约中跟进各供货方的发货记录',status:409};
       if (u.role !== "operations")
         return { error: "仅运营可以上传物流", status: 403 };
       if (

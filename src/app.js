@@ -151,8 +151,7 @@ const roles = {
       ["⇄", "订单管理", 6],
       ["♙", "分销商管理", 1],
       ["▤", "SKU 管理", 3],
-      ["⇣", "本仓履约", 4],
-      ["▤", "供应商直发", 9],
+      ["▤", "供应商履约", 9],
       ["$", "供应商结算", 10],
       ["↗", "报价导出", 7],
       ["↓", "导入模板", 8],
@@ -224,7 +223,7 @@ function navIcon(label){
   const t=String(label||'');
   const k=/概览/.test(t)?'home':/SKU|商品/.test(t)?'box':/订单/.test(t)?(t.includes('导入')?'plus':'orders'):
     /财务中心|采购付款|往来账/.test(t)?'wallet':/账号|分销商管理/.test(t)?'users':/审核|对账/.test(t)?'check':
-    /入库|本仓履约/.test(t)?'download':/库存|权限/.test(t)?'grid':/报价|报表/.test(t)?'trend':
+    /入库/.test(t)?'download':/库存|权限/.test(t)?'grid':/报价|报表/.test(t)?'trend':
     /模板/.test(t)?'file':/供应/.test(t)?(/结算/.test(t)?'wallet':'truck'):
     /代收资金/.test(t)?'cash':/返款/.test(t)?'refund':/成本/.test(t)?'cost':
     /审计|异常/.test(t)?'shield':/价格/.test(t)?'tag':/费率/.test(t)?'percent':
@@ -1730,8 +1729,13 @@ function inventoryPanel() {
     ),
   );
 }
-function inventoryPage() {
-  return opHeader("本仓履约", "查看本仓现存、锁定和可用数量，缺货时联系自营仓补货。", "", {hideCustomer:true}) + inventoryPanel();
+async function openLegacyInventory() {
+  if (currentRole !== "operations") return;
+  try {
+    await hydrateState();
+    if (currentRole === "operations" && currentPage === 9)
+      showDrawer("OPERATIONS", "原本仓库存", inventoryPanel());
+  } catch (error) { toast(error.message); }
 }
 function supplierInventoryPage(page) {
   if (page === 4) return opHeader("库存管理", "按 SKU 查看本供应商的库存、出库数量与货值。", "", {hideCustomer:true}) + inventoryPanel();
@@ -2232,10 +2236,9 @@ function operationsOrdersTable(groups) {
                         ? `<button class="action-button" data-guarantee-shipping="${esc(o.orderNo)}">担保发货</button>`
                       : o.paymentStatus !== "已付款"
                         ? ""
-                        : o.fulfillmentStatus === "待采购" && orderFulfillmentRoute(o) === "warehouse"
-                          ? `<button class="action-button" data-page="4">查看本仓履约</button>`
-                          : orderFulfillmentRoute(o) === "supplier" && !["已发货", "已签收"].includes(o.fulfillmentStatus)
-                            ? `<button class="action-button" data-upload-tracking="${esc(o.orderNo)}">跟进直发物流</button>`
+                        : ((o.fulfillmentStatus === "待采购" && orderFulfillmentRoute(o) === "warehouse") ||
+                            (orderFulfillmentRoute(o) === "supplier" && !["已发货", "已签收"].includes(o.fulfillmentStatus)))
+                          ? `<button class="action-button" data-follow-fulfillment="${esc(o.orderNo)}">跟进供应商履约</button>`
                           : !o.trackingNo
                             ? `<button class="action-button" data-upload-tracking="${esc(o.orderNo)}">上传物流</button>`
                             : o.fulfillmentStatus !== "已签收"
@@ -3953,7 +3956,7 @@ function adminMatrixPage() {
     ["提交订单与付款", "允许", "审核/执行", "对账复核", "全局查看", "—"],
     ["查看收件人完整信息", "本人订单", "允许", "业务必要时查看", "全局查看", "本方履约任务"],
     ["维护 SKU", "—", "允许", "成本查看", "规则查看", "本方绑定 SKU"],
-    ["本仓库存与采购入库", "查看可用量", "查看本仓履约", "成本查看", "规则查看", "本方采购与库存"],
+    ["本仓库存与采购入库", "查看可用量", "跟进供应商履约", "成本查看", "规则查看", "本方采购与库存"],
     ["付款审核与发货", "—", "允许", "复核", "禁止代办", "本方订单发货"],
     ["返款登记", "确认到账", "允许", "复核", "禁止代办", "—"],
     ["账号、品类与专属价格", "—", "—", "—", "允许", "—"],
@@ -4381,6 +4384,7 @@ function renderRole(role, page = 0) {
 
   if (!sessionUser || sessionUser.role !== role)
     return logout("当前账号无权访问该角色");
+  if(role==="operations" && page===4)page=9;
   rememberSupplierOperationsView();
   currentRole = role;
   currentPage = page;
@@ -4416,7 +4420,6 @@ function renderRole(role, page = 0) {
       0: operationsHome,
       1: customerPage,
       3: skuPage,
-      4: inventoryPage,
       6: orderPage,
       7: quotePage,
       8: templatePage,

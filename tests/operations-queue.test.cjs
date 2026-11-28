@@ -27,8 +27,8 @@ const cases=[
   [{paymentStatus:'付款异常'},['payment_review','exception'],'data-review='],
   [{},['waiting_payment'],'data-guarantee-shipping'],
   [{paymentStatus:'待补差额',paymentReview:'cod_verified'},['waiting_payment'],'data-retry-cod-balance'],
-  [{paymentStatus:'已付款',fulfillmentStatus:'待采购'},['fulfillment'],'查看本仓履约'],
-  [{paymentStatus:'已付款',fulfillmentMode:'supplier',fulfillmentStatus:'待发货'},['fulfillment'],'跟进直发物流'],
+  [{paymentStatus:'已付款',fulfillmentStatus:'待采购'},['fulfillment'],'跟进供应商履约'],
+  [{paymentStatus:'已付款',fulfillmentMode:'supplier',fulfillmentStatus:'待发货'},['fulfillment'],'跟进供应商履约'],
   [{paymentStatus:'付款异常',cancellationStatus:'待运营审核'},['exception'],'data-review-cancel'],
   [{paymentStatus:'审核中',fulfillmentStatus:'已取消'},['complete'],'查看明细'],
 ];
@@ -45,6 +45,7 @@ for (const flow of ['review','payment_review','waiting_payment','fulfillment','e
 for (const [i,g] of groups.entries()) {
   const row=ctx.operationsOrdersTable([g]);
   assert(row.includes(cases[i][2]));
+  if(cases[i][1].includes('fulfillment'))assert(row.includes('data-follow-fulfillment="'+g[0].orderNo+'"'));
   assert.equal(row.includes('data-review='),cases[i][2]==='data-review=');
   assert.equal(row.includes('data-guarantee-shipping'),cases[i][2]==='data-guarantee-shipping');
 }

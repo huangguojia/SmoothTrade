@@ -1327,3 +1327,39 @@ SKU / 名称 / 规格 / 分类	SKU / name / specification / classification	SKU /
 承接原本仓台账	Take ownership of the legacy warehouse ledger	Asumir el registro del almacén anterior
 管理账号	Manage account	Gestionar cuenta
 修正物流	Correct shipment details	Corregir los datos del envío
+供应商履约	Supplier fulfillment	Envíos de proveedores
+按订单或供货方跟进发货，核对缺货数量和物流异常。	Track shipments by order or supplier, including shortages and shipping issues.	Siga los envíos por pedido o proveedor, incluidas las faltas de stock y las incidencias de transporte.
+跟进供应商履约	Track supplier fulfillment	Seguir el envío del proveedor
+原本仓库存	Legacy warehouse stock	Stock del almacén anterior
+订单号 / 供应商 / SKU / 物流单号	Order / Supplier / SKU / Tracking number	Pedido / Proveedor / SKU / Número de seguimiento
+分组	Group by	Agrupar por
+按订单	By order	Por pedido
+按供应商	By supplier	Por proveedor
+全部供应商	All suppliers	Todos los proveedores
+所选供应商	Selected supplier	Proveedor seleccionado
+跟进事项	Follow-up items	Asuntos pendientes
+全部事项	All items	Todos los asuntos
+库存不足	Insufficient stock	Stock insuficiente
+物流异常	Shipping issue	Incidencia de transporte
+履约异常	Fulfillment issue	Incidencia de preparación
+申报缺货	Reported shortage	Falta de stock declarada
+异常类型	Issue type	Tipo de incidencia
+待分配	Awaiting assignment	Pendiente de asignación
+暂停履约	Fulfillment on hold	Preparación en pausa
+异常处理中	Issue in progress	Incidencia en curso
+已终止	Stopped	Finalizado
+供应商未登记	No supplier assigned	Sin proveedor asignado
+原本仓（归属待确认）	Legacy warehouse (owner unconfirmed)	Almacén anterior (titular pendiente)
+暂无匹配的履约记录	No matching fulfillment records	No hay envíos coincidentes
+调整订单、供应商或跟进事项筛选。	Adjust the order, supplier or issue filters.	Ajuste los filtros de pedido, proveedor o incidencia.
+订单进入履约后会在这里显示。	Orders appear here once fulfillment starts.	Los pedidos aparecen aquí cuando comienza la preparación.
+缺货与异常	Shortages and issues	Faltas de stock e incidencias
+承运商 / 单号	Carrier / Tracking number	Transportista / Número de seguimiento
+跟进任务	Open task	Ver tarea
+订单明细	Order details	Detalles del pedido
+返回履约列表	Back to fulfillment	Volver a envíos
+个供货方	suppliers	proveedores
+笔订单	orders	pedidos
+SKU / 数量	SKU / Quantity	SKU / Cantidad
+恢复备货	Resume preparation	Reanudar preparación
+发货进度	Shipping progress	Estado del envío
