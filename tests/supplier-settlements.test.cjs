@@ -1,5 +1,5 @@
 const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict'),{DatabaseSync}=require('node:sqlite');
-const db=new DatabaseSync(':memory:');for(const f of ['0000_profitflow_core.sql','0002_order_events.sql','0008_order_fx.sql','0011_supplier_direct.sql','0012_supplier_sku_bindings.sql','0013_supplier_finance.sql','0014_supplier_prices.sql','0015_supplier_shipping.sql','0016_supplier_settlements.sql','0017_supplier_calendar_month.sql','0018_supplier_payment_proofs.sql','0028_self_operated_suppliers.sql'])db.exec(fs.readFileSync('drizzle/'+f,'utf8'));
+const db=new DatabaseSync(':memory:');for(const f of ['0000_profitflow_core.sql','0002_order_events.sql','0008_order_fx.sql','0011_supplier_direct.sql','0012_supplier_sku_bindings.sql','0013_supplier_finance.sql','0014_supplier_prices.sql','0015_supplier_shipping.sql','0016_supplier_settlements.sql','0017_supplier_calendar_month.sql','0018_supplier_payment_proofs.sql','0028_self_operated_suppliers.sql','0031_supplier_receipt_reviews.sql'])db.exec(fs.readFileSync('drizzle/'+f,'utf8'));
 db.exec('PRAGMA foreign_keys=ON');
 const state={categories:['A'],skus:[{sku:'A1',category:'A'}],orders:[],customers:[],systemUsers:[]};
 db.prepare('INSERT INTO app_state VALUES(1,?,1,?,?)').run(JSON.stringify(state),'now','test');
@@ -100,6 +100,61 @@ assert.equal((await create(['ORDER-OCT-SIGNED-NOV'])).status,409);c.settlementTo
 // Existing batches use their recorded period, without recomputation from new source dates.
 state.orders.find(x=>x.orderNo==='MONTH-START').date='2026-12-15';db.prepare('UPDATE app_state SET payload=?,version=version+1').run(JSON.stringify(state));locked=(await call('/'+monthId)).data;assert.equal(locked.batch.due_date,'2026-02-28');assert.equal(locked.batch.period,'2026-01');assert.equal(locked.batch.blockedReason,'');
 seed('Z-EARLY',{date:'2026-01-01'});seed('A-LATE',{date:'2026-01-02'});db.exec("UPDATE supplier_bills SET settlement_mode='days' WHERE task_id IN ('Z-EARLY','A-LATE')");r=await create(['A-LATE','Z-EARLY']);assert.equal(r.status,201);const mixedId=r.data.id;let md2=(await call('/'+mixedId)).data;assert.equal(md2.batch.dueStart,'2026-01-01');assert.equal(md2.batch.dueEnd,'2026-01-02');assert.equal(md2.batch.due_date,'2026-01-01');assert.equal(md2.batch.unpaidSchedule.length,2);await action(mixedId,'approve',ops);assert.equal((await action(mixedId,'pay',finance,{amount:10,reference:'MIXED-EARLIEST',requestId:uuid(),proof:{key:'supplier-settlements/'+mixedId+'/proof.pdf'}})).status,200);assert.equal(db.prepare("SELECT paid_cents FROM supplier_settlement_items WHERE task_id='Z-EARLY'").get().paid_cents,1000);assert.equal(db.prepare("SELECT paid_cents FROM supplier_settlement_items WHERE task_id='A-LATE'").get().paid_cents,0);
+// A return follows its original allocations even when two orders share a settlement.
+const settlePath='/'+mixedId;
+const originalPay=(await call(settlePath)).data.payments[0];
+const file=(name)=>({key:'supplier-settlements/'+mixedId+'/'+name+'proof.pdf',name});
+const transfer=(amount,reference,replacesPaymentId=null)=>action(mixedId,'pay',finance,{amount,reference,replacesPaymentId,requestId:uuid(),proof:file(reference)});
+assert.equal((await transfer(40,'SHARED')).status,200);
+let shared=(await call(settlePath)).data.payments.find(p=>p.reference==='SHARED');
+assert.equal((await action(mixedId,'issue',supplier,{paymentId:shared.id,paymentVersion:shared.version,receivedAmount:3,note:'部分收款'})).status,200);
+async function reviewReturn(amount,reference,name){
+ shared=(await call(settlePath)).data.payments.find(p=>p.reference==='SHARED');
+ return action(mixedId,'review_receipt',finance,{paymentId:shared.id,paymentVersion:shared.version,outcome:'return',note:'银行查证',returnAmount:amount,returnReference:reference,
+  proofs:[file('reviews/'+shared.id+'/'+name)]});
+}
+assert.equal((await reviewReturn(38,'TOO-HIGH','large')).status,422);
+assert.equal((await reviewReturn(25,'LOCAL-RETURN','first')).status,200);
+assert.equal((await reviewReturn(1,' local-return ','duplicate')).status,409);
+const afterReturn=(await call(settlePath)).data;
+assert.equal(afterReturn.batch.paid_cents,2500);
+assert.equal(afterReturn.batch.confirmed_cents,300);
+assert.equal(afterReturn.batch.issue_cents,1200);
+const byTask=Object.fromEntries(afterReturn.allocations.filter(a=>a.payment_id===shared.id).map(a=>[a.task_id,[a.amount_cents,a.returned_cents]]));
+assert.deepEqual(byTask,{'Z-EARLY':[2000,500],'A-LATE':[2000,2000]});
+assert.equal(afterReturn.allocations.find(a=>a.payment_id===originalPay.id).returned_cents,0);
+assert.equal((await transfer(11,'MIX-REGULAR')).status,409);
+assert.equal((await transfer(26,'MIX-EXCESS',shared.id)).status,409);
+assert.equal((await transfer(10,'MIX-REGULAR')).status,200);
+assert.equal((await transfer(26,'MIX-EXCESS',shared.id)).status,422);
+assert.equal((await transfer(25,'SHARED',shared.id)).status,409);
+assert.equal((await transfer(25,'SHARED-REPLACED',shared.id)).status,200);
+const repaired=(await call(settlePath)).data,replaced=repaired.payments.find(p=>p.replaces_payment_id===shared.id);
+assert.equal(repaired.batch.paid_cents,6000);
+assert.deepEqual(Object.fromEntries(repaired.allocations.filter(a=>a.payment_id===replaced.id).map(a=>[a.task_id,a.amount_cents])),{'Z-EARLY':500,'A-LATE':2000});
+assert.equal(repaired.reviewProofs.length,1);
+const reviewUrl=new URL('https://test/api/supplier-settlements/'+mixedId+'/proof?key='+encodeURIComponent(repaired.reviewProofs[0].proof_key));
+for(const actor of [supplier,finance,ops])assert.equal((await c.supplierSettlementsApi(new Request(reviewUrl),env,actor,reviewUrl)).status,200);
+assert.equal((await c.supplierSettlementsApi(new Request(reviewUrl),env,otherSupplier,reviewUrl)).status,404);
+const beforeRollback=batch(mixedId);
+failAudit=true;assert.equal((await reviewReturn(12,'RETRY-LATER','retry')).status,409);failAudit=false;
+assert.deepEqual(batch(mixedId),beforeRollback);
+assert.equal((await call(settlePath)).data.reviewProofs.length,1);
+seed('RETURN-ONLY');const returnBatch=(await create(['RETURN-ONLY'])).data.id;
+await action(returnBatch,'approve',ops);
+const initial={amount:30,reference:'ONLY-ORIGINAL',requestId:uuid(),proof:{key:'supplier-settlements/'+returnBatch+'/proof.pdf'}};
+await action(returnBatch,'pay',finance,initial);
+const only=(await call('/'+returnBatch)).data.payments[0];
+await action(returnBatch,'issue',supplier,{paymentId:only.id,paymentVersion:only.version,note:'未收到'});
+assert.equal((await action(returnBatch,'review_receipt',finance,{paymentId:only.id,paymentVersion:only.version+1,note:'银行已退回',outcome:'return',returnAmount:30,returnReference:'ONLY-RETURN',proofs:[{key:'supplier-settlements/'+returnBatch+'/reviews/'+only.id+'/proof.pdf'}]})).status,200);
+assert.equal(batch(returnBatch).status,'待付款');
+assert.equal(batch(returnBatch).paid_cents,0);
+assert.equal((await action(returnBatch,'reject',ops,{note:'仍有退回流水'})).status,409);
+assert.equal((await action(returnBatch,'pay',finance,{...initial,replacesPaymentId:only.id})).status,409);
+assert.equal((await action(returnBatch,'pay',finance,{...initial,replacesPaymentId:only.id,reference:'ONLY-NEW',requestId:uuid()})).status,200);
+// Pre-migration fully received payments have no numeric received amount.
+db.prepare("UPDATE supplier_settlement_payments SET received_cents=NULL WHERE batch_id=? AND receipt_status='已到账'").run(id);
+assert.equal((await call('/'+id)).data.payments.reduce((n,p)=>n+p.arrived_cents,0),6000);
 console.log('PASS mixed terms/months/due dates, same supplier/currency boundaries, future exclusions, frozen per-order dates, total integrity and earliest-due payment allocation');
 console.log('PASS natural-month grouping, month-end close, short months/leap year/year rollover, configurable payment day, bill and batch snapshots, mixed-term rejection and permissions');
 console.log('PASS supplier settlement eligibility, terms snapshots, scopes, rollback, duplicate locks, 100-order batching, partial allocations, payment idempotency, receipt issues/confirmation, due dates and cancellation');

@@ -141,12 +141,12 @@ async function trade(origin, password,supplierType) {
       assert.equal(center.available.some(r=>r.taskId===task.id),canApply);
       const ledger=center.payments.filter(p=>p.batch_id===id);
       for(const payments of [ledger,detail.payments]){
-        const total=rows=>rows.reduce((sum,p)=>sum+p.amount_cents,0);
-        assert.equal(total(payments),paid);
-        assert.equal(total(payments.filter(p=>p.receipt_status==='已到账')),confirmed);
-        assert.equal(total(payments.filter(p=>p.receipt_status==='异常')),issue);
+        const total=(rows,key)=>rows.reduce((sum,p)=>sum+p[key],0);
+        assert.equal(total(payments,'effective_cents'),paid);
+        assert.equal(total(payments,'arrived_cents'),confirmed);
+        assert.equal(total(payments.filter(p=>p.receipt_status==='异常'),'outstanding_cents'),issue);
       }
-      assert.equal(detail.allocations.reduce((sum,a)=>sum+a.amount_cents,0),paid);
+      assert.equal(detail.allocations.reduce((sum,a)=>sum+a.amount_cents-a.returned_cents,0),paid);
       assert.equal(detail.items[0].paid_cents,paid);
     }
   }
@@ -170,10 +170,10 @@ async function trade(origin, password,supplierType) {
   await ops(batchPath+'/action',{action:'approve',version:pending.version});
   await checkSettlement(id,'待付款',0,1900,0,0);
 
-  async function pay(amount) {
+  async function pay(amount,replacesPaymentId=null) {
     const {batch}=await finance(batchPath);
     const attachment=await finance(batchPath+'/proof',proof('payout-'+amount));
-    const payout={action:'pay',requestId:randomUUID(),version:batch.version,amount,reference:'FLOW-PAY-'+amount,proofs:[attachment]};
+    const payout={action:'pay',requestId:randomUUID(),version:batch.version,amount,reference:(replacesPaymentId?'FLOW-REPAY-':'FLOW-PAY-')+amount,replacesPaymentId,proofs:[attachment]};
     await ops(batchPath+'/action',payout,403);
     await finance(batchPath+'/action',payout);
     await finance(batchPath+'/action',payout);
@@ -182,25 +182,58 @@ async function trade(origin, password,supplierType) {
     assert.equal(payment.proofs[0].key,attachment.key);
     return payment.id;
   }
-  async function reportReceipt(action,paymentId,note) {
+  async function reportReceipt(action,paymentId,note,receivedAmount) {
     const {batch,payments}=await supplier(batchPath);
     const payment=payments.find(p=>p.id===paymentId);
-    const body={action,paymentId,paymentVersion:payment.version,version:batch.version,note};
+    const body={action,paymentId,paymentVersion:payment.version,version:batch.version,note,receivedAmount};
     await supplier(batchPath+'/action',body);
     return body;
   }
 
+  async function review(paymentId,outcome,extra={}){
+    const {batch,payments}=await finance(batchPath);
+    const payment=payments.find(p=>p.id===paymentId);
+    const proofPath=batchPath+'/proof?payment='+encodeURIComponent(paymentId);
+    await ops(proofPath,proof('forbidden'),403);
+    const attachment=await finance(proofPath,proof('银行核查-'+outcome));
+    assert.equal(attachment.name,'银行核查-'+outcome+'.pdf');
+    const body={action:'review_receipt',version:batch.version,paymentId,paymentVersion:payment.version,outcome,
+      note:outcome==='trace'?'银行确认汇出，已补充回单':'银行退回已入平台账户',proofs:[attachment],...extra};
+    await supplier(batchPath+'/action',body,403);
+    await finance(batchPath+'/action',{...body,proofs:[]},422);
+    await finance(batchPath+'/action',body);
+    await finance(batchPath+'/action',body,409);
+    return attachment.key;
+  }
+
   const firstPayment=await pay(7);
   await checkSettlement(id,'部分付款',700,1200,0,0);
-  const issueNote='首笔 7 美元尚未在银行入账';
-  const issueBody=await reportReceipt('issue',firstPayment,issueNote);
+  const issueNote='首笔 7 美元只收到 2 美元';
+  const issueBody=await reportReceipt('issue',firstPayment,issueNote,2);
   await supplier(batchPath+'/action',issueBody,409);
-  await checkSettlement(id,'部分付款',700,1200,0,700);
+  await checkSettlement(id,'部分付款',700,1200,200,500);
   const secondPayment=await pay(12);
-  await checkSettlement(id,'待确认到账',1900,0,0,700);
-  await reportReceipt('confirm',secondPayment);
-  await checkSettlement(id,'待确认到账',1900,0,1200,700);
-  const closed=await reportReceipt('confirm',firstPayment,'银行已核实首笔到账');
+  await checkSettlement(id,'待确认到账',1900,0,200,500);
+  const traceProof=await review(firstPayment,'trace');
+  await checkSettlement(id,'待确认到账',1900,0,200,500);
+  await reportReceipt('confirm',firstPayment,'收到首笔余款 5 美元');
+  await checkSettlement(id,'待确认到账',1900,0,700,0);
+
+  const received=supplierType==='external'?0:4,returned=12-received;
+  await reportReceipt('issue',secondPayment,'请核查第二笔银行退回',received);
+  await checkSettlement(id,'待确认到账',1900,0,700+received*100,returned*100);
+  const returnProof=await review(secondPayment,'return',{returnAmount:returned,returnReference:'BANK-RETURN-02'});
+  await checkSettlement(id,'部分付款',700+received*100,returned*100,700+received*100,0);
+  const before=await finance(batchPath);
+  const oldPay=before.payments.find(p=>p.id===secondPayment);
+  assert.deepEqual([oldPay.amount_cents,oldPay.returned_cents,oldPay.repay_due_cents],[1200,returned*100,returned*100]);
+  await supplier(batchPath+'/action',{action:'confirm',version:before.batch.version,paymentId:secondPayment,paymentVersion:oldPay.version},409);
+  const newProof=await finance(batchPath+'/proof',proof('ordinary'));
+  await finance(batchPath+'/action',{action:'pay',version:before.batch.version,amount:returned,requestId:randomUUID(),
+    reference:'UNLINKED',proofs:[newProof]},409);
+  const replacement=await pay(returned,secondPayment);
+  await checkSettlement(id,'待确认到账',1900,0,700+received*100,0);
+  const closed=await reportReceipt('confirm',replacement,'重付流水已到账');
   await supplier(batchPath+'/action',closed,409);
   await checkSettlement(id,'已结清',1900,0,1900,0);
   await supplier('supplier-settlements/create',{...claim,requestId:randomUUID()},409);
@@ -209,9 +242,18 @@ async function trade(origin, password,supplierType) {
     assert.equal(old.batch.review_note,'请补充收款信息');
     assert.equal(old.items[0].active,0);
     assert.equal(final.batch.note,reapply.note);
-    assert.equal(final.payments.length,2);
-    const history=final.events.filter(e=>e.action==='issue').map(e=>JSON.parse(e.detail));
-    assert.deepEqual(history,[{paymentId:firstPayment,note:issueNote,amount:700}]);
+    assert.equal(final.payments.length,3);
+    const originalPayment=final.payments.find(p=>p.id===secondPayment);
+    assert.equal(originalPayment.reference,'FLOW-PAY-12');
+    assert.equal(originalPayment.proofs.length,1);
+    assert.equal(originalPayment.repay_due_cents,0);
+    assert.equal(final.payments.find(p=>p.id===replacement).replaces_payment_id,secondPayment);
+    assert.deepEqual(final.reviewProofs.map(f=>f.proof_key).sort(),[traceProof,returnProof].sort());
+    const reviews=final.events.filter(e=>e.action==='review_receipt').map(e=>JSON.parse(e.detail));
+    assert.deepEqual(reviews.map(r=>r.outcome),['trace','return']);
+    assert.equal(reviews[1].returnReference,'BANK-RETURN-02');
+    assert.equal(final.events.filter(e=>e.action==='pay').length,3);
+    assert(final.events.some(e=>e.action==='issue'&&JSON.parse(e.detail).note===issueNote));
   }
   assert.equal((await buyer('state')).state.skus.find(s => s.sku === sku).availableQty, 0);
 

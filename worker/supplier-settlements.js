@@ -29,7 +29,22 @@ function settlementEligible(state,t,b,locked=false){
  if(schedule.mode==='monthly'&&settlementToday()<=schedule.periodEnd)return schedule.period+' 自然月尚未结束，次月开放结算';
  return '';
 }
-function settlementEvent(env,u,id,action,detail,stamp,guard,args){return env.DB.prepare('INSERT INTO supplier_settlement_events(id,object_id,action,username,role,detail,created_at) SELECT ?,?,?,?,?,?,? WHERE '+guard).bind(crypto.randomUUID(),id,action,u.username,u.role,JSON.stringify(detail),stamp,...args);}
+function settlementEvent(env,u,id,action,detail,stamp,guard,args,eventId=crypto.randomUUID()){return env.DB.prepare('INSERT INTO supplier_settlement_events(id,object_id,action,username,role,detail,created_at) SELECT ?,?,?,?,?,?,? WHERE '+guard).bind(eventId,id,action,u.username,u.role,JSON.stringify(detail),stamp,...args);}
+function settlementFundsStatus(total,paid,received){
+ if(received===total)return '已结清';
+ if(paid===total)return '待确认到账';
+ return paid?'部分付款':'待付款';
+}
+async function validateSettlementProofs(env,proofs,prefix){
+ if(!Array.isArray(proofs)||!proofs.length||proofs.length>10||new Set(proofs.map(p=>p?.key)).size!==proofs.length)return '每次需上传1至10份不重复的凭证';
+ for(const file of proofs){
+  if(typeof file?.key!=='string'||!file.key.startsWith(prefix)||file.key.slice(prefix.length).includes('/')||!await env.FILES.head(file.key))return '请上传与本次操作对应的有效凭证';
+ }
+ return '';
+}
+function settlementItemsInOrder(items,fallbackDate){
+ return items.slice().sort((a,b)=>String(JSON.parse(a.snapshot).dueDate||fallbackDate).localeCompare(String(JSON.parse(b.snapshot).dueDate||fallbackDate))||a.order_no.localeCompare(b.order_no)||a.task_id.localeCompare(b.task_id));
+}
 async function supplierSettlementsApi(req,env,u,url){
  try{
  if(!['supplier','operations','finance','admin'].includes(u.role))return json({error:'无结算权限'},403);
@@ -39,9 +54,9 @@ async function supplierSettlementsApi(req,env,u,url){
  const tasks=(await env.DB.prepare('SELECT * FROM supplier_tasks').all()).results||[],visible=tasks.filter(t=>settlementScope(u,state,t)),taskMap=new Map(visible.map(t=>[t.id,t]));
  const bills=(await env.DB.prepare('SELECT * FROM supplier_bills').all()).results||[],billMap=new Map(bills.map(b=>[b.task_id,b]));
  const batches=(await env.DB.prepare(`SELECT s.*, COALESCE((
-  SELECT SUM(p.amount_cents) FROM supplier_settlement_payments p
+  SELECT SUM(p.outstanding_cents) FROM supplier_settlement_payment_balances p
   WHERE p.batch_id=s.id AND p.receipt_status='异常'
- ),0) AS issue_cents FROM supplier_settlements s ORDER BY s.created_at DESC`).all()).results||[],allItems=(await env.DB.prepare('SELECT * FROM supplier_settlement_items').all()).results||[];
+ ),0) AS issue_cents, EXISTS(SELECT 1 FROM supplier_settlement_payments p WHERE p.batch_id=s.id) AS has_payments FROM supplier_settlements s ORDER BY s.created_at DESC`).all()).results||[],allItems=(await env.DB.prepare('SELECT * FROM supplier_settlement_items').all()).results||[];
  const canBatch=b=>u.role==='supplier'?b.supplier_id===u.supplierId:u.role==='finance'||u.role==='admin'||(allItems.some(i=>i.batch_id===b.id)&&allItems.filter(i=>i.batch_id===b.id).every(i=>taskMap.has(i.task_id)));
  const ownBatches=batches.filter(canBatch),terms=(await env.DB.prepare('SELECT * FROM supplier_settlement_terms').all()).results||[];
  const legacy=(await env.DB.prepare('SELECT * FROM supplier_bill_payments').all()).results||[];
@@ -85,7 +100,7 @@ async function supplierSettlementsApi(req,env,u,url){
    const date=(state.orders||[]).filter(x=>x.orderNo===t.order_no).map(x=>settlementDay(x.deliveredAt)).sort().at(-1);
    available.push({...base,billVersion:b.version,deliveredDate:date,days:b.settlement_days||0,...settlementOrderSchedule((state.orders||[]).filter(x=>x.orderNo===t.order_no),b),items:JSON.parse(b.items),shipping:b.shipping_cents,other:b.other_cents});
   }
-  const payments=(await env.DB.prepare('SELECT * FROM supplier_settlement_payments ORDER BY paid_at DESC').all()).results||[];
+  const payments=(await env.DB.prepare('SELECT * FROM supplier_settlement_payment_balances ORDER BY paid_at DESC').all()).results||[];
   const stockCosts={};
   if(u.role==='supplier')for(const issue of state.supplierStockBooks?.[u.supplierId]?.issues||[]){
    stockCosts[issue.currency]=(stockCosts[issue.currency]||0)+issue.costCents;
@@ -121,45 +136,106 @@ async function supplierSettlementsApi(req,env,u,url){
  }
  const match=path.slice(root.length).split('/').filter(Boolean),id=match[0],batch=ownBatches.find(b=>b.id===id);if(!batch)return json({error:'结算单不存在或无权访问'},404);
  if(match[1]==='proof'&&req.method==='POST'){
-  if(u.role!=='finance'||!['待付款','部分付款'].includes(batch.status))return json({error:'当前不能上传付款凭证'},403);const form=await req.formData(),file=form.get('file');if(!(file instanceof File)||!file.size||file.size>10*1024*1024||!['image/jpeg','image/png','image/webp','application/pdf'].includes(file.type))return json({error:'请选择10MB以内图片或PDF'},422);
-  const name=safeFileName(file.name),key=`supplier-settlements/${id}/${crypto.randomUUID()}-${name}`;await env.FILES.put(key,file.stream(),{httpMetadata:{contentType:file.type}});return json({key,name},201);
+  if(u.role!=='finance')return json({error:'当前不能上传付款凭证'},403);
+  const reviewId=url.searchParams.get('payment');
+  if(reviewId){
+   const open=await env.DB.prepare("SELECT id FROM supplier_settlement_payment_balances WHERE id=? AND batch_id=? AND receipt_status='异常' AND outstanding_cents>0").bind(reviewId,id).first();
+   if(!open)return json({error:'该笔付款无待核查异常'},409);
+  }else if(!['待付款','部分付款'].includes(batch.status))return json({error:'当前不能上传付款凭证'},403);
+  const form=await req.formData(),file=form.get('file');if(!(file instanceof File)||!file.size||file.size>10*1024*1024||!['image/jpeg','image/png','image/webp','application/pdf'].includes(file.type))return json({error:'请选择10MB以内图片或PDF'},422);
+  const name=String(file.name||'凭证').split(/[\\/]/).at(-1).replace(/[\u0000-\u001f\u007f]/g,'').slice(0,160)||'凭证';
+  const key=`supplier-settlements/${id}/${reviewId?'reviews/'+reviewId+'/':''}${crypto.randomUUID()}`;await env.FILES.put(key,file.stream(),{httpMetadata:{contentType:file.type}});return json({key,name},201);
  }
  if(match[1]==='proof'&&req.method==='GET'){
-  const key=url.searchParams.get('key'),p=await env.DB.prepare('SELECT p.id FROM supplier_settlement_payments p JOIN supplier_settlement_payment_proofs f ON f.payment_id=p.id WHERE p.batch_id=? AND f.proof_key=?').bind(id,key).first();if(!p)return json({error:'凭证不存在'},404);const object=await env.FILES.get(key);if(!object)return json({error:'文件不存在'},404);return new Response(object.body,{headers:{'content-type':object.httpMetadata?.contentType||'application/octet-stream','cache-control':'private, no-store','x-content-type-options':'nosniff'}});
+  const key=url.searchParams.get('key'),p=await env.DB.prepare('SELECT p.id FROM supplier_settlement_payments p JOIN (SELECT payment_id,proof_key FROM supplier_settlement_payment_proofs UNION ALL SELECT payment_id,proof_key FROM supplier_settlement_review_proofs) f ON f.payment_id=p.id WHERE p.batch_id=? AND f.proof_key=?').bind(id,key).first();if(!p)return json({error:'凭证不存在'},404);const object=await env.FILES.get(key);if(!object)return json({error:'文件不存在'},404);return new Response(object.body,{headers:{'content-type':object.httpMetadata?.contentType||'application/octet-stream','cache-control':'private, no-store','x-content-type-options':'nosniff'}});
  }
- if(match.length===1&&req.method==='GET'){const payments=(await env.DB.prepare('SELECT * FROM supplier_settlement_payments WHERE batch_id=? ORDER BY paid_at').bind(id).all()).results||[],events=(await env.DB.prepare('SELECT * FROM supplier_settlement_events WHERE object_id=? ORDER BY created_at').bind(id).all()).results||[],allocations=(await env.DB.prepare('SELECT * FROM supplier_settlement_allocations WHERE batch_id=?').bind(id).all()).results||[];const proofs=(await env.DB.prepare('SELECT f.* FROM supplier_settlement_payment_proofs f JOIN supplier_settlement_payments p ON p.id=f.payment_id WHERE p.batch_id=? ORDER BY f.position').bind(id).all()).results||[];return json({batch:present(batch),items:batchItems(id).map(i=>({...i,snapshot:JSON.parse(i.snapshot)})),payments:payments.map(p=>({...p,proofs:proofs.filter(f=>f.payment_id===p.id).map(f=>({key:f.proof_key,name:f.proof_name}))})),events,allocations});}
+ if(match.length===1&&req.method==='GET'){const payments=(await env.DB.prepare('SELECT * FROM supplier_settlement_payment_balances WHERE batch_id=? ORDER BY paid_at').bind(id).all()).results||[],events=(await env.DB.prepare('SELECT * FROM supplier_settlement_events WHERE object_id=? ORDER BY created_at').bind(id).all()).results||[],allocations=(await env.DB.prepare('SELECT * FROM supplier_settlement_allocations WHERE batch_id=?').bind(id).all()).results||[];const proofs=(await env.DB.prepare('SELECT f.* FROM supplier_settlement_payment_proofs f JOIN supplier_settlement_payments p ON p.id=f.payment_id WHERE p.batch_id=? ORDER BY f.position').bind(id).all()).results||[];const reviewProofs=(await env.DB.prepare('SELECT f.* FROM supplier_settlement_review_proofs f JOIN supplier_settlement_payments p ON p.id=f.payment_id WHERE p.batch_id=? ORDER BY f.position').bind(id).all()).results||[];return json({reviewProofs,batch:present(batch),items:batchItems(id).map(i=>({...i,snapshot:JSON.parse(i.snapshot)})),payments:payments.map(p=>({...p,proofs:proofs.filter(f=>f.payment_id===p.id).map(f=>({key:f.proof_key,name:f.proof_name}))})),events,allocations});}
  if(req.method!=='POST'||match[1]!=='action')return json({error:'不支持的操作'},404);
  const b=await req.json(),action=b.action,token=crypto.randomUUID();
  if(action==='pay'&&u.role!=='finance')return json({error:'仅财务可登记实际付款'},403);
- if(action==='pay'&&b.requestId){const old=await env.DB.prepare('SELECT id FROM supplier_settlement_payments WHERE batch_id=? AND request_id=?').bind(id,String(b.requestId)).first();if(old)return json({ok:true});}
+ if(action==='review_receipt'&&u.role!=='finance')return json({error:'仅财务可核查到账异常'},403);
+ if(action==='pay'&&b.requestId){const old=await env.DB.prepare('SELECT amount_cents,reference,replaces_payment_id FROM supplier_settlement_payments WHERE batch_id=? AND request_id=?').bind(id,String(b.requestId)).first();if(old){
+   if(old.amount_cents!==supplierBillMoney(b.amount)||old.reference!==String(b.reference||'').trim().toUpperCase()||old.replaces_payment_id!==(b.replacesPaymentId||null))return json({error:'该付款请求已用于另一笔流水'},409);
+   return json({ok:true});
+  }}
  if(Number(b.version)!==batch.version)return json({error:'结算单已更新，请刷新重试'},409);
  const saved='EXISTS(SELECT 1 FROM supplier_settlements WHERE id=? AND mutation_id=?)',savedArgs=[id,token];
  const update=(status,paid=batch.paid_cents,confirmed=batch.confirmed_cents,note=batch.review_note)=>env.DB.prepare('UPDATE supplier_settlements SET status=?,paid_cents=?,confirmed_cents=?,review_note=?,version=version+1,updated_at=?,mutation_id=? WHERE id=? AND version=? AND EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=?)').bind(status,paid,confirmed,note,stamp,token,id,batch.version,row.version);
- let writes=[],detail={};
+ let writes=[],detail={},reviewProofWrite,bankReturnWrite;
  if(['approve','reject','withdraw'].includes(action)){
   if(action==='withdraw'?u.role!=='supplier':u.role!=='operations')return json({error:'无权执行该操作'},403);
-  if(batch.paid_cents||!(action==='reject'?['待审核','待付款']:['待审核']).includes(batch.status))return json({error:'当前状态不能审核或撤销'},409);
+  if(batch.has_payments||!(action==='reject'?['待审核','待付款']:['待审核']).includes(batch.status))return json({error:'当前状态不能审核或撤销'},409);
   const note=String(b.note||'').trim().slice(0,1000);if(action!=='approve'&&!note)return json({error:'请填写原因'},422);if(action==='approve'&&blockReason(batch))return json({error:blockReason(batch)},409);
   writes=[update(action==='approve'?'待付款':action==='reject'?'已驳回':'已撤销',0,0,note)];if(action!=='approve')writes.push(env.DB.prepare('UPDATE supplier_settlement_items SET active=0 WHERE batch_id=? AND '+saved).bind(id,...savedArgs));detail={note};
  }else if(action==='pay'){
   if(!['待付款','部分付款'].includes(batch.status))return json({error:'结算单尚未审核或已经付清'},409);if(blockReason(batch))return json({error:blockReason(batch)},409);if(batch.due_date>settlementToday())return json({error:'本批尚未到付款日：'+batch.due_date},409);
   if(!/^[a-zA-Z0-9-]{16,80}$/.test(String(b.requestId||'')))return json({error:'请求标识无效'},422);
   const amount=supplierBillMoney(b.amount),reference=String(b.reference||'').trim().toUpperCase(),proofs=b.proofs===undefined?(b.proof?[b.proof]:[]):b.proofs;if(amount<=0||amount>batch.total_cents-batch.paid_cents||!reference)return json({error:'请填写有效付款金额和流水，不能超过剩余应付'},422);
-  if(!Array.isArray(proofs)||!proofs.length||proofs.length>10||proofs.some(p=>!p||typeof p.key!=='string')||new Set(proofs.map(p=>p.key)).size!==proofs.length)return json({error:'每笔付款需上传1至10份不重复的凭证'},422);
-  for(const proof of proofs)if(!proof.key.startsWith(`supplier-settlements/${id}/`)||!await env.FILES.head(proof.key))return json({error:'请上传本结算单的有效付款凭证'},422);
+  const proofError=await validateSettlementProofs(env,proofs,`supplier-settlements/${id}/`);
+  if(proofError)return json({error:proofError},422);
+  const replacement=b.replacesPaymentId||null;
+  const reserved=(await env.DB.prepare('SELECT task_id,payment_id,due_cents FROM supplier_settlement_repay_allocations WHERE batch_id=? AND due_cents>0').bind(id).all()).results||[];
+  const repayLimit=reserved.filter(r=>r.payment_id===replacement).reduce((n,r)=>n+r.due_cents,0);
+  const regularLimit=batch.total_cents-batch.paid_cents-reserved.reduce((n,r)=>n+r.due_cents,0);
+  if(amount>(replacement?repayLimit:regularLimit))return json({error:'金额超过可付余额，银行退回的款项请从对应原流水重新付款'},409);
   const proof=proofs[0];
   if(legacy.some(p=>String(p.reference).trim().toUpperCase()===reference))return json({error:'流水号已用于历史订单付款'},409);
-  const paymentId=crypto.randomUUID(),paid=batch.paid_cents+amount;writes=[update(paid===batch.total_cents?'待确认到账':'部分付款',paid),env.DB.prepare('INSERT INTO supplier_settlement_payments(id,batch_id,request_id,amount_cents,reference,note,proof_key,proof_name,paid_at,username) SELECT ?,?,?,?,?,?,?,?,?,? WHERE '+saved).bind(paymentId,id,b.requestId,amount,reference,String(b.note||'').slice(0,1000),proof.key,String(proof.name||'凭证').slice(0,160),stamp,u.username,...savedArgs)];
+  const paymentId=crypto.randomUUID(),paid=batch.paid_cents+amount;writes=[update(paid===batch.total_cents?'待确认到账':'部分付款',paid),env.DB.prepare('INSERT INTO supplier_settlement_payments(id,batch_id,request_id,amount_cents,reference,note,proof_key,proof_name,paid_at,username,replaces_payment_id) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE '+saved).bind(paymentId,id,b.requestId,amount,reference,String(b.note||'').slice(0,1000),proof.key,String(proof.name||'凭证').slice(0,160),stamp,u.username,replacement,...savedArgs)];
   writes.push(env.DB.prepare("INSERT INTO supplier_settlement_payment_proofs(payment_id,position,proof_key,proof_name) SELECT ?,CAST(j.key AS INTEGER),json_extract(j.value,'$.key'),substr(COALESCE(json_extract(j.value,'$.name'),'凭证'),1,160) FROM json_each(?) j WHERE "+saved).bind(paymentId,JSON.stringify(proofs.map(p=>({key:p.key,name:String(p.name||'凭证')}))),...savedArgs));
-  let remaining=amount;for(const item of batchItems(id).sort((a,b)=>String(JSON.parse(a.snapshot).dueDate||batch.due_date).localeCompare(String(JSON.parse(b.snapshot).dueDate||batch.due_date))||a.order_no.localeCompare(b.order_no))){const take=Math.min(remaining,item.amount_cents-item.paid_cents);if(take<=0)continue;writes.push(env.DB.prepare('UPDATE supplier_settlement_items SET paid_cents=paid_cents+? WHERE batch_id=? AND task_id=? AND '+saved).bind(take,id,item.task_id,...savedArgs),env.DB.prepare('INSERT INTO supplier_settlement_allocations(payment_id,batch_id,task_id,amount_cents) SELECT ?,?,?,? WHERE '+saved).bind(paymentId,id,item.task_id,take,...savedArgs));remaining-=take;}
-  if(remaining)throw Error('付款分摊失败');detail={paymentId,amount,reference,proofCount:proofs.length};
- }else if(['confirm','issue'].includes(action)){
-  if(u.role!=='supplier')return json({error:'仅供应商可确认到账或申报异常'},403);
-  const payment=await env.DB.prepare('SELECT * FROM supplier_settlement_payments WHERE id=? AND batch_id=?').bind(String(b.paymentId),id).first();if(!payment||payment.receipt_status==='已到账'||Number(b.paymentVersion)!==payment.version)return json({error:'该笔付款已确认或记录已更新'},409);
-  const note=String(b.note||'').trim().slice(0,1000);if(action==='issue'&&!note)return json({error:'请填写未到账或金额差异说明'},422);
-  const confirmed=batch.confirmed_cents+(action==='confirm'?payment.amount_cents:0);writes=[update(confirmed===batch.total_cents?'已结清':batch.status,batch.paid_cents,confirmed),env.DB.prepare('UPDATE supplier_settlement_payments SET receipt_status=?,receipt_note=?,receipt_at=?,receipt_by=?,version=version+1 WHERE id=? AND version=? AND '+saved).bind(action==='confirm'?'已到账':'异常',note,stamp,u.username,payment.id,payment.version,...savedArgs)];detail={paymentId:payment.id,note,amount:payment.amount_cents};
+  let remaining=amount;for(const item of settlementItemsInOrder(batchItems(id),batch.due_date)){
+   const claims=reserved.filter(r=>r.task_id===item.task_id);
+   const capacity=replacement?claims.filter(r=>r.payment_id===replacement).reduce((n,r)=>n+r.due_cents,0):item.amount_cents-item.paid_cents-claims.reduce((n,r)=>n+r.due_cents,0);
+   const take=Math.min(remaining,capacity);if(take<=0)continue;writes.push(env.DB.prepare('UPDATE supplier_settlement_items SET paid_cents=paid_cents+? WHERE batch_id=? AND task_id=? AND '+saved).bind(take,id,item.task_id,...savedArgs),env.DB.prepare('INSERT INTO supplier_settlement_allocations(payment_id,batch_id,task_id,amount_cents) SELECT ?,?,?,? WHERE '+saved).bind(paymentId,id,item.task_id,take,...savedArgs));remaining-=take;}
+  if(remaining)throw Error('付款分摊失败');detail={paymentId,amount,reference,proofCount:proofs.length,replacesPaymentId:replacement};
+ }else if(['confirm','issue','review_receipt'].includes(action)){
+  if(action!=='review_receipt'&&u.role!=='supplier')return json({error:'仅供应商可确认到账或申报异常'},403);
+  const payment=await env.DB.prepare('SELECT * FROM supplier_settlement_payment_balances WHERE id=? AND batch_id=?').bind(String(b.paymentId),id).first();
+  if(!payment||payment.outstanding_cents<=0||Number(b.paymentVersion)!==payment.version)return json({error:'该笔付款已处理或记录已更新'},409);
+  const note=String(b.note||'').trim().slice(0,1000);
+  if(action==='review_receipt'){
+   if(payment.receipt_status!=='异常')return json({error:'该笔付款无待核查异常'},409);
+   if(!note||!['trace','return'].includes(b.outcome))return json({error:'请选择核查结果并填写说明'},422);
+   const returned=b.outcome==='return'?supplierBillMoney(b.returnAmount):0;
+   if(b.outcome==='return'&&(!returned||returned>payment.outstanding_cents))return json({error:'退回金额不能超过本笔尚未到账金额'},422);
+   const proofError=await validateSettlementProofs(env,b.proofs,`supplier-settlements/${id}/reviews/${payment.id}/`);
+   if(proofError)return json({error:proofError},422);
+   const returnReference=String(b.returnReference||'').trim().toUpperCase();
+   if(returned&&(!returnReference||returnReference.length>160))return json({error:'请填写银行退回流水号'},422);
+   if(returned&&await env.DB.prepare('SELECT 1 FROM supplier_settlement_bank_returns WHERE payment_id=? AND reference=?').bind(payment.id,returnReference).first())return json({error:'本笔银行退回流水已登记'},409);
+   const paid=batch.paid_cents-returned;
+   writes=[update(settlementFundsStatus(batch.total_cents,paid,batch.confirmed_cents),paid),env.DB.prepare('UPDATE supplier_settlement_payments SET returned_cents=returned_cents+?,version=version+1 WHERE id=? AND '+saved).bind(returned,payment.id,...savedArgs)];
+   if(returned){
+    const allocations=(await env.DB.prepare('SELECT * FROM supplier_settlement_allocations WHERE payment_id=?').bind(payment.id).all()).results||[];
+    let left=returned;
+    for(const item of settlementItemsInOrder(batchItems(id),batch.due_date).reverse()){
+     const allocation=allocations.find(a=>a.task_id===item.task_id);
+     if(!allocation)continue;
+     const take=Math.min(left,allocation.amount_cents-allocation.returned_cents);
+     if(!take)continue;
+     writes.push(env.DB.prepare('UPDATE supplier_settlement_allocations SET returned_cents=returned_cents+? WHERE payment_id=? AND task_id=? AND '+saved).bind(take,payment.id,item.task_id,...savedArgs),
+      env.DB.prepare('UPDATE supplier_settlement_items SET paid_cents=paid_cents-? WHERE batch_id=? AND task_id=? AND '+saved).bind(take,id,item.task_id,...savedArgs));
+     left-=take;
+     if(!left)break;
+    }
+    if(left)return json({error:'原付款分摊未能对齐，请核对后再处理'},409);
+   }
+   detail={paymentId:payment.id,note,outcome:b.outcome,returned};
+   if(returned){
+    detail.returnReference=returnReference;
+    bankReturnWrite=env.DB.prepare('INSERT INTO supplier_settlement_bank_returns(event_id,payment_id,reference,amount_cents) SELECT ?,?,?,? WHERE '+saved).bind(token,payment.id,returnReference,returned,...savedArgs);
+   }
+   reviewProofWrite=env.DB.prepare("INSERT INTO supplier_settlement_review_proofs(event_id,payment_id,position,proof_key,proof_name) SELECT ?,?,CAST(j.key AS INTEGER),json_extract(j.value,'$.key'),substr(COALESCE(json_extract(j.value,'$.name'),'凭证'),1,160) FROM json_each(?) j WHERE "+saved).bind(token,payment.id,JSON.stringify(b.proofs),...savedArgs);
+  }else{
+   const arrived=action==='confirm'?payment.effective_cents:b.receivedAmount===undefined?payment.arrived_cents:supplierBillMoney(b.receivedAmount);
+   if(action==='issue'&&(!note||arrived<payment.arrived_cents||arrived>=payment.effective_cents))return json({error:'请填写异常说明和本笔累计实收金额，已到账金额不能减少或超过待核对范围'},422);
+   const confirmed=batch.confirmed_cents+arrived-payment.arrived_cents;
+   writes=[update(settlementFundsStatus(batch.total_cents,batch.paid_cents,confirmed),batch.paid_cents,confirmed),env.DB.prepare('UPDATE supplier_settlement_payments SET received_cents=?,receipt_status=?,receipt_note=?,receipt_at=?,receipt_by=?,version=version+1 WHERE id=? AND '+saved).bind(arrived,action==='confirm'?'已到账':'异常',note,stamp,u.username,payment.id,...savedArgs)];
+   detail={paymentId:payment.id,note,amount:payment.amount_cents,arrived};
+  }
  }else return json({error:'不支持的操作'},422);
- writes.push(settlementEvent(env,u,id,action,detail,stamp,saved,savedArgs));const result=await env.DB.batch(writes);return result[0].meta.changes?json({ok:true}):json({error:'记录已更新，请刷新重试'},409);
+ writes.push(settlementEvent(env,u,id,action,detail,stamp,saved,savedArgs,token));if(reviewProofWrite)writes.push(reviewProofWrite);
+ if(bankReturnWrite)writes.push(bankReturnWrite);
+ const result=await env.DB.batch(writes);return result[0].meta.changes?json({ok:true}):json({error:'记录已更新，请刷新重试'},409);
  }catch(e){return json({error:/UNIQUE|constraint|locked|already paid/i.test(e.message)?'订单已进入结算或流水重复，请刷新核对':e.message},409);}
 }
 async function supplierSettlementLinks(env){return (await env.DB.prepare('SELECT i.task_id,b.id,b.status,i.paid_cents,i.amount_cents FROM supplier_settlement_items i JOIN supplier_settlements b ON b.id=i.batch_id WHERE i.active=1').all()).results||[];}

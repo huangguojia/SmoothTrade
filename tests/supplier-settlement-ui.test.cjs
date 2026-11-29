@@ -89,6 +89,24 @@ assert(!host.innerHTML.includes('ORIGINAL-REF'));
   assert.match(drawer,/已确认到账<strong>USD 2.00/);
   assert.match(drawer,/到账异常 · BANK-1 · 首笔延迟/);
  }
+ const returned={...detail.payments[0],returned_cents:500,arrived_cents:200,effective_cents:200,outstanding_cents:0,repay_due_cents:500};
+ detail.payments=[returned];
+ detail.events=[{id:'review-event',action:'review_receipt',username:'finance',detail:JSON.stringify({paymentId:returned.id,outcome:'return',returned:500,returnReference:'BANK-RETURN',note:'已核查银行凭证'})}];
+ detail.reviewProofs=[{event_id:'review-event',proof_key:'review-proof',proof_name:'回单.pdf'}];
+ for(const role of ['operations','finance','supplier']){
+  c.currentRole=role;
+  await c.openSettlement(live.id);
+  assert.match(drawer,/部分到账，余款退回/);
+  assert.match(drawer,/净付款 USD 2.00/);
+  assert.match(drawer,/BANK-RETURN/);
+  assert.match(drawer,/回单.pdf/);
+  assert.equal(drawer.includes('data-receipt-repay='),role==='finance');
+  assert(!drawer.includes('data-settlement-action="confirm"'));
+ }
+ c.currentRole='finance';
+ c.openReceiptFinance(returned.id,true);
+ assert.match(drawer,/data-replaces="first"/);
+ assert.match(drawer,/max="5"/);
  const original=detail.batch={...live,status:'已驳回',issue_cents:0};
  detail.items=[{task_id:'A',order_no:'A',snapshot:{items:[]}}];
  detail.payments=[];detail.events=[];

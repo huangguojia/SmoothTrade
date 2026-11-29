@@ -1465,3 +1465,23 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 重新申请结算	Reapply for settlement	Volver a solicitar la liquidación
 原单有订单已不可结算，请在可结算订单中重新选择	Some original orders are no longer eligible. Select orders from the eligible list.	Algunos pedidos originales ya no son elegibles. Vuelve a seleccionar los pedidos disponibles.
 到账异常	Receipt issue	Incidencia en la recepción del pago
+核查并补充凭证	Review and add evidence	Revisar y adjuntar comprobantes
+本笔累计实收	Total received for this payment	Total recibido de este pago
+净付款	Net paid	Pago neto
+原付款流水	Original payment reference	Referencia del pago original
+重付流水	Replacement payment reference	Referencia del nuevo pago
+到账异常核查	Receipt issue review	Revisión de incidencia de cobro
+补充凭证，待供应商核实	Add evidence for supplier verification	Adjuntar comprobante para que el proveedor lo verifique
+银行已退回	Returned by bank	Devuelto por el banco
+银行实际退回金额	Amount returned by the bank	Importe devuelto por el banco
+银行退回流水号	Bank return reference	Referencia bancaria de devolución
+核查结果	Review result	Resultado de la revisión
+核查说明	Review notes	Notas de la revisión
+核查凭证	Review evidence	Comprobante de la revisión
+部分到账，余款退回	Part received, balance returned	Recibido en parte, saldo devuelto
+保存核查结果	Save review	Guardar revisión
+财务核查	Finance review	Revisión financiera
+重新付款	Register replacement payment	Registrar nuevo pago
+银行退回	Bank return	Devolución bancaria
+返回结算单	Back to settlement	Volver a la liquidación
+确认本笔净付款已全部到账	Confirm full net payment received	Confirmar recepción de todo el pago neto
