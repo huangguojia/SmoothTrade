@@ -15,7 +15,7 @@ function settlementTone(s){return ['已结清','已到账'].includes(s)?'teal':[
 function settlementDueRange(b){return b.dueStart&&b.dueEnd&&b.dueStart!==b.dueEnd?`${b.dueStart} 至 ${b.dueEnd}`:b.dueStart||b.due_date;}
 function settlementTermText(r){return r.mode==='monthly'?`自然月结 · ${r.period}（${r.basis==='order_date'?'按订单日期':'按签收日期·历史规则'}，次月${r.paymentDay||1}日付款）`:r.days===0?'签收即结':`签收后 ${r.days} 天`;}
 function settlementTabs(){
- const tabs=[['available','可结算订单'],['batches','结算单'],['payments','收款记录']];
+ const tabs=[['available','可结算订单'],['batches','结算单'],['payments',currentRole==='supplier'?'收款记录':'付款记录']];
  if(currentRole==='operations')tabs.unshift(['bills','应付货款核对']);
  return '<div class="settlement-tabs">'+tabs.map(([key,label])=>
    `<button data-settlement-tab="${key}" class="${key===settlementTab?'active':''}">${label}</button>`).join('')+'</div>';
@@ -77,7 +77,8 @@ function renderSettlementCenter(target=null){
  }else if(settlementTab==='batches')host.innerHTML=settlementTable(['结算单','供应商','到期日','总金额','已付 / 剩余','状态','操作'],d.batches.filter(settlementMatches).map(b=>`<tr><td class="settlement-id">${esc(b.id)}<small>${esc(b.created_at.slice(0,10))}</small></td><td>${esc(b.supplierName)}</td><td>${esc(settlementDueRange(b))}<small>${b.mixedTerms?'合并账期 · 逐单保留到期日':b.period?esc(b.period)+' 自然月':''}</small></td><td>${money(b.total_cents/100,b.currency)}</td><td>${money(b.paid_cents/100,b.currency)}<small>剩余 ${money((b.total_cents-b.paid_cents)/100,b.currency)}</small></td><td>${status(b.status,settlementTone(b.status))}${b.blockedReason?`<small class="negative">${esc(b.blockedReason)}</small>`:''}</td><td><button class="action-button" data-settlement-open="${esc(b.id)}">查看 / 处理</button></td></tr>`));
  else{
   const payments=d.payments.map(p=>({...p,...{currency:d.batches.find(b=>b.id===p.batch_id)?.currency},batch:d.batches.find(b=>b.id===p.batch_id)})).filter(p=>settlementMatches({...p,due_date:p.batch?.due_date,period:p.batch?.period,periods:p.batch?.periods,status:p.batch?.status}));
-  host.innerHTML=settlementTable(['付款日期','结算单 / 流水','付款金额','到账状态','操作'],payments.map(p=>`<tr><td>${esc(p.paid_at.slice(0,10))}</td><td class="settlement-id">${esc(p.batch_id)}<small>${esc(p.reference)}</small></td><td>${money(p.amount_cents/100,p.currency)}</td><td>${status(p.receipt_status,settlementTone(p.receipt_status))}</td><td><button class="action-button" data-settlement-open="${esc(p.batch_id)}">查看 / 确认到账</button></td></tr>`))+`<details class="settlement-excluded"><summary>历史逐单付款（${d.legacyPayments.length}，不重复结算）</summary>${d.legacyPayments.map(p=>`<p>${esc(p.orderNo)} · ${money(p.amount_cents/100,p.currency)} · ${esc(p.reference)} · ${esc(p.paid_at)}</p>`).join('')||'无'}</details>`;
+  const legacyPayments=d.legacyPayments.filter(settlementMatches);
+  host.innerHTML=settlementTable(['付款日期','结算单 / 流水','付款金额','到账状态','操作'],payments.map(p=>`<tr><td>${esc(p.paid_at.slice(0,10))}</td><td class="settlement-id">${esc(p.batch_id)}<small>${esc(p.reference)}</small></td><td>${money(p.amount_cents/100,p.currency)}</td><td>${status(p.receipt_status,settlementTone(p.receipt_status))}</td><td><button class="action-button" data-settlement-open="${esc(p.batch_id)}">${currentRole==='supplier'?'查看 / 确认到账':'查看付款记录'}</button></td></tr>`))+`<details class="settlement-excluded"><summary>历史逐单付款（${legacyPayments.length}，不重复结算）</summary>${legacyPayments.map(p=>`<p>${esc(p.orderNo)} · ${esc(p.supplierName)} · ${money(p.amount_cents/100,p.currency)} · ${esc(p.reference)} · ${esc(p.paid_at)} · ${esc(p.username)}${p.note?' · '+esc(p.note):''}</p>`).join('')||'无'}</details>`;
  }
 const list=host.querySelector('.supplier-table-scroll');if(list)list.scrollTop=scroll;
 }

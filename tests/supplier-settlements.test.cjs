@@ -9,20 +9,48 @@ const env={FILES:{async head(key){return key.endsWith('proof.pdf')?{}:null},asyn
 const c={console,Request,Response,URL,Date,TextEncoder,Uint8Array,crypto:require('crypto').webcrypto,structuredClone};vm.createContext(c);vm.runInContext(['worker/supplier-settlements.js','worker/supplier-prices.js','worker/supplier-finance.js','worker/suppliers.js'].map(f=>fs.readFileSync(f,'utf8')).join('\n')+'\n'+fs.readFileSync('worker/index.js','utf8').split('export default {')[0].replace('__HTML__','""').replace('__CSS__','""').replace('__APP__','""'),c);
 const ops={role:'operations',username:'ops',categories:['A']},supplier={role:'supplier',username:'sup.S',supplierId:'S'},finance={role:'finance',username:'finance'},admin={role:'admin',username:'admin'};
 const uuid=()=>require('crypto').randomUUID();
-function seed(id,{owner='S',currency='CNY',date='2026-01-01',amount=3000,signed=true,orderDate=date}={}){state.orders.push({orderNo:id,date:orderDate,sku:'A1',qty:2,fulfillmentStatus:signed?'已签收':'待发货',deliveredAt:date,orderReviewStatus:'已确认',paymentStatus:'已付款'});db.prepare('UPDATE app_state SET payload=?,version=version+1').run(JSON.stringify(state));db.prepare("INSERT INTO supplier_tasks(id,order_no,supplier_id,payload,status,created_at,updated_at) VALUES(?,?,?,'{}','已核实','now','now')").run(id,id,owner);db.prepare("INSERT INTO supplier_bills(task_id,supplier_id,currency,origin,items,goods_cents,total_cents,status,task_snapshot,updated_at,updated_by,mutation_id) VALUES(?,?,?,'国内发货',?,?,?,'已确认','{}','now','test','seed')").run(id,owner,currency,JSON.stringify([{sku:'A1',qty:2,unitCents:amount/2,totalCents:amount}]),amount,amount);}
+function seed(id,{owner='S',currency='CNY',date='2026-01-01',amount=3000,signed=true,orderDate=date,orderNo=id}={}){if(!state.orders.some(o=>o.orderNo===orderNo))state.orders.push({orderNo,date:orderDate,sku:'A1',qty:2,fulfillmentStatus:signed?'已签收':'待发货',deliveredAt:date,orderReviewStatus:'已确认',paymentStatus:'已付款'});db.prepare('UPDATE app_state SET payload=?,version=version+1').run(JSON.stringify(state));db.prepare("INSERT INTO supplier_tasks(id,order_no,supplier_id,payload,status,created_at,updated_at) VALUES(?,?,?,'{}','已核实','now','now')").run(id,orderNo,owner);db.prepare("INSERT INTO supplier_bills(task_id,supplier_id,currency,origin,items,goods_cents,total_cents,status,task_snapshot,updated_at,updated_by,mutation_id) VALUES(?,?,?,'国内发货',?,?,?,'已确认','{}','now','test','seed')").run(id,owner,currency,JSON.stringify([{sku:'A1',qty:2,unitCents:amount/2,totalCents:amount}]),amount,amount);}
 async function call(path,u=supplier,b){const url=new URL('https://test/api/supplier-settlements'+path),r=await c.supplierSettlementsApi(new Request(url,{method:b?'POST':'GET',...(b?{body:JSON.stringify(b)}:{})}),env,u,url);return {status:r.status,data:await r.json()};}
 const batch=id=>db.prepare('SELECT * FROM supplier_settlements WHERE id=?').get(id);
 async function action(id,act,u,extra={}){return call('/'+id+'/action',u,{action:act,version:batch(id).version,...extra});}
 async function create(ids,requestId=uuid()){return call('/create',supplier,{taskIds:ids,versions:Object.fromEntries(ids.map(id=>[id,1])),requestId});}
 (async()=>{
-seed('O1');db.exec("UPDATE supplier_tasks SET status='已发货' WHERE id='O1'");seed('O2');seed('UNSIGNED',{signed:false});seed('OTHER',{owner:'X'});seed('USD',{currency:'USD'});seed('BADDATE',{date:'2026-02-30'});seed('OLD');db.prepare("INSERT INTO supplier_bill_payments VALUES('OLD',1,3000,'CNY','old-ref','','now','ops','old')").run();
+seed('O1');db.exec("UPDATE supplier_tasks SET status='已发货' WHERE id='O1'");seed('O2');seed('UNSIGNED',{signed:false});seed('OTHER',{owner:'X'});seed('USD',{currency:'USD'});seed('BADDATE',{date:'2026-02-30'});seed('OLD');db.prepare("INSERT INTO supplier_bill_payments VALUES('OLD',1,3000,'CNY','old-ref','原付款说明','2026-01-05','ops','old')").run();
 let r=await call('');assert.equal(r.status,200);assert.deepEqual(r.data.available.map(x=>x.taskId).sort(),['O1','O2','USD']);assert(r.data.excluded.some(x=>x.taskId==='BADDATE'));assert.equal(c.settlementDue('2026-01-31',30),'2026-03-02');assert.equal((await call('',{role:'distributor'})).status,403);
+seed('OLD-X',{owner:'X',orderNo:'OLD'});
+const otherSupplier={role:'supplier',username:'sup.X',supplierId:'X'};
+const historical={...db.prepare("SELECT * FROM supplier_bill_payments WHERE task_id='OLD'").get(),orderNo:'OLD',supplierName:'S'};
+for(const actor of [supplier,ops,finance]){
+ const ledger=(await call('',actor)).data;
+ assert.deepEqual(ledger.legacyPayments,[historical]);
+ assert(!ledger.available.some(row=>row.taskId==='OLD'));
+}
+assert.deepEqual((await call('',otherSupplier)).data.legacyPayments,[]);
+assert.deepEqual((await call('',{...ops,categories:['B']})).data.legacyPayments,[]);
+const mixed=await create(['O1','OLD']);
+assert.equal(mixed.status,409);
+assert.match(mixed.data.error,/OLD.*已逐单付款/);
+assert.equal(db.prepare('SELECT count(*) n FROM supplier_settlement_items').get().n,0);
 assert.equal((await call('/terms',supplier,{supplierId:'S',days:30,version:0})).status,403);
 assert.equal((await call('/terms',admin,{supplierId:'S',days:30,version:0})).status,200);assert.equal(db.prepare("SELECT settlement_days n FROM supplier_bills WHERE task_id='O1'").get().n,0);seed('FUTURE',{date:'2099-01-01'});assert.equal(db.prepare("SELECT settlement_days n FROM supplier_bills WHERE task_id='FUTURE'").get().n,30);assert.equal((await call('/terms',admin,{supplierId:'S',days:0,version:0})).status,409);await call('/terms',admin,{supplierId:'S',days:0,version:1});
 assert.equal((await create(['O1','USD'])).status,422);assert.equal((await create(['O1','FUTURE'])).status,409);assert.equal((await create(['OTHER'])).status,403);assert.equal((await create(['OLD'])).status,409);
 failAudit=true;r=await create(['O1']);assert.equal(r.status,409);assert.equal(db.prepare('SELECT count(*) n FROM supplier_settlements').get().n,0);failAudit=false;
+const sibling=await call('/create',otherSupplier,{taskIds:['OLD-X'],versions:{'OLD-X':1},requestId:uuid()});
+assert.equal(sibling.status,201);
+assert.equal((await call('/'+sibling.data.id,otherSupplier)).data.items[0].order_no,'OLD');
 const requestId=uuid();r=await create(['O1','O2'],requestId);assert.equal(r.status,201,JSON.stringify(r));const id=r.data.id;assert.equal((await create(['O1','O2'],requestId)).data.id,id);assert.equal((await create(['O1'])).status,409);assert.equal((await call('/'+id,{role:'supplier',supplierId:'X'})).status,404);assert.equal((await call('/'+id,{role:'operations',categories:['B']})).status,404);
 assert.throws(()=>db.exec("UPDATE supplier_bills SET total_cents=1234 WHERE task_id='O1'"),/locked/);assert.throws(()=>db.exec("UPDATE supplier_tasks SET payload='changed' WHERE id='O1'"),/locked/);assert.throws(()=>db.exec("INSERT INTO supplier_bill_payments VALUES('O1',1,3000,'CNY','ref','','now','ops','x')"),/settlement batch/);
+// Simulate a ledger imported with an overlapping legacy payment. Neither approval nor payout may proceed.
+db.exec('SAVEPOINT historical_overlap');
+db.exec('DROP TRIGGER supplier_settlement_legacy_payment_guard');
+db.exec("INSERT INTO supplier_bill_payments VALUES('O1',1,3000,'CNY','overlap','','now','ops','old')");
+assert.match((await call('/'+id,ops)).data.batch.blockedReason,/历史逐单付款/);
+assert.equal((await action(id,'approve',ops)).status,409);
+db.prepare("UPDATE supplier_settlements SET status='待付款' WHERE id=?").run(id);
+assert.equal((await action(id,'pay',finance,{amount:30,requestId:uuid(),reference:'BLOCKED'})).status,409);
+assert.equal(batch(id).paid_cents,0);
+db.exec('ROLLBACK TO historical_overlap');
+db.exec('RELEASE historical_overlap');
 assert.equal((await action(id,'approve',supplier)).status,403);assert.equal((await action(id,'approve',ops)).status,200);assert.equal((await action(id,'pay',ops)).status,403);
 const pay=(amount,reference,requestId=uuid())=>({amount,reference,requestId,proof:{key:'supplier-settlements/'+id+'/proof.pdf',name:'proof.pdf'}});
 assert.equal((await action(id,'pay',finance,pay(61,'over'))).status,422);assert.equal((await action(id,'pay',finance,pay(10,'OLD-REF'))).status,409);assert.equal((await action(id,'pay',finance,{...pay(10,'badproof'),proof:{key:'supplier-settlements/other/proof.pdf'}})).status,422);
@@ -30,11 +58,19 @@ const proofs=[{key:'supplier-settlements/'+id+'/proof.pdf',name:'first.pdf'},{ke
 for(const invalid of [[],[proofs[0],proofs[0]],Array.from({length:11},(_,i)=>({key:'supplier-settlements/'+id+'/'+i+'proof.pdf'})),[proofs[0],{key:'supplier-settlements/other/proof.pdf'}],[proofs[0],{key:'supplier-settlements/'+id+'/missing.pdf'}]])assert.equal((await action(id,'pay',finance,{...pay(40,'invalid'),proofs:invalid})).status,422);
 failAudit=true;assert.equal((await action(id,'pay',finance,{...pay(40,'rollback'),proofs})).status,409);failAudit=false;assert.equal(batch(id).paid_cents,0);assert.equal(db.prepare('SELECT count(*) n FROM supplier_settlement_payment_proofs').get().n,0);
 const retry=uuid();r=await action(id,'pay',finance,{...pay(40,'p1',retry),proofs});assert.equal(r.status,200,JSON.stringify(r));assert.equal(db.prepare('SELECT count(*) n FROM supplier_settlement_payment_proofs').get().n,2);assert.equal((await call('/'+id)).data.payments[0].proofs[1].name,'second.pdf');
+for(const user of [ops,supplier,admin]){
+ assert.equal((await action(id,'pay',user,{...pay(40,'p1',retry),version:1})).status,403);
+}
+assert.equal(db.prepare('SELECT count(*) n FROM supplier_settlement_payments').get().n,1);
+assert.equal((await create(['O1'])).status,409);
 const proofUrl=new URL('https://test/api/supplier-settlements/'+id+'/proof?key='+encodeURIComponent(proofs[1].key));for(const user of [supplier,ops,finance]){const response=await c.supplierSettlementsApi(new Request(proofUrl),env,user,proofUrl);assert.equal(response.status,200);assert.equal(await response.text(),'PDF DATA');}assert.equal((await c.supplierSettlementsApi(new Request(proofUrl),env,{role:'supplier',supplierId:'X'},proofUrl)).status,404);
 assert.equal(batch(id).paid_cents,4000);assert.equal(batch(id).status,'部分付款');assert.equal((await action(id,'pay',finance,pay(40,'p1',retry))).status,200);assert.equal(batch(id).paid_cents,4000);assert.equal(db.prepare("SELECT paid_cents FROM supplier_settlement_items WHERE task_id='O1'").get().paid_cents,3000);assert.equal(db.prepare("SELECT paid_cents FROM supplier_settlement_items WHERE task_id='O2'").get().paid_cents,1000);
 assert.throws(()=>db.exec("INSERT INTO supplier_bill_payments VALUES('USD',1,3000,'USD','p1','','now','ops','x')"),/reference/);
 assert.equal((await action(id,'reject',ops,{note:'no'})).status,409);let p=db.prepare('SELECT * FROM supplier_settlement_payments').get();assert.equal((await action(id,'issue',supplier,{paymentId:p.id,paymentVersion:p.version,note:'尚未收到'})).status,200);p=db.prepare('SELECT * FROM supplier_settlement_payments').get();assert.equal(p.receipt_status,'异常');assert.equal((await action(id,'confirm',supplier,{paymentId:p.id,paymentVersion:p.version})).status,200);assert.equal(batch(id).confirmed_cents,4000);assert.equal((await action(id,'confirm',supplier,{paymentId:p.id,paymentVersion:p.version})).status,409);
 assert.equal((await action(id,'pay',finance,pay(20,'p2'))).status,200);assert.equal(batch(id).status,'待确认到账');p=db.prepare("SELECT * FROM supplier_settlement_payments WHERE reference='P2'").get();assert.equal((await action(id,'confirm',supplier,{paymentId:p.id,paymentVersion:p.version})).status,200);assert.equal(batch(id).status,'已结清');assert.equal(db.prepare('SELECT sum(amount_cents) n FROM supplier_settlement_allocations').get().n,6000);
+assert.equal((await create(['O1','O2'])).status,409);
+assert(!(await call('')).data.available.some(t=>['O1','O2','OLD'].includes(t.taskId)));
+assert.deepEqual((await call('',finance)).data.legacyPayments,[historical]);
 assert.equal((await create(['FUTURE'])).status,409);const realToday=c.settlementToday;c.settlementToday=()=> '2099-03-01';r=await create(['FUTURE']);c.settlementToday=realToday;const future=r.data.id;await action(future,'approve',ops);assert.equal((await action(future,'pay',finance,{amount:30,reference:'future',requestId:uuid()})).status,409);await action(future,'reject',ops,{note:'重新对账'});assert((await call('')).data.available.some(x=>x.taskId==='FUTURE'));
 r=await create(['USD']);const withdrawn=r.data.id;await action(withdrawn,'withdraw',supplier,{note:'重新提交'});assert((await call('')).data.available.some(x=>x.taskId==='USD'));
 // Maximum size stays below D1 statement parameter limit, and immutable snapshots survive future changes.

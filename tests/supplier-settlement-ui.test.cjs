@@ -36,3 +36,33 @@ assert.equal(JSON.stringify(shipping),JSON.stringify([{origin:'国内发货',ord
 assert.equal(c.settlementShippingSummary([{order_no:'same',snapshot:{origin:'国内发货',items:[{qty:1}]}},{order_no:'same',snapshot:{origin:'国内发货',items:[{qty:2}]}}])[0].orders,1);
 assert.equal(c.settlementShippingSummary([]).length,2);
 console.log('PASS shipping overview counts orders, sums SKU quantities and separates missing origin');
+
+vm.runInContext(`
+ settlementTab='payments';
+ settlementFilter={q:'ORIGINAL',currency:'USD',due:'',month:'',status:''};
+ settlementData.legacyPayments=[{orderNo:'OLD-ORDER',supplierName:'Original Supplier',currency:'USD',amount_cents:3000,reference:'ORIGINAL-REF',paid_at:'2026-01-05',username:'ops-original',note:'历史转账'}];
+ renderSettlementCenter();
+`,c);
+for(const value of ['OLD-ORDER','Original Supplier','USD 30.00','ORIGINAL-REF','2026-01-05','ops-original','历史转账'])assert(host.innerHTML.includes(value));
+assert(!host.innerHTML.includes('data-settlement-action="pay"'));
+vm.runInContext("settlementFilter.currency='CNY';renderSettlementCenter()",c);
+assert(!host.innerHTML.includes('ORIGINAL-REF'));
+
+(async()=>{
+ let drawer;
+ c.crypto=require('node:crypto').webcrypto;
+ const detail={batch:{id:'batch',currency:'USD',status:'待审核',due_date:'2026-11-08',total_cents:3000,paid_cents:0},items:[],payments:[],allocations:[],events:[]};
+ c.supplierRequest=async()=>detail;
+ c.showDrawer=(_section,_title,content)=>{drawer=content;};
+ for(const role of ['operations','finance','supplier']){
+  c.currentRole=role;c.sessionUser={username:role};
+  for(const state of ['待审核','待付款','部分付款','已结清']){
+   detail.batch.status=state;drawer='';
+   await c.openSettlement('batch');
+   assert.match(drawer,/付款与到账记录/);
+   assert.equal(drawer.includes('data-settlement-action="approve"'),role==='operations'&&state==='待审核');
+   assert.equal(drawer.includes('data-settlement-action="pay"'),role==='finance'&&['待付款','部分付款'].includes(state));
+  }
+ }
+ console.log('PASS historical payment search and role-specific approval and payment controls');
+})().catch(error=>{console.error(error);process.exitCode=1;});

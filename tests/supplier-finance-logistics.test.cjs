@@ -43,13 +43,27 @@ assert.equal((await request(ops,{action:'return',version:4,note:'未约定加价
 assert.equal((await request(supplier,{...proposal,version:5})).status,200);assert.equal((await request(ops,{action:'approve',version:6})).status,200);assert.equal(db.prepare('SELECT total_cents FROM supplier_bills').get().total_cents,3700);
 // Updating future prices cannot mutate the reviewed order or bill.
 const orderBefore=JSON.stringify(get().orders[0]);assert.equal((await call('suppliers/prices',ops,{supplierId:'S',sku:'A1',origin:'国内发货',currency:'CNY',unitPrice:'17',version:1})).status,200);assert.equal((await call('suppliers/prices',ops,{supplierId:'S',sku:'A1',origin:'国内发货',currency:'CNY',unitPrice:'18',version:1})).status,409);assert.equal(JSON.stringify(get().orders[0]),orderBefore);assert.equal(db.prepare('SELECT total_cents FROM supplier_bills').get().total_cents,3700);
-// Only operations can register a real payment; duplicate and post-payment edits are blocked.
-assert.equal((await request(supplier,{action:'pay',version:7,reference:'X'})).status,403);
-assert.equal((await request(ops,{action:'pay',version:7,reference:''})).status,422);
-assert.equal((await request(ops,{action:'pay',version:7,reference:'BANK-001',note:'实际转账'})).status,200);
-assert.equal((await request(ops,{action:'pay',version:8,reference:'BANK-001'})).status,409);
+// The retired form must not create a payment, an audit event or a bill revision.
+const paymentCount=()=>db.prepare('SELECT count(*) n FROM supplier_bill_payments').get().n;
+const eventCount=()=>db.prepare('SELECT count(*) n FROM supplier_bill_events').get().n;
+const initialEvents=eventCount();
+for(const user of [ops,supplier,{role:'finance',username:'finance'},{role:'admin',username:'admin'}]){
+ for(const version of [6,7])assert.equal((await request(user,{action:'pay',version,reference:'BANK-001'})).status,403);
+}
+assert.equal(db.prepare('SELECT version FROM supplier_bills').get().version,7);
+assert.equal(paymentCount(),0);
+assert.equal(eventCount(),initialEvents);
+// Restore an original row exactly as the old writer stored it.
+db.prepare('INSERT INTO supplier_bill_payments VALUES(?,?,?,?,?,?,?,?,?)').run(id,7,3700,'CNY','BANK-001','历史转账','2026-01-05','ops','historical');
+db.prepare('UPDATE supplier_bills SET version=8 WHERE task_id=?').run(id);
+for(const user of [ops,supplier]){
+ const {payment}= (await call('suppliers/finance',user)).data.records[0];
+ assert.deepEqual([payment.amount_cents,payment.currency,payment.reference,payment.note,payment.paid_at,payment.username],[3700,'CNY','BANK-001','历史转账','2026-01-05','ops']);
+}
+assert.equal((await request(ops,{action:'pay',version:8,reference:'BANK-002'})).status,403);
+assert.equal((await request(ops,{action:'return',version:8,note:'退回'})).status,409);
 assert.equal((await request(supplier,{...proposal,version:8})).status,409);
-assert.equal((await call('suppliers/finance',supplier)).data.records[0].payment.amount_cents,3700);
+assert.equal(paymentCount(),1);
 // Both parties share logistics; only operations completes.
 const action=async(u,action,extra={})=>{t=db.prepare('SELECT * FROM supplier_tasks').get();return call('supplier-tasks/'+id+'/action',u,{version:t.version,action,...extra});};
 assert.equal(db.prepare('SELECT status FROM supplier_tasks WHERE id=?').get(id).status,'备货中');assert.equal((await action(supplier,'ship',{carrier:'UPS',trackingNo:'SUP1'})).status,200);assert.equal(get().orders[0].trackingNo,'SUP1');assert.equal((await action(ops,'ship',{carrier:'DHL',trackingNo:'OPS1'})).status,200);assert.equal((await call('supplier-tasks',supplier)).data.tasks[0].tracking_no,'OPS1');assert.equal((await c.performOrderAction(env,supplier,'O','delivery',{})).status,403);assert((await c.performOrderAction(env,ops,'O','delivery',{})).ok);

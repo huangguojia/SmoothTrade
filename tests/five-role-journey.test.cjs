@@ -125,17 +125,20 @@ async function trade(origin, password,supplierType) {
   assert.deepEqual(issued.map(x=>[x.qty,x.costCents]),[[2,600]]);
   const eligible = available.find(r => r.orderNo === orderNo);
   assert.equal(eligible.amount, 1900);
+  await ops('suppliers/finance/'+task.id,{action:'pay',version:eligible.billVersion,reference:'RETIRED-ORDER-PAY'},403);
   const claim = {requestId:randomUUID(), taskIds:[task.id], versions:{[task.id]:eligible.billVersion}};
   const {id} = await supplier('supplier-settlements/create', claim);
   assert.equal((await supplier('supplier-settlements/create', claim)).id, id);
   const batchPath = 'supplier-settlements/' + id;
   const pending = (await ops('supplier-settlements')).batches.find(b => b.id === id);
   assert.equal(pending.status, '待审核');
+  await finance(batchPath + '/action',{action:'pay',version:pending.version},409);
   await ops(batchPath + '/action', {action:'approve', version:pending.version});
   for (const amount of [7,12]) {
     const {batch} = await finance(batchPath);
     const attachment = await finance(batchPath + '/proof', proof('payout-' + amount));
     const payout = {action:'pay', requestId:randomUUID(), version:batch.version, amount, reference:'FLOW-PAY-' + amount, proofs:[attachment]};
+    await ops(batchPath + '/action', payout,403);
     await finance(batchPath + '/action', payout);
     await finance(batchPath + '/action', payout);
     const detail = await supplier(batchPath);
@@ -147,6 +150,8 @@ async function trade(origin, password,supplierType) {
   }
   const final = await finance(batchPath);
   assert.equal(final.batch.status, '已结清');
+  assert(!(await supplier('supplier-settlements')).available.some(r=>r.taskId===task.id));
+  await supplier('supplier-settlements/create',{...claim,requestId:randomUUID()},409);
   assert.deepEqual([final.batch.total_cents,final.batch.paid_cents,final.batch.confirmed_cents], [1900,1900,1900]);
   assert.deepEqual(final.payments.map(p => p.receipt_status), ['已到账','已到账']);
   assert.equal((await buyer('state')).state.skus.find(s => s.sku === sku).availableQty, 0);

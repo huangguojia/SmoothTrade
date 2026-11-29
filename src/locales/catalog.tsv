@@ -1452,3 +1452,13 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 请先在供应商管理中新增供应商。	Add a supplier in Supplier management first.	Añade primero un proveedor en Gestión de proveedores.
 请联系管理员在供应商管理中设置与采购价币种一致的运费	Ask an administrator to set freight in the purchase price currency in Supplier management	Pide al administrador que configure el flete en la moneda de compra en Gestión de proveedores
 运费未设置，请联系管理员在供应商管理中配置	Shipping rate missing. Ask an administrator to configure it in Supplier management.	Falta la tarifa de envío. Pide al administrador que la configure en Gestión de proveedores.
+应付账单	Payable bill	Cuenta por pagar
+付款记录	Payment records	Registros de pagos
+查看付款记录	View payment records	Ver registros de pagos
+历史逐单付款	Historical order payments	Pagos históricos por pedido
+不重复结算	Excluded from new settlements	Excluidos de nuevas liquidaciones
+逐单付款已停用，请由财务在已审核的结算单中登记付款	Order-level payments are closed. Finance records payments on approved settlements.	El registro de pagos por pedido está cerrado. Finanzas registra los pagos en liquidaciones aprobadas.
+财务在已审核的结算单中登记付款。	Finance records payments on approved settlements.	Finanzas registra los pagos en liquidaciones aprobadas.
+已逐单付款，请在历史逐单付款中查看	Already paid. See historical order payments.	Ya pagado. Consulta los pagos históricos por pedido.
+该笔货款已有历史逐单付款记录	A historical order payment already covers this payable.	Ya existe un pago histórico para este importe.
+已进入结算单	Already included in a settlement	Ya incluido en una liquidación

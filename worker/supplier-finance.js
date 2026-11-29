@@ -3,6 +3,8 @@ function supplierBillEligible(t,lines){return !['待放行','已撤回'].include
 function supplierBillMoney(value){if(value===null||value===undefined||value===''||!/^\d+(?:\.\d{1,2})?$/.test(String(value)))throw Error('金额必须为非负数，最多两位小数');const n=Math.round(Number(value)*100);if(!Number.isSafeInteger(n)||n>1000000000)throw Error('金额超出允许范围');return n;}
 function supplierBillNeedsReview(b){return !['review_locked','operator_confirmed'].includes(b.pricing_source)||!!b.review_note||!!b.proposed;}
 async function supplierFinanceApi(req,env,u,url,state,row){
+ const body=req.method==='POST'?await req.json():null;
+ if(body?.action==='pay')return json({error:'逐单付款已停用，请由财务在已审核的结算单中登记付款'},403);
  const tasks=(await env.DB.prepare('SELECT t.*,a.name AS supplier_name FROM supplier_tasks t JOIN supplier_accounts a ON a.id=t.supplier_id ORDER BY t.created_at DESC').all()).results||[];
  const linesFor=t=>(state.orders||[]).filter(x=>x.orderNo===t.order_no);
  const visible=t=>u.role==='supplier'?t.supplier_id===u.supplierId&&!['待放行','已撤回'].includes(t.status):supplierScope(u,state,linesFor(t));
@@ -16,7 +18,7 @@ async function supplierFinanceApi(req,env,u,url,state,row){
  if(req.method!=='POST'||url.pathname!==`/api/suppliers/finance/${id}`)return json({error:'不支持的财务操作'},404);
  if(settlementLinks.some(s=>s.task_id===id))return json({error:'该账单已进入结算单，请在供应商结算中处理'},409);
  if(!supplierBillEligible(t,linesFor(t)))return json({error:'订单已停止或撤回，不能提交货款'},409);
- const b=await req.json(),old=bills.find(b=>b.task_id===id),version=Number(b.version),stamp=new Date().toISOString(),token=crypto.randomUUID();
+ const b=body,old=bills.find(b=>b.task_id===id),version=Number(b.version),stamp=new Date().toISOString(),token=crypto.randomUUID();
  if(!Number.isInteger(version)||version!==(old?.version||0))return json({error:'账单已更新，请刷新后重试'},409);
  if(payments.some(p=>p.task_id===id))return json({error:'该账单已登记付款，不能重复付款或直接改写金额'},409);
  if(b.action==='generate'){
@@ -30,12 +32,6 @@ async function supplierFinanceApi(req,env,u,url,state,row){
   const guard='EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=?) AND EXISTS(SELECT 1 FROM supplier_tasks WHERE id=? AND version=?)'+(old?' AND EXISTS(SELECT 1 FROM supplier_bills WHERE task_id=? AND version=?)':' AND NOT EXISTS(SELECT 1 FROM supplier_bills WHERE task_id=?)')+chosen.map(()=> ' AND EXISTS(SELECT 1 FROM supplier_purchase_prices WHERE supplier_id=? AND sku=? AND origin=? AND version=?)').join(''),args=[row.version,id,t.version,id,...(old?[old.version]:[]),...chosen.flatMap(p=>[p.supplier_id,p.sku,p.origin,p.version])];
   const freightGuard=' AND EXISTS(SELECT 1 FROM supplier_shipping_rates WHERE supplier_id=? AND origin=? AND version=?)';args.push(freight.supplier_id,freight.origin,freight.version);
   const result=await env.DB.batch(automaticBillWrites(env,id,t.supplier_id,t.payload,baseline,stamp,guard+freightGuard,args,true));return result[0].meta.changes?json({ok:true}):json({error:'订单或价格已更新，请刷新'},409);
- }
- if(b.action==='pay'){
-  if(u.role!=='operations')return json({error:'仅运营可登记供应商付款'},403);
-  if(!old||old.status!=='已确认'||old.proposed||old.task_snapshot!==t.payload)return json({error:'仅核对确认且无待审核差异的账单可登记付款'},409);
-  const reference=String(b.reference||'').trim().slice(0,160),note=String(b.note||'').trim().slice(0,1000);if(!reference)return json({error:'请填写实际付款流水或凭证编号'},422);
-  const result=await env.DB.batch([env.DB.prepare("INSERT OR IGNORE INTO supplier_bill_payments(task_id,bill_version,amount_cents,currency,reference,note,paid_at,username,mutation_id) SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM supplier_bills WHERE task_id=? AND version=? AND status='已确认' AND proposed IS NULL) AND EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=?)").bind(id,old.version,old.total_cents,old.currency,reference,note,stamp,u.username,token,id,old.version,row.version),env.DB.prepare("UPDATE supplier_bills SET version=version+1 WHERE task_id=? AND version=? AND EXISTS(SELECT 1 FROM supplier_bill_payments WHERE task_id=? AND mutation_id=?)").bind(id,old.version,id,token),env.DB.prepare("INSERT INTO supplier_bill_events(id,task_id,action,username,detail,created_at) SELECT ?,?,'pay',?,?,? WHERE EXISTS(SELECT 1 FROM supplier_bill_payments WHERE task_id=? AND mutation_id=?)").bind(crypto.randomUUID(),id,u.username,JSON.stringify({amount:old.total_cents,currency:old.currency,reference,note}),stamp,id,token)]);return result[0].meta.changes?json({ok:true}):json({error:'账单已更新或已付款，请刷新'},409);
  }
  let data,proposed=null;
  const fromOld=()=>({currency:old.currency,origin:old.origin,items:old.items,goods:old.goods_cents,shipping:old.shipping_cents,other:old.other_cents,total:old.total_cents,note:old.note,review:old.review_note,status:old.status});

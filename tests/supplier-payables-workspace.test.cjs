@@ -31,6 +31,18 @@ const switchTab=tab=>settleClick({target:{closest:()=>({hasAttribute:()=>false,d
   assert(result.innerHTML.includes('data-supplier-bill="DIFF"'));assert(!result.innerHTML.includes('data-supplier-bill="OLD"'));
   await ctx.loadSettlementBills(false);assert.equal(requests.length,1,'cached view');
   await ctx.loadSettlementBills(true);assert.equal(requests.length,2,'refresh');
+  let drawer;
+  const done=records.find(r=>r.taskId==='DONE');
+  done.bill={status:'已确认',version:1,items:[],currency:'USD',origin:'国内发货',total_cents:1000,shipping_cents:0,other_cents:0};
+  ctx.supplierRequest=async path=>path==='suppliers/finance'?{records}:{events:[]};
+  ctx.showDrawer=(_section,_title,content)=>{drawer=content;};
+  await ctx.openSupplierBill('DONE');
+  assert.match(drawer,/data-bill-action="return"/);
+  assert.doesNotMatch(drawer,/data-bill-action="pay"|bill-payment-reference/);
+  done.payment={amount_cents:1000,currency:'USD',reference:'ORIGINAL-REF',paid_at:'2026-01-05',username:'ops-original',note:'历史转账'};
+  await ctx.openSupplierBill('DONE');
+  for(const value of ['历史逐单付款','ORIGINAL-REF','2026-01-05','ops-original','历史转账'])assert(drawer.includes(value));
+  assert.doesNotMatch(drawer,/data-bill-action=|data-bill-generate=/);
   await switchTab('batches');assert.match(html,/id="settlement-content"/);assert(!nodes['settlement-bill-list']);
   for(const role of ['supplier','finance']){
     ctx.currentRole=role;ctx.sessionUser={username:role};ctx.renderRole();
