@@ -56,13 +56,60 @@ assert(!host.innerHTML.includes('ORIGINAL-REF'));
  c.showDrawer=(_section,_title,content)=>{drawer=content;};
  for(const role of ['operations','finance','supplier']){
   c.currentRole=role;c.sessionUser={username:role};
-  for(const state of ['待审核','待付款','部分付款','已结清']){
+  for(const state of ['待审核','已驳回','待付款','部分付款','已结清']){
    detail.batch.status=state;drawer='';
    await c.openSettlement('batch');
    assert.match(drawer,/付款与到账记录/);
+   assert.equal(drawer.includes('data-settlement-reapply'),role==='supplier'&&state==='已驳回');
+   if(state==='已驳回')assert.match(drawer,/剩余应付<strong>USD 0.00/);
    assert.equal(drawer.includes('data-settlement-action="approve"'),role==='operations'&&state==='待审核');
    assert.equal(drawer.includes('data-settlement-action="pay"'),role==='finance'&&['待付款','部分付款'].includes(state));
   }
  }
- console.log('PASS historical payment search and role-specific approval and payment controls');
+ const data=vm.runInContext('settlementData',c);
+ const live={...detail.batch,status:'部分付款',paid_cents:900,remaining_cents:2100,confirmed_cents:200,issue_cents:700,created_at:'2026-11-08'};
+ detail.batch=live;
+ data.batches=[live,{...live,id:'rejected',status:'已驳回',issue_cents:0,paid_cents:0,remaining_cents:0}];
+ detail.payments=[{id:'first',batch_id:live.id,receipt_status:'异常',amount_cents:700,reference:'BANK-1',paid_at:'2026-11-08'},
+   {id:'other',batch_id:live.id,receipt_status:'已到账',amount_cents:200,reference:'NORMAL-REF',paid_at:'2026-11-08'}];
+ data.payments=detail.payments;
+ detail.events=[{action:'issue',username:'supplier',detail:JSON.stringify({paymentId:'first',note:'首笔延迟'})}];
+ for(const role of ['operations','finance','supplier']){
+  c.currentRole=role;
+  vm.runInContext("settlementFilter={q:'',currency:'',due:'',month:'',status:'到账异常'};settlementTab='batches';renderSettlementCenter()",c);
+  assert.match(host.innerHTML,/到账异常.*USD 7.00/);
+  assert.match(host.innerHTML,/剩余 USD 21.00/);
+  assert(!host.innerHTML.includes('data-settlement-open="rejected"'));
+  vm.runInContext("settlementTab='payments';renderSettlementCenter()",c);
+  assert(host.innerHTML.includes('BANK-1'));
+  assert(!host.innerHTML.includes('NORMAL-REF'));
+  await c.openSettlement(live.id);
+  assert.match(drawer,/到账异常.*USD 7.00/);
+  assert.match(drawer,/剩余应付<strong>USD 21.00/);
+  assert.match(drawer,/已确认到账<strong>USD 2.00/);
+  assert.match(drawer,/到账异常 · BANK-1 · 首笔延迟/);
+ }
+ const original=detail.batch={...live,status:'已驳回',issue_cents:0};
+ detail.items=[{task_id:'A',order_no:'A',snapshot:{items:[]}}];
+ detail.payments=[];detail.events=[];
+ c.currentRole='supplier';
+ await c.openSettlement(original.id);
+ const click=handlers.click.find(fn=>String(fn).includes('data-settlement-reapply'));
+ const press=attribute=>click({target:{closest:()=>({dataset:{},hasAttribute:name=>name===attribute})}});
+ const available={orderNo:'A',taskId:'A',billVersion:2,currency:'USD',amount:3000,dueDate:data.today};
+ c.loadSettlementCenter=async()=>data;
+ data.available=[];
+ await press('data-settlement-reapply');
+ assert.match(messages.at(-1),/原单有订单已不可结算/);
+ data.available=[available];
+ await press('data-settlement-reapply');
+ assert.match(drawer,/确认提交结算单/);
+ data.available=[{...available,billVersion:3}];
+ nodes['settlement-create-note']={value:'重新提交'};
+ let posted;c.supplierRequest=async(path,body)=>{if(body){posted=body;return {id:'new'};}return detail;};
+ await press('data-settlement-create');
+ assert.deepEqual(Array.from(posted.taskIds),['A']);
+ assert.equal(posted.versions.A,2,'The submission retains the bill version shown in the preview');
+ assert.equal(posted.note,'重新提交');
+ console.log('PASS resubmission preview, released balance, receipt issue filtering, audit notes and three-role payment controls');
 })().catch(error=>{console.error(error);process.exitCode=1;});

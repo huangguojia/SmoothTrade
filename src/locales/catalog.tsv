@@ -1462,3 +1462,6 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 已逐单付款，请在历史逐单付款中查看	Already paid. See historical order payments.	Ya pagado. Consulta los pagos históricos por pedido.
 该笔货款已有历史逐单付款记录	A historical order payment already covers this payable.	Ya existe un pago histórico para este importe.
 已进入结算单	Already included in a settlement	Ya incluido en una liquidación
+重新申请结算	Reapply for settlement	Volver a solicitar la liquidación
+原单有订单已不可结算，请在可结算订单中重新选择	Some original orders are no longer eligible. Select orders from the eligible list.	Algunos pedidos originales ya no son elegibles. Vuelve a seleccionar los pedidos disponibles.
+到账异常	Receipt issue	Incidencia en la recepción del pago

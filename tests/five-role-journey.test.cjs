@@ -127,33 +127,92 @@ async function trade(origin, password,supplierType) {
   assert.equal(eligible.amount, 1900);
   await ops('suppliers/finance/'+task.id,{action:'pay',version:eligible.billVersion,reference:'RETIRED-ORDER-PAY'},403);
   const claim = {requestId:randomUUID(), taskIds:[task.id], versions:{[task.id]:eligible.billVersion}};
-  const {id} = await supplier('supplier-settlements/create', claim);
-  assert.equal((await supplier('supplier-settlements/create', claim)).id, id);
-  const batchPath = 'supplier-settlements/' + id;
-  const pending = (await ops('supplier-settlements')).batches.find(b => b.id === id);
-  assert.equal(pending.status, '待审核');
-  await finance(batchPath + '/action',{action:'pay',version:pending.version},409);
-  await ops(batchPath + '/action', {action:'approve', version:pending.version});
-  for (const amount of [7,12]) {
-    const {batch} = await finance(batchPath);
-    const attachment = await finance(batchPath + '/proof', proof('payout-' + amount));
-    const payout = {action:'pay', requestId:randomUUID(), version:batch.version, amount, reference:'FLOW-PAY-' + amount, proofs:[attachment]};
-    await ops(batchPath + '/action', payout,403);
-    await finance(batchPath + '/action', payout);
-    await finance(batchPath + '/action', payout);
-    const detail = await supplier(batchPath);
-    const payment = detail.payments.find(p => p.reference === payout.reference);
-    assert.equal(detail.batch.status, amount === 7 ? '部分付款' : '待确认到账');
-    assert.equal(payment.amount_cents, amount * 100);
-    assert.equal(payment.proofs[0].key, attachment.key);
-    await supplier(batchPath + '/action', {action:'confirm', version:detail.batch.version, paymentId:payment.id, paymentVersion:payment.version});
+  async function checkSettlement(id,status,paid,remaining,confirmed,issue,canApply=false) {
+    for (const actor of [ops,finance,supplier]) {
+      const center=await actor('supplier-settlements');
+      const detail=await actor('supplier-settlements/'+id);
+      const listEntry=center.batches.find(b=>b.id===id);
+      assert(listEntry);
+      for (const b of [listEntry,detail.batch]) {
+        assert.deepEqual([b.status,b.total_cents,b.paid_cents,b.remaining_cents,b.confirmed_cents,b.issue_cents],
+          [status,1900,paid,remaining,confirmed,issue]);
+        assert.equal(b.unpaidSchedule.reduce((sum,item)=>sum+item.amount,0),remaining);
+      }
+      assert.equal(center.available.some(r=>r.taskId===task.id),canApply);
+      const ledger=center.payments.filter(p=>p.batch_id===id);
+      for(const payments of [ledger,detail.payments]){
+        const total=rows=>rows.reduce((sum,p)=>sum+p.amount_cents,0);
+        assert.equal(total(payments),paid);
+        assert.equal(total(payments.filter(p=>p.receipt_status==='已到账')),confirmed);
+        assert.equal(total(payments.filter(p=>p.receipt_status==='异常')),issue);
+      }
+      assert.equal(detail.allocations.reduce((sum,a)=>sum+a.amount_cents,0),paid);
+      assert.equal(detail.items[0].paid_cents,paid);
+    }
   }
-  const final = await finance(batchPath);
-  assert.equal(final.batch.status, '已结清');
-  assert(!(await supplier('supplier-settlements')).available.some(r=>r.taskId===task.id));
+
+  const {id:original}=await supplier('supplier-settlements/create',claim);
+  await checkSettlement(original,'待审核',0,1900,0,0);
+  const originalPath='supplier-settlements/'+original;
+  const first=(await ops(originalPath)).batch;
+  await ops(originalPath+'/action',{action:'reject',version:first.version,note:'请补充收款信息'});
+  await checkSettlement(original,'已驳回',0,0,0,0,true);
+  const reapply={...claim,requestId:randomUUID(),note:'已补充收款信息'};
+  const {id}=await supplier('supplier-settlements/create',reapply);
+  assert.notEqual(id,original);
+  assert.equal((await supplier('supplier-settlements/create',reapply)).id,id);
+  await supplier('supplier-settlements/create',{...reapply,requestId:randomUUID()},409);
+  await checkSettlement(original,'已驳回',0,0,0,0);
+  await checkSettlement(id,'待审核',0,1900,0,0);
+  const batchPath='supplier-settlements/'+id;
+  const pending=(await ops(batchPath)).batch;
+  await finance(batchPath+'/action',{action:'pay',version:pending.version},409);
+  await ops(batchPath+'/action',{action:'approve',version:pending.version});
+  await checkSettlement(id,'待付款',0,1900,0,0);
+
+  async function pay(amount) {
+    const {batch}=await finance(batchPath);
+    const attachment=await finance(batchPath+'/proof',proof('payout-'+amount));
+    const payout={action:'pay',requestId:randomUUID(),version:batch.version,amount,reference:'FLOW-PAY-'+amount,proofs:[attachment]};
+    await ops(batchPath+'/action',payout,403);
+    await finance(batchPath+'/action',payout);
+    await finance(batchPath+'/action',payout);
+    const payment=(await supplier(batchPath)).payments.find(p=>p.reference===payout.reference);
+    assert.equal(payment.amount_cents,amount*100);
+    assert.equal(payment.proofs[0].key,attachment.key);
+    return payment.id;
+  }
+  async function reportReceipt(action,paymentId,note) {
+    const {batch,payments}=await supplier(batchPath);
+    const payment=payments.find(p=>p.id===paymentId);
+    const body={action,paymentId,paymentVersion:payment.version,version:batch.version,note};
+    await supplier(batchPath+'/action',body);
+    return body;
+  }
+
+  const firstPayment=await pay(7);
+  await checkSettlement(id,'部分付款',700,1200,0,0);
+  const issueNote='首笔 7 美元尚未在银行入账';
+  const issueBody=await reportReceipt('issue',firstPayment,issueNote);
+  await supplier(batchPath+'/action',issueBody,409);
+  await checkSettlement(id,'部分付款',700,1200,0,700);
+  const secondPayment=await pay(12);
+  await checkSettlement(id,'待确认到账',1900,0,0,700);
+  await reportReceipt('confirm',secondPayment);
+  await checkSettlement(id,'待确认到账',1900,0,1200,700);
+  const closed=await reportReceipt('confirm',firstPayment,'银行已核实首笔到账');
+  await supplier(batchPath+'/action',closed,409);
+  await checkSettlement(id,'已结清',1900,0,1900,0);
   await supplier('supplier-settlements/create',{...claim,requestId:randomUUID()},409);
-  assert.deepEqual([final.batch.total_cents,final.batch.paid_cents,final.batch.confirmed_cents], [1900,1900,1900]);
-  assert.deepEqual(final.payments.map(p => p.receipt_status), ['已到账','已到账']);
+  for(const actor of [ops,finance,supplier]){
+    const old=await actor(originalPath),final=await actor(batchPath);
+    assert.equal(old.batch.review_note,'请补充收款信息');
+    assert.equal(old.items[0].active,0);
+    assert.equal(final.batch.note,reapply.note);
+    assert.equal(final.payments.length,2);
+    const history=final.events.filter(e=>e.action==='issue').map(e=>JSON.parse(e.detail));
+    assert.deepEqual(history,[{paymentId:firstPayment,note:issueNote,amount:700}]);
+  }
   assert.equal((await buyer('state')).state.skus.find(s => s.sku === sku).availableQty, 0);
 
   // Earlier order clients omit the routing field. A supplier-bound order still needs a real, gated task.

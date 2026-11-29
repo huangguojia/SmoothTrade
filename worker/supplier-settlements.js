@@ -38,7 +38,10 @@ async function supplierSettlementsApi(req,env,u,url){
  const accounts=(await env.DB.prepare("SELECT id,name FROM supplier_accounts").all()).results||[];
  const tasks=(await env.DB.prepare('SELECT * FROM supplier_tasks').all()).results||[],visible=tasks.filter(t=>settlementScope(u,state,t)),taskMap=new Map(visible.map(t=>[t.id,t]));
  const bills=(await env.DB.prepare('SELECT * FROM supplier_bills').all()).results||[],billMap=new Map(bills.map(b=>[b.task_id,b]));
- const batches=(await env.DB.prepare('SELECT * FROM supplier_settlements ORDER BY created_at DESC').all()).results||[],allItems=(await env.DB.prepare('SELECT * FROM supplier_settlement_items').all()).results||[];
+ const batches=(await env.DB.prepare(`SELECT s.*, COALESCE((
+  SELECT SUM(p.amount_cents) FROM supplier_settlement_payments p
+  WHERE p.batch_id=s.id AND p.receipt_status='异常'
+ ),0) AS issue_cents FROM supplier_settlements s ORDER BY s.created_at DESC`).all()).results||[],allItems=(await env.DB.prepare('SELECT * FROM supplier_settlement_items').all()).results||[];
  const canBatch=b=>u.role==='supplier'?b.supplier_id===u.supplierId:u.role==='finance'||u.role==='admin'||(allItems.some(i=>i.batch_id===b.id)&&allItems.filter(i=>i.batch_id===b.id).every(i=>taskMap.has(i.task_id)));
  const ownBatches=batches.filter(canBatch),terms=(await env.DB.prepare('SELECT * FROM supplier_settlement_terms').all()).results||[];
  const legacy=(await env.DB.prepare('SELECT * FROM supplier_bill_payments').all()).results||[];
@@ -55,7 +58,24 @@ async function supplierSettlementsApi(req,env,u,url){
   }
   return '';
  };
- const present=b=>{const items=batchItems(b.id),snapshots=items.map(i=>JSON.parse(i.snapshot)),periods=[...new Set(snapshots.map(s=>s.period).filter(Boolean))],modes=[...new Set(snapshots.map(s=>s.mode||'days'))],dates=snapshots.map(s=>s.dueDate||b.due_date).sort(),s=snapshots[0]||{};return {...b,mode:modes.length===1?modes[0]:'mixed',period:periods.length===1?periods[0]:'',periods,modes,mixedTerms:modes.length>1||periods.length>1||new Set(dates).size>1,periodStart:s.periodStart||'',periodEnd:s.periodEnd||'',basis:s.basis||'signed_date',dueStart:dates[0]||b.due_date,dueEnd:dates.at(-1)||b.due_date,unpaidSchedule:items.map((i,n)=>({date:snapshots[n].dueDate||b.due_date,amount:i.amount_cents-i.paid_cents})),supplierName:accounts.find(a=>a.id===b.supplier_id)?.name||b.supplier_id,blockedReason:['已撤销','已驳回','已结清'].includes(b.status)?'':blockReason(b)};};
+ const present=b=>{
+  const items=batchItems(b.id),snapshots=items.map(i=>JSON.parse(i.snapshot));
+  const periods=[...new Set(snapshots.map(s=>s.period).filter(Boolean))];
+  const modes=[...new Set(snapshots.map(s=>s.mode||'days'))];
+  const dates=snapshots.map(s=>s.dueDate||b.due_date).sort(),first=snapshots[0]||{};
+  const released=['已驳回','已撤销'].includes(b.status);
+  const unpaidSchedule=released?[]:items.map((item,index)=>({
+   date:snapshots[index].dueDate||b.due_date,amount:item.amount_cents-item.paid_cents,
+  })).filter(row=>row.amount>0);
+  return {...b,remaining_cents:released?0:b.total_cents-b.paid_cents,unpaidSchedule,
+   mode:modes.length===1?modes[0]:'mixed',period:periods.length===1?periods[0]:'',periods,modes,
+   mixedTerms:modes.length>1||periods.length>1||new Set(dates).size>1,
+   periodStart:first.periodStart||'',periodEnd:first.periodEnd||'',basis:first.basis||'signed_date',
+   dueStart:dates[0]||b.due_date,dueEnd:dates.at(-1)||b.due_date,
+   supplierName:accounts.find(a=>a.id===b.supplier_id)?.name||b.supplier_id,
+   blockedReason:released||b.status==='已结清'?'':blockReason(b),
+  };
+ };
 
  if(path===root&&req.method==='GET'){
   const available=[],excluded=[];
