@@ -7,6 +7,19 @@ vm.runInContext("settlementFilter.status='已结清';renderSettlementCenter()",c
 vm.runInContext("settlementTab='batches';settlementFilter.status='';renderSettlementCenter()",c);assert(!statusFilter.disabled);assert(host.innerHTML.includes('剩余 USD 50.00'));
 console.log('PASS supplier finance UI currency isolation, serials, tab filters and list scroll preservation');
 
+vm.runInContext(`
+  settlementData.batches[0].orderNos=['ORDER-A','ORDER-B'];
+  settlementData.payments=[
+    {id:'pay1',batch_id:'batch',paid_at:'2026-11-08',reference:'BANK-ONE',amount_cents:3000,receipt_status:'已到账',orderNos:['ORDER-A']},
+    {id:'pay2',batch_id:'batch',paid_at:'2026-11-08',reference:'BANK-TWO',amount_cents:2000,receipt_status:'已到账',orderNos:['ORDER-B']}
+  ];
+  settlementFilter.q='order-a';renderSettlementCenter()
+`,c);
+assert(host.innerHTML.includes('data-settlement-open="batch"'));
+vm.runInContext("settlementTab='payments';renderSettlementCenter()",c);
+assert(host.innerHTML.includes('BANK-ONE') && !host.innerHTML.includes('BANK-TWO'));
+vm.runInContext("settlementTab='batches';settlementFilter.q='';settlementData.payments=[]",c);
+
 assert.equal(c.settlementTermText({mode:'monthly',period:'2026-10',paymentDay:10,basis:'order_date'}),'自然月结 · 2026-10（按订单日期，次月10日付款）');
 vm.runInContext("settlementData.batches[0].period='2026-10';settlementFilter.month='2026-10';renderSettlementCenter()",c);assert(host.innerHTML.includes('2026-10 自然月'));
 vm.runInContext("settlementFilter.month='2026-09';renderSettlementCenter()",c);assert(host.innerHTML.includes('暂无匹配记录'));

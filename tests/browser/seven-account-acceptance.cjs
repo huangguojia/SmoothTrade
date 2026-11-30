@@ -3,18 +3,9 @@ const {chromium}=require('playwright');
 const {readFile}=require('node:fs/promises');
 const {runLocalSite,signIn}=require('../helpers/local-site.cjs');
 const {channelSite}=require('../helpers/channel-site.cjs');
+const {go,write,readRow,check,dollar}=require('./workspace-helpers.cjs');
+const {acceptSupplierSettlements}=require('./supplier-settlement-round.cjs');
 
-async function go(page,menu){
-  await page.reload();
-  await page.locator('#role-nav').getByRole('button',{name:menu,exact:true}).click();
-}
-async function write(page,button,path){
-  const [response]=await Promise.all([
-    page.waitForResponse(r=>r.request().method()==='POST' && new URL(r.url()).pathname.endsWith(path),{timeout:10000}),
-    button.click()
-  ]);
-  const data=await response.json();assert(response.ok(),path+' '+JSON.stringify(data));return data;
-}
 function panel(page,title){return page.locator('section.panel').filter({has:page.getByRole('heading',{name:title,exact:true})});}
 function form(page,action){return page.locator('[data-channel-action="'+action+'"]');}
 async function channelSubmit(page,f,values={}){
@@ -23,19 +14,6 @@ async function channelSubmit(page,f,values={}){
   await write(page,f.getByRole('button'),'/channels');
   await page.waitForFunction(el=>!el.isConnected,original);
 }
-async function readRow(table,needle){
-  const row=table.locator('tbody tr').filter({hasText:needle});
-  await row.first().waitFor();
-  assert.equal(await row.count(),1,'应有唯一的行 '+needle);
-  const heads=await table.locator('thead th').allInnerTexts();
-  const cells=await row.locator('td').allInnerTexts();
-  return Object.fromEntries(heads.map((h,i)=>[h.trim(),cells[i].trim()]));
-}
-function check(stage,actual,expected){
-  console.log(stage,JSON.stringify(actual));
-  assert.deepEqual(actual,expected,stage);
-}
-function dollar(n){return (n<0?'-$':'$')+Math.abs(n).toFixed(2);}
 async function earnings(page,role,no,stage,expected,payable=expected[6]){
   await go(page,role==='一级'?'渠道收益':'渠道收益结算');
   const row=await readRow(panel(page,'下级订单与差价'),no);
@@ -403,9 +381,10 @@ async function accept(origin,password){
     const cols=['总应收','剩余应收','采购成本','渠道净差价','已登记售后退款','预计利润'];
     check('财务最终核算',cols.map(k=>fin[k].replace('$-','-$')),['$39.00','$0.00','$23.00','$4.00','$13.00','-$1.00']);
     const accounts={a,b,finance,ops,s1,s2};
+    await acceptSupplierSettlements(accounts,no,vendors);
     const secondRound=await acceptOffset({...accounts,first:no,external:vendors[1],category:categories[1]});
     await acceptThirdOrder(accounts,no,secondRound,vendors[1],categories[1]);
     assert.deepEqual(errors,[]);
   } finally {await browser.close();}
 }
-runLocalSite(accept).then(()=>console.log('PASS seven workspaces: split shipments, refunds, three-order payout tracing and retries')).catch(e=>{console.error(e);process.exitCode=1;});
+runLocalSite(accept).then(()=>console.log('PASS seven workspaces: split shipments, refunds, three-order payout tracing, retries and supplier settlements')).catch(e=>{console.error(e);process.exitCode=1;});

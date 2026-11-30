@@ -68,6 +68,12 @@ assert.equal(batch(id).paid_cents,4000);assert.equal(batch(id).status,'部分付
 assert.throws(()=>db.exec("INSERT INTO supplier_bill_payments VALUES('USD',1,3000,'USD','p1','','now','ops','x')"),/reference/);
 assert.equal((await action(id,'reject',ops,{note:'no'})).status,409);let p=db.prepare('SELECT * FROM supplier_settlement_payments').get();assert.equal((await action(id,'issue',supplier,{paymentId:p.id,paymentVersion:p.version,note:'尚未收到'})).status,200);p=db.prepare('SELECT * FROM supplier_settlement_payments').get();assert.equal(p.receipt_status,'异常');assert.equal((await action(id,'confirm',supplier,{paymentId:p.id,paymentVersion:p.version})).status,200);assert.equal(batch(id).confirmed_cents,4000);assert.equal((await action(id,'confirm',supplier,{paymentId:p.id,paymentVersion:p.version})).status,409);
 assert.equal((await action(id,'pay',finance,pay(20,'p2'))).status,200);assert.equal(batch(id).status,'待确认到账');p=db.prepare("SELECT * FROM supplier_settlement_payments WHERE reference='P2'").get();assert.equal((await action(id,'confirm',supplier,{paymentId:p.id,paymentVersion:p.version})).status,200);assert.equal(batch(id).status,'已结清');assert.equal(db.prepare('SELECT sum(amount_cents) n FROM supplier_settlement_allocations').get().n,6000);
+for(const viewer of [supplier,ops,finance]){
+ const ledger=(await call('',viewer)).data;
+ assert.deepEqual(ledger.batches.find(b=>b.id===id).orderNos.sort(),['O1','O2']);
+ assert.deepEqual(ledger.payments.find(p=>p.reference==='P1').orderNos.sort(),['O1','O2']);
+ assert.deepEqual(ledger.payments.find(p=>p.reference==='P2').orderNos,['O2']);
+}
 assert.equal((await create(['O1','O2'])).status,409);
 assert(!(await call('')).data.available.some(t=>['O1','O2','OLD'].includes(t.taskId)));
 assert.deepEqual((await call('',finance)).data.legacyPayments,[historical]);
