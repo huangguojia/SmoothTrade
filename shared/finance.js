@@ -475,11 +475,14 @@ const FinancialReporting = (() => {
       },0)) : 0;
       const incomplete=costRecognized && issues.some(x=>/^(缺少采购价|缺少采购汇率|不支持采购币种)/.test(x));
       if(!costRecognized){issues.length=0;issues.push('未付款，不计成本及利润');}
+      const channel=state.channelAccounting?.[h.orderNo];
+      const channelCost=costRecognized?n(channel?.channelExpense):0, cashRefund=n(channel?.afterSaleRefund);
       return {orderNo:h.orderNo,distributor:h.distributor,date:h.date,eligible,costRecognized,receiptsComplete,ruleVersion,
+        ...(channel?{channelExpense:channelCost,afterSaleRefund:cashRefund}:{}),
         cashReceived:money(cash),balanceSettled:offsets,...(voided(h) ? {cancellation:cancellationLedger(h,cancellationChecks)} : {}),
         products,operation,logisticsCharge,feeIncome:fee,receivable,settled,remaining,
-        productCost,logistics:costRecognized?logistics:0,fees:costRecognized?fee:0,totalCost:costRecognized?money(productCost+logistics+fee):0,
-        profit:!costRecognized||incomplete?null:money(receivable-productCost-logistics-fee),incomplete,
+        productCost,logistics:costRecognized?logistics:0,fees:costRecognized?fee:0,totalCost:costRecognized?money(productCost+logistics+fee+channelCost):0,
+        profit:!costRecognized||incomplete?null:money(receivable-productCost-logistics-fee-channelCost-cashRefund),incomplete,
         codCollected:codVerified?money(h.collectionAmount):0,logisticsSource,sources,issues,
         legacyShipping:money(h.paymentStatus==='已付款' ? h.shippingCostSnapshot ?? h.shipping : 0)};
     });
@@ -488,6 +491,10 @@ const FinancialReporting = (() => {
     const included=rows.filter(r=>r.eligible), out={count:included.length,incomplete:included.some(r=>r.incomplete)};
     for(const key of ['products','operation','logisticsCharge','feeIncome','receivable','settled','remaining','productCost','logistics','fees','totalCost','codCollected','legacyShipping']) out[key]=money(included.reduce((s,r)=>s+n(r[key]),0));
     const paid=included.filter(r=>r.costRecognized);
+    if(paid.some(r=>r.channelExpense!==undefined)) {
+      out.channelExpense=money(paid.reduce((s,r)=>s+n(r.channelExpense),0));
+      out.afterSaleRefund=money(paid.reduce((s,r)=>s+n(r.afterSaleRefund),0));
+    }
     out.unpaidCount=included.length-paid.length;
     for(const key of ['products','operation','logisticsCharge','feeIncome'])out['paid'+key[0].toUpperCase()+key.slice(1)]=money(paid.reduce((s,r)=>s+n(r[key]),0));
     out.distributorCost=money(paid.reduce((s,r)=>s+r.products+r.operation+r.logisticsCharge+r.feeIncome,0));

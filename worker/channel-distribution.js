@@ -1,0 +1,273 @@
+// Channel relationships use stable customer IDs. Financial amounts in this ledger are USD cents.
+function channelBook(state) {
+  return state.channelProgram ??= {requests:[], links:[], rules:[], sales:[], refunds:[], payouts:[]};
+}
+function channelFail(message,status=422) { throw Object.assign(new Error(message),{status}); }
+function channelCheck(condition,message,status) { if (!condition) channelFail(message,status); }
+function channelCustomer(state,id) { return state.customers.find(c=>c.id===id); }
+function channelLink(state,id) { return state.channelProgram?.links.find(link=>link.childId===id); }
+function channelWaiting(state,customer) {
+  return state.channelProgram?.requests.some(r=>r.account===customer?.account && r.status==='待启用');
+}
+function channelQuote(state,link,sku,cost) {
+  const parent=channelCustomer(state,link.parentId),child=channelCustomer(state,link.childId);
+  if (!parent || parent.status!=='正常' || !parent.visibleCategories?.includes(sku.category) || !child?.visibleCategories?.includes(sku.category)) return null;
+  const rules=state.channelProgram.rules.filter(r=>r.parentId===parent.id && r.childId===child.id && r.currency===(sku.currency||'USD'));
+  const rule=rules.find(r=>r.scope==='sku' && r.key===sku.sku) || rules.find(r=>r.scope==='category' && r.key===sku.category);
+  if (!rule) return null;
+  const base=platformDistributorPrice(state,parent.name,sku,cost);
+  if (!Number.isFinite(base) || base<0) return null;
+  return {sku:sku.sku,currency:sku.currency||'USD',base,price:orderMoney(base+rule.add),category:sku.category};
+}
+function channelSnapshot(state,customer,orderNo,items,amend=false) {
+  const book=state.channelProgram;
+  if (!book) return;
+  const old=book.sales.find(s=>s.orderNo===orderNo);
+  if (amend && !old) return;
+  const link=old || channelLink(state,customer.id);
+  if (!link) return;
+  const inventory=serverInventory(state);
+  const lines=items.map(item=>{
+    const sku=state.skus.find(s=>s.sku===item.sku);
+    const prior=old?.items.find(i=>i.sku===item.sku);
+    const quote=prior || (sku && channelQuote(state,link,sku,inventory[item.sku]?.avg));
+    channelCheck(quote,'SKU '+item.sku+' 尚未获渠道报价或品类授权');
+    return {...quote,qty:item.qty};
+  });
+  if (old) old.items=lines;
+  else book.sales.push({orderNo,parentId:link.parentId,childId:link.childId,items:lines,createdAt:new Date().toISOString()});
+}
+function channelCents(value) {return Math.round((value+Number.EPSILON)*100);}
+function channelMargin(item,line,qty) {
+  const rate=item.currency==='CNY'?Number(line.fxQuote?.rate):1;
+  return rate>0 ? channelCents((item.price-item.base)/rate*qty) : 0;
+}
+// Allocate rounded USD goods cents in order-line order, then proportionately across refunded units.
+function channelGoodsBySku(items,lines) {
+  const amounts=new Map();
+  let total=0;
+  for(const item of items) {
+    const line=lines.find(l=>l.sku===item.sku);
+    const before=channelCents(total);
+    total+=Number(line?.distributorPrice||0)*item.qty;
+    amounts.set(item.sku,channelCents(total)-before);
+  }
+  return amounts;
+}
+function channelSales(state) {
+  const book=channelBook(state), groups=new Map();
+  for(const line of state.orders) {
+    if(!groups.has(line.orderNo)) groups.set(line.orderNo,[]);
+    groups.get(line.orderNo).push(line);
+  }
+  const sales=[];
+  for(const sale of book.sales) {
+    const lines=groups.get(sale.orderNo);
+    if(!lines?.length) continue;
+    const h=lines[0],ref=book.refunds.filter(r=>r.orderNo===sale.orderNo);
+    const receipts=FinancialReporting.records({orders:lines,skus:state.skus})[0];
+    const voided=lines.some(isVoidedOrder);
+    const signed=lines.every(l=>l.fulfillmentStatus==='已签收');
+    const cashClear=receipts.receiptsComplete && !Number(h.creditDebt) && (!h.cod || ['分销商已确认','无需返款'].includes(h.settlementStatus));
+    const eligible=!voided && signed && cashClear;
+    const held=ref.some(r=>['待运营审核','待财务退款'].includes(r.status));
+    const goodsBySku=channelGoodsBySku(sale.items,lines);
+    const items=sale.items.map(i=>{
+      const line=lines.find(l=>l.sku===i.sku);
+      return {...i,margin:line?channelMargin(i,line,i.qty):0,goods:goodsBySku.get(i.sku)};
+    });
+    const gross=voided?0:items.reduce((n,i)=>n+i.margin,0);
+    const posted=ref.filter(r=>r.status==='已退款');
+    const reversal=posted.reduce((n,r)=>n+r.reversal,0),refundAmount=posted.reduce((n,r)=>n+r.amount,0);
+    const paid=book.payouts.reduce((n,p)=>n+(p.allocations.find(a=>a.orderNo===sale.orderNo)?.amount||0),0);
+    const net=gross-reversal,available=eligible && !held ? net-paid : Math.min(0,net-paid);
+    sales.push({orderNo:sale.orderNo,parentId:sale.parentId,childId:sale.childId,
+      parent:channelCustomer(state,sale.parentId)?.name,child:h.distributor,date:h.date,items,
+      fxPending:lines.some(l=>l.fxPending),orderStatus:h.orderStatus,fulfillmentStatus:h.fulfillmentStatus,signed,eligible,held,voided,goods:items.reduce((n,i)=>n+i.goods,0),fees:channelCents(receipts.operation+receipts.logisticsCharge),
+      gross,reversal,refundAmount,paid,net,available,status:voided?'已取消':held?'退款处理中':!eligible?'待满足结算条件':available<0?'待抵扣':available>0?'待结算':'已结清'});
+  }
+  return sales;
+}
+function channelView(state,u) {
+  const book=channelBook(state),id=u.distributorId,buyer=u.role==='distributor',link=buyer && channelLink(state,id);
+  const staff=!buyer,ops=u.role==='operations';
+  const all=channelSales(state), allowed=new Set(u.categories||state.assignedCategories||[]);
+  const sales=all.filter(s=>buyer?s.parentId===id || s.childId===id:!ops || s.items.every(i=>allowed.has(i.category)));
+  const myOrders=new Set(sales.map(s=>s.orderNo));
+  const refunds=book.refunds.filter(r=>myOrders.has(r.orderNo)).map(r=>{
+    const sale=sales.find(s=>s.orderNo===r.orderNo);
+    if(!buyer) return r;
+    const summary={id:r.id,orderNo:r.orderNo,sku:r.sku,kind:r.kind,qty:r.qty,status:r.status,date:r.date};
+    return sale.childId===id?{...summary,amount:r.amount,reason:r.reason,decision:r.decision,reference:r.reference}:{...summary,reversal:r.reversal};
+  });
+  const links=book.links.filter(l=>staff||l.parentId===id).map(l=>({...l,parent:channelCustomer(state,l.parentId)?.name,child:channelCustomer(state,l.childId)?.name,categories:channelCustomer(state,l.childId)?.visibleCategories||[]}));
+  const rules=book.rules.filter(r=>staff || r.parentId===id);
+  const own=channelCustomer(state,id);
+  const serverInventoryCache=buyer && !link ? serverInventory(state) : {};
+  const products=buyer && !link ? state.skus.filter(s=>own?.visibleCategories?.includes(s.category)).map(s=>({sku:s.sku,category:s.category,currency:s.currency||'USD',base:platformDistributorPrice(state,own.name,s,serverInventoryCache[s.sku]?.avg)})) : [];
+  return {tier:link?2:1,links,rules,products,requests:book.requests.filter(r=>staff || r.parentId===id),
+    sales:sales.map(s=>buyer && s.childId===id ? {orderNo:s.orderNo,items:s.items.map(({sku,qty,price,currency})=>({sku,qty,price,currency})),signed:s.signed,eligible:s.eligible,goods:s.goods,fees:s.fees,refundAmount:s.refundAmount} : buyer ? {orderNo:s.orderNo,parentId:s.parentId,childId:s.childId,child:s.child,date:s.date,fxPending:s.fxPending,orderStatus:s.orderStatus,fulfillmentStatus:s.fulfillmentStatus,items:s.items,goods:s.goods,gross:s.gross,reversal:s.reversal,paid:s.paid,net:s.net,available:s.available,status:s.status} : s),
+    payouts:book.payouts.filter(p=>u.role==='finance'||u.role==='admin'||buyer && p.parentId===id),refunds};
+}
+function channelOrderPatchAllowed(state,change,u) {
+  const sale=state.channelProgram.sales.find(s=>s.orderNo===change.key);
+  const lines=state.orders.filter(o=>o.orderNo===change.key);
+  if(!Array.isArray(change.after)) return false;
+  if(!sale) return change.after.every(line=>{
+    const customer=state.customers.find(c=>c.name===line.distributor);
+    return lines.some(o=>o.distributor===line.distributor) || !customer || (!channelLink(state,customer.id) && !channelWaiting(state,customer));
+  });
+  if(u.role!=='operations' || lines.length!==change.after?.length) return false;
+  const head=lines[0],allowed=new Set();
+  if(!lines.some(l=>l.trackingNo || ['已发货','已签收','已取消'].includes(l.fulfillmentStatus)))
+    for(const k of ['recipientName','recipient','address1','address2','city','state','postalCode','country']) allowed.add(k);
+  const draft=['待运营审核','审核驳回'].includes(head.orderReviewStatus) && head.paymentStatus==='待付款';
+  if(draft) for(const k of ['referenceNo','date']) allowed.add(k);
+  if(draft || (head.cod && head.orderReviewStatus==='已确认' && head.paymentStatus==='待付款' && !head.paymentProofKey && !head.paymentReference))
+    for(const k of ['operationFeeSnapshot','warehouseProfitSnapshot','logisticsFeeSnapshot','shipping','paymentDue']) allowed.add(k);
+  return lines.every((line,i)=>{
+    const next=change.after[i];
+    return next && [...new Set([...Object.keys(line),...Object.keys(next)])].every(k=>allowed.has(k)||equal(line[k],next[k]));
+  });
+}
+function channelMutate(state,u,b) {
+  const book=channelBook(state),actor=u.distributorId,now=new Date().toISOString();
+  const own=channelCustomer(state,actor), text=(v,max=160)=>String(v??'').trim().slice(0,max);
+  const role=(...r)=>channelCheck(r.includes(u.role),'当前角色无权执行此操作',403);
+  const distinct=(parent,child)=>{
+    channelCheck(parent && child && parent.id!==child.id && parent.status==='正常' && child.status==='正常','上下级账号必须不同且可用');
+    channelCheck(!channelLink(state,parent.id) && !channelLink(state,child.id) && !book.links.some(l=>l.parentId===child.id),'该关系会形成重复绑定或超过二级',409);
+  };
+  if(b.action==='propose') {
+    role('distributor');
+    channelCheck(!channelLink(state,actor) && !channelWaiting(state,own),'二级分销商不能发展下级',403);
+    const account=text(b.account,51).toLowerCase();
+    channelCheck(/^[a-z0-9._-]{4,50}$/.test(account) && account!==own.account,'请填写下级账号');
+    channelCheck(!book.requests.some(r=>r.account===account && r.status!=='已驳回'),'该账号已有渠道申请',409);
+    const child=state.customers.find(c=>c.account===account);
+    if(child) distinct(own,child);
+    book.requests.push({id:crypto.randomUUID(),parentId:actor,parent:own.name,account,status:'待运营审核',date:now});
+  } else if(['approve_link','reject_link','activate'].includes(b.action)) {
+    role(b.action==='activate'?'admin':'operations');
+    const r=book.requests.find(r=>r.id===b.id);
+    channelCheck(r && r.status===(b.action==='activate'?'待启用':'待运营审核'),'申请状态已更新',409);
+    if(b.action==='reject_link') {r.status='已驳回';r.decision=text(b.reason);channelCheck(r.decision,'请填写驳回原因');}
+    else {
+      const child=state.customers.find(c=>c.account===r.account),parent=channelCustomer(state,r.parentId);
+      if(child) distinct(parent,child);
+      if(b.action==='activate') {
+        channelCheck(child,'请先在账号与角色中创建该分销账号');
+        book.links.push({childId:child.id,parentId:r.parentId,at:now,by:u.username});
+        r.status='已启用';
+      } else r.status='待启用';
+    }
+    r.updatedAt=now;r.by=u.username;
+  } else if(b.action==='price') {
+    role('distributor');
+    const link=channelLink(state,b.childId);
+    channelCheck(link && link.parentId===actor,'无权为此账号定价',403);
+    const child=channelCustomer(state,link.childId), scope=b.scope, key=text(b.key), currency=b.currency;
+    const product=state.skus.find(s=>(scope==='sku'?s.sku:s.category)===key && (s.currency||'USD')===currency && own.visibleCategories?.includes(s.category) && child.visibleCategories?.includes(s.category));
+    channelCheck(['sku','category'].includes(scope) && product,'请选取双方均可采购的 SKU 或品类及对应币种');
+    const add=Number(b.add);
+    channelCheck(b.add!==null && b.add!=='' && Number.isFinite(add) && add>=0 && add<=1e7 && orderMoney(add)===add,'加价须为非负金额，最多两位小数');
+    const old=book.rules.find(r=>r.parentId===actor && r.childId===child.id && r.scope===scope && r.key===key && r.currency===currency);
+    const rule={parentId:actor,childId:child.id,scope,key,currency,add,at:now};
+    if(old) Object.assign(old,rule);else book.rules.push(rule);
+  } else if(b.action==='refund') {
+    role('distributor');
+    const sale=book.sales.find(s=>s.orderNo===b.orderNo && s.childId===actor);
+    channelCheck(sale,'订单不存在',404);
+    const summary=channelSales(state).find(s=>s.orderNo===sale.orderNo);
+    channelCheck(summary?.eligible,'订单须已签收并完成收款与代收清算',409);
+    const prior=book.refunds.filter(r=>r.orderNo===sale.orderNo && r.status!=='已驳回');
+    // Serialise applications per order so changing a reservation cannot change rounding on a later refund.
+    channelCheck(!prior.some(r=>r.status!=='已退款'),'该订单已有退款申请处理中',409);
+    const reason=text(b.reason);channelCheck(reason,'请填写退款原因');
+    let amount,reversal=0,qty=0,sku='';
+    if(b.kind==='goods') {
+      const item=sale.items.find(i=>i.sku===b.sku);qty=Number(b.qty);sku=b.sku;
+      const used=prior.filter(r=>r.kind==='goods' && r.sku===sku).reduce((n,r)=>n+r.qty,0);
+      channelCheck(item && Number.isSafeInteger(qty) && qty>0 && used+qty<=item.qty,'退款数量超过该 SKU 可退数量');
+      const line=state.orders.find(l=>l.orderNo===sale.orderNo && l.sku===sku);
+      const lineGoods=summary.items.find(i=>i.sku===sku).goods;
+      amount=Math.round(lineGoods*(used+qty)/item.qty)-Math.round(lineGoods*used/item.qty);
+      reversal=channelMargin(item,line,used+qty)-channelMargin(item,line,used);
+    } else {
+      channelCheck(b.kind==='fee','退款类型无效');
+      amount=channelCents(Number(b.amount));
+      channelCheck(amount/100===Number(b.amount),'费用退款最多两位小数');
+      channelCheck(Number.isSafeInteger(amount) && amount>0 && amount<=summary.fees-prior.filter(r=>r.kind==='fee').reduce((n,r)=>n+r.amount,0),'费用退款超过可退金额');
+    }
+    channelCheck(amount>0,'本次可退金额为零');
+    book.refunds.push({id:crypto.randomUUID(),orderNo:sale.orderNo,kind:b.kind,qty,sku,amount,reversal,reason,status:'待运营审核',date:now,by:u.username});
+  } else if(['approve_refund','reject_refund','post_refund'].includes(b.action)) {
+    role(b.action==='post_refund'?'finance':'operations');
+    const r=book.refunds.find(r=>r.id===b.id);
+    channelCheck(r && r.status===(b.action==='post_refund'?'待财务退款':'待运营审核'),'退款状态已更新',409);
+    if(u.role==='operations') {
+      const allowed=u.categories||state.assignedCategories||[];
+      channelCheck(book.sales.find(s=>s.orderNo===r.orderNo)?.items.every(i=>allowed.includes(i.category)),'无权审核该品类',403);
+    }
+    if(b.action==='post_refund') {
+      const transfer=channelTransfer(state,b);
+      Object.assign(r,transfer,{status:'已退款',postedAt:now,postedBy:u.username});
+    } else {
+      if(b.action==='reject_refund') channelCheck(text(b.reason),'请填写驳回原因');
+      Object.assign(r,{status:b.action==='reject_refund'?'已驳回':'待财务退款',decision:text(b.reason),reviewedBy:u.username,reviewedAt:now});
+    }
+  } else if(b.action==='payout') {
+    role('finance');
+    const allocations=channelSales(state).filter(s=>s.parentId===b.parentId && s.available!==0).map(s=>({orderNo:s.orderNo,amount:s.available}));
+    const amount=allocations.reduce((n,a)=>n+a.amount,0);
+    channelCheck(amount>0 && b.expected===amount,'可结算净额已变化，请刷新核对',409);
+    book.payouts.push({id:crypto.randomUUID(),parentId:b.parentId,amount,allocations,...channelTransfer(state,b),at:now,by:u.username});
+  } else channelFail('渠道操作不存在',404);
+}
+function channelTransfer(state,b) {
+  const reference=String(b.reference||'').trim(),voucher=String(b.voucher||'').trim();
+  channelCheck(reference.length>=3 && reference.length<=100 && voucher.length>0 && voucher.length<=180,'请填写银行流水号和凭证编号');
+  channelCheck(!serverRefundReferenceOwner(state,reference,'','channel') && !paymentReferenceOwner(state,reference),'该流水已用于订单收退款',409);
+  return {reference,voucher};
+}
+async function channelApi(req,env,u) {
+  if(!['distributor','operations','finance','admin'].includes(u.role)) return json({error:'当前角色无权访问渠道账'},403);
+  if(!['GET','POST'].includes(req.method)) return json({error:'请求方法无效'},405);
+  const b=req.method==='POST'?await req.json().catch(()=>null):null;
+  if(req.method==='POST' && !b?.action) return json({error:'缺少操作'},422);
+  const raw=b?JSON.stringify(b):'';
+  if(raw.length>4000) return json({error:'渠道请求过长'},413);
+  const fingerprint=b?await hash(raw):null;
+  for(let attempt=0;attempt<5;attempt++){
+    const row=await env.DB.prepare('SELECT payload,version FROM business_state WHERE id=1').first();
+    if(!row) return json({error:'数据库尚未初始化'},409);
+    const state=normalizeState(JSON.parse(row.payload));
+    if(u.role==='distributor' && channelCustomer(state,u.distributorId)?.status!=='正常') return json({error:'账号不可用'},403);
+    try {
+      if(!b) return json(channelView(state,u));
+      const book=channelBook(state);
+      channelCheck(/^[a-zA-Z0-9-]{16,80}$/.test(b.requestId||''),'缺少有效请求编号');
+      const receipts=book.commands??=[], key=u.username+'/'+b.requestId;
+      const command=receipts.find(r=>r.key===key);
+      if(command) {
+        channelCheck(command.fingerprint===fingerprint,'请求编号已用于另一项操作',409);
+        return json({ok:true});
+      }
+      channelMutate(state,u,b);
+      receipts.push({key,fingerprint});
+      const at=new Date().toISOString(),writer=u.username+':channel:'+crypto.randomUUID();
+      const result=await env.DB.batch([
+        env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?').bind(JSON.stringify(state),at,writer,row.version),
+        env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)').bind(at,u.username,u.role,'渠道业务 '+b.action,String(b.orderNo||b.id||b.parentId||b.childId||b.account||''),b.requestId,row.version+1,writer)
+      ]);
+      if(result[0]?.meta?.changes) return json({ok:true});
+    } catch(e) { if(e.status) return json({error:e.message},e.status); throw e; }
+  }
+  return json({error:'渠道账已更新，请刷新重试'},409);
+}
+
+function channelAccounting(state) {
+  const result={};
+  for(const s of channelSales(state)) result[s.orderNo]={channelExpense:s.voided?0:s.net/100,afterSaleRefund:s.refundAmount/100};
+  return result;
+}

@@ -137,6 +137,9 @@ const roles = {
       ["↩", "代收返款"],
       ["♙", "账户资料"],
       ["⇄", "分销商往来账"],
+      ["♙", "我的下级"],
+      ["$", "渠道定价"],
+      ["$", "渠道收益"],
     ],
   },
   operations: {
@@ -173,6 +176,7 @@ const roles = {
       ["↗", "利润报表"],
       ["!", "异常与审计"],
       ["$", "供应商结算"],
+      ["$", "渠道收益结算"],
     ],
   },
   admin: {
@@ -232,7 +236,10 @@ function navIcon(label){
 }
 function roleNavigation(role) {
   const nav = roles[role].nav;
-  return nav.map(([, label, page], index) => ({label, page: page ?? index}));
+  const entries=nav.map(([, label, page], index) => ({label, page: page ?? index}));
+  if(role==='distributor' && typeof db!=='undefined' && db?.channelTier===2)
+    return [...entries.filter(i=>i.page<8),{label:'订单售后',page:11}];
+  return entries;
 }
 function renderNav(role, page) {
   return roleNavigation(role).map(item => {
@@ -246,7 +253,7 @@ function renderOpenTabs(role,page){
   const owner = sessionUser.username + '/' + role;
   if(openTabsRole!==owner){openTabs=[];openTabsRole=owner;}
   if(!openTabs.includes(page))openTabs.push(page);
-  openTabs.sort((a,b)=>a-b);
+  openTabs=openTabs.filter(n=>roleNavigation(role).some(i=>i.page===n)).sort((a,b)=>a-b);
   const labels=Object.fromEntries(roleNavigation(role).map(item=>[item.page,item.label]));
   byId("top-open-tabs").innerHTML=openTabs.map(n=>
     `<button class="top-tab ${n===page?'active':''}" data-nav="${n}" title="${labels[n]}"><span>${labels[n]}</span>${n===0?'':`<i data-close-tab="${n}">×</i>`}</button>`
@@ -1394,7 +1401,9 @@ function financeProfitBreakdown(f) {
   const feeMargin = roundMoney(f.paidFeeIncome - f.fees);
   return `商品利润 ${money(productProfit)} · 操作费收入 ${money(f.paidOperation)}`
     + (logisticsMargin ? ` · 物流差额 ${money(logisticsMargin)}` : "")
-    + (feeMargin ? ` · 手续费差额 ${money(feeMargin)}` : "");
+    + (feeMargin ? ` · 手续费差额 ${money(feeMargin)}` : "")
+    + (f.channelExpense ? ` · 渠道差价 −${money(f.channelExpense)}` : "")
+    + (f.afterSaleRefund ? ` · 售后退款 −${money(f.afterSaleRefund)}` : "");
 }
 function collectionTotalMetric(groups, confirmed) {
   const total = roundMoney(groups.filter(g=>g[0].cod).reduce((n,g)=>n+Number(g[0].collectionAmount || 0),0));
@@ -2224,6 +2233,7 @@ function filteredOperationsOrders(all) {
       o.orderNo,
       o.referenceNo,
       o.distributor,
+      db.channelParents?.[o.orderNo],
       o.recipientName,
       ...g.flatMap((x) => [x.trackingNo, x.sku, db.skus.find((s) => s.sku === x.sku)?.name]),
     ].some((v) =>
@@ -2293,7 +2303,7 @@ function operationsOrdersTable(groups) {
                                 : "";
       return [
         `<strong>${esc(o.orderNo)}</strong><small>${orderDateCell(o)}</small>`,
-        `<strong>${esc(o.distributor)}</strong><small>${esc(o.recipientName || "—")}</small>${o.cod ? status("代收", "blue") : status("非代收", "green")}`,
+        `<strong>${esc(o.distributor)}</strong>${db.channelParents?.[o.orderNo]?`<small>所属一级 · ${esc(db.channelParents[o.orderNo])}</small>`:''}<small>${esc(o.recipientName || "—")}</small>${o.cod ? status("代收", "blue") : status("非代收", "green")}`,
         orderSkuPreview(g),
         fees,
         `<div class="ops-review-payment"><span>审核</span>${reviewBadge(review)}<span>付款</span>${orderPaymentBadge(o)}</div>`,
@@ -2328,7 +2338,7 @@ function orderPage() {
     ],
     customers = ["ALL", ...db.customers.map((c) => c.name)],
     categories = ["ALL", ...db.assignedCategories];
-  return `<section class="orders-compact-head"><h2>订单管理</h2><div><button class="action-button secondary" data-view-collection-rates>代收费率</button>${importButton("order", "导入订单")}<button class="primary-button secondary-primary" data-export-orders="operations">⇩ 导出筛选结果</button></div></section><section class="distributor-order-filters operations-order-filters" data-date-mode="${dateMode}" aria-label="运营订单筛选">${compactOrderDateControls()}<label class="order-search-field">搜索订单<input id="ops-order-search" type="search" value="${esc(opsOrderSearch)}" placeholder="订单号、分销商、收件人、SKU、物流"></label><label>业务进度<select id="ops-order-flow">${flowOptions.map(([v, label]) => `<option value="${v}" ${v === opsOrderFlow ? "selected" : ""}>${label}</option>`).join("")}</select></label><label>订单类型<select id="ops-order-type"><option value="all" ${opsOrderType === "all" ? "selected" : ""}>全部类型</option><option value="cod" ${opsOrderType === "cod" ? "selected" : ""}>代收订单</option><option value="normal" ${opsOrderType === "normal" ? "selected" : ""}>非代收订单</option></select></label><label>分销商<select id="customer-filter">${customers.map((c) => `<option value="${esc(c)}" ${c === currentCustomer ? "selected" : ""}>${c === "ALL" ? "全部分销商" : esc(c)}</option>`).join("")}</select></label><label>品类<select id="category-filter">${categories.map((c) => `<option value="${esc(c)}" ${c === currentCategory ? "selected" : ""}>${c === "ALL" ? "全部品类" : esc(c)}</option>`).join("")}</select></label><button type="button" class="order-filter-clear" data-clear-ops-orders="1">清除</button></section><div id="ops-order-results">${operationsOrderResults()}</div>`;
+  return `<section class="orders-compact-head"><h2>订单管理</h2><div>${Object.keys(db.channelParents||{}).length?'<button class="action-button secondary" data-channel-review>渠道售后审核</button>':''}<button class="action-button secondary" data-view-collection-rates>代收费率</button>${importButton("order", "导入订单")}<button class="primary-button secondary-primary" data-export-orders="operations">⇩ 导出筛选结果</button></div></section><section class="distributor-order-filters operations-order-filters" data-date-mode="${dateMode}" aria-label="运营订单筛选">${compactOrderDateControls()}<label class="order-search-field">搜索订单<input id="ops-order-search" type="search" value="${esc(opsOrderSearch)}" placeholder="订单号、下单分销商、所属一级、收件人、SKU、物流"></label><label>业务进度<select id="ops-order-flow">${flowOptions.map(([v, label]) => `<option value="${v}" ${v === opsOrderFlow ? "selected" : ""}>${label}</option>`).join("")}</select></label><label>订单类型<select id="ops-order-type"><option value="all" ${opsOrderType === "all" ? "selected" : ""}>全部类型</option><option value="cod" ${opsOrderType === "cod" ? "selected" : ""}>代收订单</option><option value="normal" ${opsOrderType === "normal" ? "selected" : ""}>非代收订单</option></select></label><label>分销商<select id="customer-filter">${customers.map((c) => `<option value="${esc(c)}" ${c === currentCustomer ? "selected" : ""}>${c === "ALL" ? "全部分销商" : esc(c)}</option>`).join("")}</select></label><label>品类<select id="category-filter">${categories.map((c) => `<option value="${esc(c)}" ${c === currentCategory ? "selected" : ""}>${c === "ALL" ? "全部品类" : esc(c)}</option>`).join("")}</select></label><button type="button" class="order-filter-clear" data-clear-ops-orders="1">清除</button></section><div id="ops-order-results">${operationsOrderResults()}</div>`;
 }
 function quoteRows() {
   const inv = inventory(),
@@ -3019,7 +3029,7 @@ function distributorOrdersTable(groups) {
         orderPaymentBadge(o),
         fulfillmentBadge(o),
         `${logisticsBadge(o,g)}${tracking}`,
-        `<div class="order-next-step">${status(next.label, next.tone)}<div class="inline-actions"><button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看明细</button>${action}${cancelAction}</div></div>`,
+        `<div class="order-next-step">${status(next.label, next.tone)}<div class="inline-actions"><button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看明细</button>${db.channelTier===2 && o.fulfillmentStatus==='已签收'?`<button class="action-button secondary" data-channel-order="${esc(o.orderNo)}">订单售后</button>`:''}${action}${cancelAction}</div></div>`,
       ];
     }),
     "distributor-order-scroll distributor-action-scroll",
@@ -3743,8 +3753,8 @@ function financePurchasePage() {
 }
 function financeProfitPage() {
   const records=financialRows(financeGroups()).filter(r=>r.costRecognized);
-  const rows=records.map(r=>[r.orderNo,r.distributor,money(r.receivable),money(r.remaining),r.incomplete ? "待核对" : money(r.productCost),money(r.logistics),money(r.fees),r.incomplete ? "待核对" : money(r.profit),r.issues.length ? esc(r.issues.join("；")) : "已核对"]);
-  return `${financeHeader("利润报表", "仅已付款并完成结算的订单计入成本及利润；未付款订单保留应收。", "<button class='primary-button' data-export-finance='profit'>⇩ 导出利润报表</button>")}${panel("订单利润明细", `${rows.length} 个已付款订单`, table(["订单号","分销商","总应收","剩余应收","采购成本","物流成本","手续费成本","预计利润","成本来源检查"],rows))}`;
+  const rows=records.map(r=>[r.orderNo,r.distributor,money(r.receivable),money(r.remaining),r.incomplete ? "待核对" : money(r.productCost),money(r.logistics),money(r.fees),money(r.channelExpense||0),money(r.afterSaleRefund||0),r.incomplete ? "待核对" : money(r.profit),r.issues.length ? esc(r.issues.join("；")) : "已核对"]);
+  return `${financeHeader("利润报表", "仅已付款并完成结算的订单计入成本及利润；未付款订单保留应收。", "<button class='primary-button' data-export-finance='profit'>⇩ 导出利润报表</button>")}${panel("订单利润明细", `${rows.length} 个已付款订单`, table(["订单号","分销商","总应收","剩余应收","采购成本","物流成本","手续费成本","渠道净差价","已登记售后退款","预计利润","成本来源检查"],rows))}`;
 }
 function financeAuditPage() {
   const exceptions = financeGroups(
@@ -3805,8 +3815,8 @@ async function financeReviewRefund(orderNo) {
 function exportFinance(type) {
   if (!["cod","purchases"].includes(type)) {
     const records=financialRows(financeGroups()).filter(r=>type!=="profit"||r.costRecognized);
-    const rows=[["订单号","日期","分销商","总应收","已结算","剩余应收","商品收入","操作费收入","物流收入","手续费收入","采购成本","物流成本","手续费成本","总成本","预计利润","物流来源","采购来源/说明"],
-      ...records.map(r=>[r.orderNo,r.date,r.distributor,r.receivable,r.settled,r.remaining,r.products,r.operation,r.logisticsCharge,r.feeIncome,r.incomplete?"待核对":r.productCost,r.logistics,r.fees,r.incomplete?"待核对":r.totalCost,r.costRecognized?(r.profit??"待核对"):"未付款，不计利润",r.logisticsSource,JSON.stringify(r.sources)+r.issues.join("；")])];
+    const rows=[["订单号","日期","分销商","总应收","已结算","剩余应收","商品收入","操作费收入","物流收入","手续费收入","采购成本","物流成本","手续费成本","渠道净差价","已登记售后退款","总成本","预计利润","物流来源","采购来源/说明"],
+      ...records.map(r=>[r.orderNo,r.date,r.distributor,r.receivable,r.settled,r.remaining,r.products,r.operation,r.logisticsCharge,r.feeIncome,r.incomplete?"待核对":r.productCost,r.logistics,r.fees,r.channelExpense||0,r.afterSaleRefund||0,r.incomplete?"待核对":r.totalCost,r.costRecognized?(r.profit??"待核对"):"未付款，不计利润",r.logisticsSource,JSON.stringify(r.sources)+r.issues.join("；")])];
     download(`ProfitFlow_财务_${type}_${dateStart}_${dateEnd}.csv`,rows);
     toast("财务报表已导出"); return;
   }
@@ -4414,6 +4424,7 @@ function renderRole(role, page = 0) {
   if (!sessionUser || sessionUser.role !== role)
     return logout("当前账号无权访问该角色");
   if(role==="operations" && page===4)page=9;
+  if(role==='distributor' && !roleNavigation(role).some(i=>i.page===page))page=0;
   rememberSupplierOperationsView();
   if(role!=="operations" || page!==3)skuCatalog=null;
   currentRole = role;
@@ -4465,6 +4476,7 @@ function renderRole(role, page = 0) {
       distributorSettlementPage,
       distributorAccountPage,
       distributorStatementPage,
+      channelPage,channelPage,channelPage,channelPage,
     ],
     financeViews = [
       financeHome,
@@ -4475,6 +4487,7 @@ function renderRole(role, page = 0) {
       financeProfitPage,
       financeAuditPage,
       settlementPage,
+      channelPage,
     ],
     adminViews = [
       adminHome,
@@ -4495,6 +4508,8 @@ function renderRole(role, page = 0) {
         : role === "finance"
           ? financeViews[page]()
           : adminViews[page]();
+  if ((role==='operations' || role==='admin') && page===1) byId('workspace-content').insertAdjacentHTML('beforeend',channelPage());
+  if (byId('channel-panel')) {loadChannelPanel(role==='distributor' && page===11 ? channelSelectedOrder : '');channelSelectedOrder='';}
   if(role==='operations'&&page!==9)setTimeout(prefetchSupplierOperations,0);
   if(['supplier','operations','finance'].includes(role)&&!byId('settlement-content')&&!byId('settlement-bill-list'))setTimeout(prefetchSettlements,0);
   if (

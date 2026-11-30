@@ -1,0 +1,136 @@
+// Role projections come from /api/channels. No client-side filtering of private order fields.
+function channelPage(){
+  return '<section id="channel-panel" class="channel-workspace" aria-live="polite"><p>正在读取渠道记录…</p></section>';
+}
+function channelForm(action,fields,label,hidden={}){
+  const keys=Object.entries(hidden).map(([k,v])=>`<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join('');
+  return `<form class="channel-form" data-channel-action="${action}">${keys}${fields}<button class="action-button" type="submit">${label}</button><small role="status"></small></form>`;
+}
+function channelField(name,label,attributes=''){
+  return `<label>${label}<input name="${name}" required ${attributes}></label>`;
+}
+function channelTable(headers,rows,message){
+  return rows.length?table(headers,rows):`<p class="channel-empty">${message}</p>`;
+}
+const channelMoney=cents=>money(cents/100,'USD');
+function channelRequests(d,role){
+  const propose=role==='distributor'?channelForm('propose',channelField('account','下级登录账号','maxlength="50"'),'提交申请'):'';
+  const rows=d.requests.map(r=>{
+    let action='';
+    if(role==='operations' && r.status==='待运营审核') action=channelForm('approve_link','','审核通过',{id:r.id})+channelForm('reject_link',channelField('reason','驳回原因'),'驳回',{id:r.id});
+    if(role==='admin' && r.status==='待启用') action=channelForm('activate','','启用关系',{id:r.id});
+    return [esc(r.parent),esc(r.account),esc(r.status),esc(r.decision||'—'),action||'—'];
+  });
+  return panel(role==='distributor'?'我的下级':'二级分销关系','一级提交下级登录账号，运营审核后由管理员启用。新账号可在「账号与角色」中创建。',propose+
+    channelTable(['所属一级','下级账号','状态','审核意见','操作'],rows,'暂无渠道申请。'))+
+    (d.links.length?panel('已启用关系','',table(['一级分销商','二级分销商','启用日期'],d.links.map(l=>[esc(l.parent),esc(l.child),esc(l.at.slice(0,10))]))):'');
+}
+function channelPrices(d){
+  if(!d.links.length) return panel('渠道定价','','<p class="channel-empty">请先在「我的下级」申请并启用一个下级账号。</p>');
+  const children=d.links.map(l=>`<option value="${esc(l.childId)}" data-categories="${esc(JSON.stringify(l.categories))}">${esc(l.child)}</option>`).join('');
+  const options=new Map();
+  for(const p of d.products) for(const [scope,key,desc] of [['category',p.category,'品类'],['sku',p.sku,'SKU']]) {
+    const value=JSON.stringify([scope,key,p.currency]);
+    options.set(value,`<option value="${esc(value)}" data-category="${esc(p.category)}">${desc} · ${esc(key)} (${esc(p.currency)})</option>`);
+  }
+  const fields=`<label>二级分销商<select name="childId">${children}</select></label><label>定价范围<select name="target" required>${[...options.values()].join('')}</select></label>`+channelField('add','每件加价（商品原币）','type="number" min="0" step="0.01"');
+  const rules=d.rules.map(r=>[esc(d.links.find(l=>l.childId===r.childId)?.child),r.scope==='sku'?'SKU':'品类',esc(r.key),money(r.add,r.currency)]);
+  const prices=d.links.flatMap(l=>d.products.filter(p=>l.categories.includes(p.category)).map(p=>{
+    const rules=d.rules.filter(r=>r.childId===l.childId && r.currency===p.currency);
+    const rule=rules.find(r=>r.scope==='sku' && r.key===p.sku)||rules.find(r=>r.scope==='category' && r.key===p.category);
+    return [esc(l.child),esc(p.sku),money(p.base,p.currency),rule?money(p.base+rule.add,p.currency):'尚未报价'];
+  }));
+  return panel('渠道定价','二级成交价等于一级采购价加每件加价。SKU 设置优先于品类设置。',channelForm('price',fields,'保存定价'))+
+    panel('生效规则','',channelTable(['二级分销商','范围','品类 / SKU','每件加价'],rules,'尚未设置加价。'))+
+    panel('下级采购价','',channelTable(['二级分销商','SKU','一级基价','二级采购价'],prices,'暂无可报价商品。'));
+}
+function channelTransfers(d){
+  const rows=d.payouts.flatMap(p=>p.allocations.map(a=>[esc(p.at.slice(0,10)),esc(p.reference),esc(p.voucher),esc(a.orderNo),channelMoney(a.amount),channelMoney(p.amount)]));
+  return panel('差价付款流水','同一笔付款按订单列出分摊金额。',channelTable(['登记日期','银行流水号','凭证编号','系统订单号','本单分摊','整笔实付'],rows,'暂无差价付款记录。'));
+}
+function channelEarnings(d,role){
+  const sums=new Map();
+  for(const s of d.sales) sums.set(s.parentId,(sums.get(s.parentId)||0)+s.available);
+  const bank=channelField('reference','银行流水号','maxlength="100"')+channelField('voucher','凭证编号','maxlength="180"');
+  const balances=[...sums].map(([id,total])=>[esc(d.links.find(l=>l.parentId===id)?.parent||id),channelMoney(total),
+    total<0?'由后续收益抵扣':role==='finance' && total>0?channelForm('payout',bank,'登记差价付款',{parentId:id,expected:total}):'—']);
+  const rows=d.sales.map(s=>[esc(s.orderNo),esc(s.child),esc(s.fulfillmentStatus),s.items.map(i=>`<div>${esc(i.sku)} × ${i.qty} · ${money(i.base,i.currency)} → ${money(i.price,i.currency)}</div>`).join(''),
+    s.fxPending?'汇率待确认':channelMoney(s.goods),s.fxPending?'汇率待确认':channelMoney(s.gross),channelMoney(-s.reversal),s.fxPending?'汇率待确认':channelMoney(s.net),channelMoney(s.paid),channelMoney(s.available),esc(s.status)]);
+  return panel(role==='finance'?'渠道收益结算':'渠道收益','签收及收款完成后可结算。负余额在同一一级的下一笔差价付款中抵扣。',channelTable(['一级分销商','可结算净额 (USD)','操作'],balances,'暂无二级订单。'))+
+    panel('下级订单与差价','',channelTable(['系统订单号','二级分销商','履约进度','商品 · 基价 → 成交价','商品金额','原差价','退款冲回','净收益','已付分摊','可结算','状态'],rows,'暂无下级订单。'))+channelTransfers(d);
+}
+function channelRefunds(d,role,selected){
+  const buyer=role==='distributor' && d.tier===2;
+  const parent=role==='distributor' && !buyer;
+  const rows=d.refunds.filter(r=>!selected || r.orderNo===selected).map(r=>{
+    let action='—';
+    if(role==='operations' && r.status==='待运营审核') action=channelForm('approve_refund','','同意退款',{id:r.id})+channelForm('reject_refund',channelField('reason','驳回原因'),'驳回',{id:r.id});
+    if(role==='finance' && r.status==='待财务退款') action=channelForm('post_refund',channelField('reference','银行流水号')+channelField('voucher','凭证编号'),'登记已退款',{id:r.id});
+    return [esc(r.orderNo),r.kind==='fee'?'费用退款':esc(r.sku)+' × '+r.qty,parent?channelMoney(-r.reversal):channelMoney(r.amount),
+      esc(r.status),esc(parent?'—':r.reference||r.decision||r.reason||'—'),action];
+  });
+  let forms='';
+  if(buyer) for(const s of d.sales.filter(s=>s.eligible && (!selected || s.orderNo===selected))){
+    const id={orderNo:s.orderNo}, reason=channelField('reason','退款原因','maxlength="160"');
+    const prior=d.refunds.filter(r=>r.orderNo===s.orderNo && r.status!=='已驳回');
+    if(prior.some(r=>r.status!=='已退款')) continue;
+    const options=s.items.map(i=>({...i,left:i.qty-prior.filter(r=>r.sku===i.sku && r.kind==='goods').reduce((n,r)=>n+r.qty,0)})).filter(i=>i.left>0);
+    const goods=options.length?channelForm('refund',`<label>退款商品<select name="sku">${options.map(i=>`<option value="${esc(i.sku)}">${esc(i.sku)} · 可退 ${i.left} 件</option>`).join('')}</select></label>`+channelField('qty','退货数量','type="number" min="1" step="1"')+reason,'申请商品退款',{...id,kind:'goods'}):'';
+    const fees=s.fees-prior.filter(r=>r.kind==='fee').reduce((n,r)=>n+r.amount,0);
+    const fee=fees>0?channelForm('refund',channelField('amount','费用退款 (USD)','type="number" min="0.01" step="0.01" max="'+fees/100+'"')+reason,'申请费用退款',{...id,kind:'fee'}):'';
+    if(goods||fee) forms+=panel(esc(s.orderNo),'商品 '+channelMoney(s.goods)+' · 已退款 '+channelMoney(s.refundAmount),goods+fee);
+  }
+  return panel(buyer?'订单售后':'售后退款记录',buyer?'可为已签收、收款结清的订单申请退款。':'',channelTable(['系统订单号','退款项目',parent?'对应差价':'退款金额','状态','说明 / 流水','操作'],rows,'暂无售后退款记录。'))+forms;
+}
+let channelSelectedOrder='';
+function filterChannelPrices(form) {
+  if(!form)return;
+  const categories=JSON.parse(form.elements.childId.selectedOptions[0]?.dataset.categories||'[]');
+  const target=form.elements.target;
+  for(const o of target.options) o.hidden=o.disabled=!categories.includes(o.dataset.category);
+  if(!target.selectedOptions.length || target.selectedOptions[0].disabled) target.selectedIndex=[...target.options].findIndex(o=>!o.disabled);
+  form.querySelector('button').disabled=target.selectedIndex<0;
+}
+document.addEventListener('change',e=>{
+  if(e.target.name==='childId') filterChannelPrices(e.target.closest('[data-channel-action="price"]'));
+});
+let channelScrollToRefunds=false;
+async function loadChannelPanel(selected=''){
+  const node=byId('channel-panel');if(!node)return;
+  const role=currentRole,page=currentPage;
+  try {
+    const response=await fetch('/api/channels',{cache:'no-store'}),d=await response.json();
+    if(!response.ok) throw Error(d.error||'渠道数据读取失败');
+    if(!node.isConnected) return;
+    let html;
+    if(role==='distributor') html=page===8?channelRequests(d,role):page===9?channelPrices(d):page===10?channelEarnings(d,role)+channelRefunds(d,role):channelRefunds(d,role,selected);
+    else html=role==='finance'?channelEarnings(d,role)+channelRefunds(d,role):channelRequests(d,role)+(role==='operations'?channelRefunds(d,role):'');
+    node.innerHTML=html;
+    filterChannelPrices(node.querySelector('[data-channel-action="price"]'));
+    if(channelScrollToRefunds && role==='operations') {
+      node.lastElementChild?.scrollIntoView({block:'start'});channelScrollToRefunds=false;
+    }
+  } catch(e) {if(node.isConnected) node.innerHTML=`<p>${esc(e.message)} <button class="action-button secondary" data-channel-retry>重新读取</button></p>`;}
+}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-channel-order],[data-channel-retry],[data-channel-review]');
+  if(b?.hasAttribute('data-channel-review')){channelScrollToRefunds=true;renderRole('operations',1);}
+  if(b?.hasAttribute('data-channel-order')) {channelSelectedOrder=b.dataset.channelOrder;renderRole('distributor',11);}
+  if(b?.hasAttribute('data-channel-retry')) loadChannelPanel();
+});
+document.addEventListener('submit',async e=>{
+  const form=e.target.closest('[data-channel-action]');if(!form)return;
+  e.preventDefault();
+  const button=form.querySelector('button'),msg=form.querySelector('[role="status"]');if(button.disabled)return;
+  button.disabled=true;
+  try {
+    const b={action:form.dataset.channelAction,...Object.fromEntries(new FormData(form))};
+    if(b.target){[b.scope,b.key,b.currency]=JSON.parse(b.target);delete b.target;}
+    if(b.expected!==undefined)b.expected=Number(b.expected);
+    const signature=JSON.stringify(b);
+    if(form.dataset.signature!==signature){form.dataset.signature=signature;form.dataset.request=crypto.randomUUID();}
+    const r=await fetch('/api/channels',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...b,requestId:form.dataset.request})});
+    const data=await r.json();if(!r.ok)throw Error(data.error||'保存失败');
+    await hydrateState();renderRole(currentRole,currentPage);toast('渠道记录已更新');
+  } catch(error){msg.textContent=error.message;} finally{button.disabled=false;}
+});

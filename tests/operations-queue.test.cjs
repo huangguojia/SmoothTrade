@@ -4,7 +4,7 @@ const vm = require('node:vm');
 const app = readFileSync('src/app.js','utf8');
 const ctx = vm.createContext({
   orderFulfillmentRoute: o => o.fulfillmentMode || 'warehouse',
-  opsOrderFlow:'all', opsOrderSearch:'', opsOrderType:'all',
+  db:{skus:[]},opsOrderFlow:'all', opsOrderSearch:'', opsOrderType:'all',
   panel: (_title,_hint,html)=>html, table: (_headers,rows)=>rows[0].join(' '),
   esc:String, money:String, status:String, orderCharges:()=>({}), codCalc:()=>({}), codSettlementText:()=>'',
   orderDateCell:()=>'', orderSkuPreview:()=>'', reviewBadge:()=>'', orderPaymentBadge:()=>'',
@@ -61,6 +61,11 @@ for(const group of [split,[external,platform]]){
   for(const text of ['部分发货','SECOND-PARCEL','库存见供应商履约'])assert(html.includes(text));
   for(const text of ['尚无物流单号','可用 0','data-confirm-delivery'])assert(!html.includes(text));
 }
+ctx.db.channelParents={A:'一级合作方'};ctx.opsOrderSearch='一级合作方';
+assert.equal(ctx.filteredOperationsOrders([split]).length,1);
+assert.match(ctx.operationsOrdersTable([split]),/所属一级 · 一级合作方/);
+ctx.opsOrderSearch='其他一级';
+assert.equal(ctx.filteredOperationsOrders([split]).length,0);
 platform.carrier='UPS';platform.trackingNo='FIRST-PARCEL';
 assert.match(ctx.orderTrackingMarkup(split),/FIRST-PARCEL.*SECOND-PARCEL/);
 assert.equal(ctx.orderTrackingMarkup([external,external]),'<small>UPS · SECOND-PARCEL</small>');

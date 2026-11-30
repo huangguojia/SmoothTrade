@@ -965,6 +965,13 @@ function publicState(state, u) {
   if (warehouseIssues?.length && u.role !== 'distributor') out.warehouseIssues = warehouseIssues;
   delete out.supplierStockBooks;
   delete out.legacyWarehouseSupplierId;
+  if (state.channelProgram) {
+    if (u.role==='distributor') out.channelTier=channelLink(state,u.distributorId)?2:1;
+    else {
+      out.channelParents=Object.fromEntries(state.channelProgram.sales.map(s=>[s.orderNo,channelCustomer(state,s.parentId)?.name]));
+      out.channelAccounting=channelAccounting(state);
+    }
+  }
   if (out.dataCorrections) {
     delete out.dataCorrections.seedCustomersPurgeV108;
     delete out.dataCorrections.seedSkusPurgeV109;
@@ -984,7 +991,7 @@ function publicState(state, u) {
       name = customer?.name,
       visible = new Set(customer?.visibleCategories || []),
       inventory = serverInventory(out);
-    out.skus = (out.skus || []).filter(s => visible.has(s.category)).map(s => ({
+    out.skus = (out.skus || []).filter(s => visible.has(s.category) && (!state.channelProgram || distributorCatalogPrice(out,name,s,inventory[s.sku]?.avg)!==null)).map(s => ({
       sku:s.sku, name:s.name, category:s.category, currency:s.currency,
       specType:s.specType, classifications:s.classifications, lowStock:s.lowStock,
       imageKey:!!s.imageKey, imageUpdatedAt:s.imageUpdatedAt,
@@ -995,6 +1002,11 @@ function publicState(state, u) {
     out.assignedCategories = (out.assignedCategories || []).filter(category => visible.has(category));
     out.categoryFees = Object.fromEntries(Object.entries(out.categoryFees || {}).filter(([category]) => visible.has(category)));
     out.distributorStatement = name ? FinancialReporting.distributorStatement(out.orders,name) : [];
+    if(state.channelProgram) for(const r of state.channelProgram.refunds) {
+      if(r.status!=='已退款' || !state.channelProgram.sales.some(s=>s.orderNo===r.orderNo && s.childId===customer?.id)) continue;
+      out.distributorStatement.push({kind:r.kind==='fee'?'售后费用退款':'售后商品退款',orderNo:r.orderNo,sourceOrderNo:'',amount:r.amount/100,
+        date:r.postedAt.slice(0,10),state:'已退款',reference:r.reference,voucher:r.voucher,issues:[],reviews:[]});
+    }
     out.orders = (out.orders || []).filter((x) => name && x.distributor === name);
     const sources = new Set(out.orders.filter(o=>o.cod).map(o=>o.orderNo));
     for (const line of out.orders) {
@@ -1014,6 +1026,7 @@ function publicState(state, u) {
     out.categoryMarkups = {};
     out.auditLogs = [];
   }
+  delete out.channelProgram;
   return out;
 }
 // Check the effective owner inside the same statement that publishes SKUs or accepts an order.
@@ -1791,6 +1804,10 @@ function serverCreditOutstanding(state, customer, exclude = "") {
 function paymentReferenceOwner(state,reference,orderNo="",ownField="paymentReference") {
   const key=String(reference || "").trim().toLowerCase();
   if (!key) return null;
+  if(state.channelProgram) {
+    const used=[...state.channelProgram.refunds,...state.channelProgram.payouts].find(r=>r.reference?.toLowerCase()===key);
+    if(used) return used;
+  }
   return (state.orders || []).find(line=>(line.statementReviews || []).some(e=>e.action==='reference' && String(e.reference).trim().toLowerCase()===key) || ["paymentReference","supplementReference"].some(field=>
     (line.orderNo !== orderNo || field !== ownField) && String(line[field] || "").trim().toLowerCase()===key));
 }
@@ -1799,6 +1816,10 @@ function serverRefundReferenceOwner(state, reference, orderNo, action) {
     .trim()
     .toLocaleLowerCase();
   if (!normalized) return null;
+  if(state.channelProgram) {
+    const used=[...state.channelProgram.refunds,...state.channelProgram.payouts].find(r=>r.reference?.toLowerCase()===normalized);
+    if(used) return used;
+  }
   return (state.orders || []).find(x=>{
     const refs=(x.statementReviews || []).filter(e=>e.action==='reference').map(e=>e.reference);
     if (x.orderNo!==orderNo || action==='cancel_refund') refs.push(x.refundReference);
@@ -2049,6 +2070,15 @@ async function commitFxReview(env,row,state,lines,u,before,detail,supplierPlan=n
 }
 
 function distributorCatalogPrice(state, name, sku, cost) {
+  if(state.channelProgram) {
+    const customer=state.customers.find(c=>c.name===name);
+    if(channelWaiting(state,customer)) return null;
+    const link=channelLink(state,customer?.id);
+    if(link) return channelQuote(state,link,sku,cost)?.price ?? null;
+  }
+  return platformDistributorPrice(state,name,sku,cost);
+}
+function platformDistributorPrice(state,name,sku,cost) {
   const override = state.priceOverrides?.[name]?.[sku.sku],
     markup = state.categoryMarkups?.[name]?.[sku.category];
   if (override !== undefined) return Number(override);
@@ -2073,7 +2103,7 @@ function serverCollectionMethod(state, value) {
 }
 function serverOrderNo(state, date) {
   const prefix = `SO-${String(date).replaceAll("-", "").slice(2)}-`,
-    used = new Set((state.orders || []).map((x) => x.orderNo));
+    used = new Set([...(state.orders || []),...(state.channelProgram?.sales || [])].map((x) => x.orderNo));
   let value;
   do {
     state.orderSequence = Number(state.orderSequence || 0) + 1;
@@ -2267,6 +2297,8 @@ async function performOrderCollectionAction(env, u, action, body) {
             error: `${order.label} 内 SKU ${item.sku} 重复`,
             status: 422,
           };
+        if (state.channelProgram && serverEffectivePrice(state,customer.name,item.sku)===null)
+          return {error:'该 SKU 尚无可用渠道报价，请联系一级分销商',status:422};
         const expected = body.expectedPrices?.[item.sku];
         if (action === "create" && expected && (Number(expected.price) !== serverEffectivePrice(state,customer.name,item.sku) || expected.currency !== (sku.currency || "USD")))
           return {error:`SKU ${item.sku} 的价格或币种已更新，请刷新商品价格后重新确认订单`,status:409};
@@ -2378,6 +2410,7 @@ async function performOrderCollectionAction(env, u, action, body) {
           ...payment.fields,
         });
       });
+      if(state.channelProgram) channelSnapshot(state,customer,orderNo,order.items);
       created.push({ orderNo, items: order.items.length });
     }
     try{for(const entry of created)await applyOrderFx(env,state,state.orders.filter(x=>x.orderNo===entry.orderNo));}catch(error){return {error:error.message,status:503};}
@@ -3604,14 +3637,20 @@ async function performRejectedOrderAction(env, u, orderNo, action, body) {
       const previous=lines.map(x=>({sku:x.sku,qty:x.qty})),items=body.items===undefined?lines.map(x=>({sku:x.sku,qty:Number(qtys[x.sku])})):body.items;
       if(!Array.isArray(items)||!items.length||items.length>500||items.some(x=>!x||typeof x.sku!=='string'||!Number.isSafeInteger(x.qty)||x.qty<1)||new Set(items.map(x=>x.sku)).size!==items.length)return {error:'请提交不重复的有效 SKU 和正整数数量',status:422};
       if(lines.some(x=>x.fxLockedAt||x.trackingNo||x.creditDebt||x.refundBalanceUsed||x.guaranteeStatus))return {error:'已有锁价、物流或资金记录，不能更换商品',status:409};
+      if(state.channelProgram) {
+        try{channelSnapshot(state,customer,orderNo,items,true);}catch(e){return {error:e.message,status:e.status||422};}
+      }
+      const snapshot=state.channelProgram?.sales.find(s=>s.orderNo===orderNo);
       const replacement=[], newItems=[];
       for(const item of items){
         const sku=state.skus.find(s=>s.sku===item.sku);
         if(!sku||!customer.visibleCategories?.includes(sku.category))return {error:'商品不可采购',status:422};
         orderProducts.push(sku);
-        const unit=serverEffectivePrice(state,customer.name,sku.sku);
+        const booked=snapshot?.items.find(i=>i.sku===item.sku);
+        const unit=booked?.price ?? serverEffectivePrice(state,customer.name,sku.sku);
+        if(unit===null) return {error:'该商品尚无可用渠道报价',status:422};
         const original = lines.find(x => x.sku === item.sku);
-        const line = {...(original || o),sku:sku.sku,qty:item.qty,sourceCurrency:sku.currency||'USD',sourceUnitPrice:unit,paymentDue:0};
+        const line = {...(original || o),sku:sku.sku,qty:item.qty,sourceCurrency:booked?.currency||sku.currency||'USD',sourceUnitPrice:unit,paymentDue:0};
         if (!original) {
           delete line.supplierPurchaseSnapshot;
           applyFulfillmentSource([line],'warehouse','更换商品后重新匹配发货来源',u.username,stamp);
@@ -3829,6 +3868,7 @@ async function cancellationReview(env,state,target) {
 async function syncFinancialRecords(env, row, state) {
   if (!row) return [];
   if (!state) {state=JSON.parse(row.payload);await loadCancellationEvidence(env,state);}
+  if(state.channelProgram) state={...state,channelAccounting:channelAccounting(state)};
   const records=FinancialReporting.records(state);
   const done=await env.DB.prepare('SELECT source_version FROM financial_rebuilds WHERE source_version=? AND rule_version=? AND distributor=?').bind(row.version,FinancialReporting.ruleVersion,'__all__').first();
   if(done) return records;
@@ -4253,6 +4293,7 @@ async function api(req, env, url, ctx) {
   }
   const u = await session(req, env);
   if (!u) return json({ error: "登录已失效" }, 401);
+  if (url.pathname==='/api/channels') return channelApi(req,env,u);
   if (url.pathname==='/api/finance/statement-review' && req.method==='POST') return statementReviewApi(req,env,u);
   if (url.pathname === '/api/fx/order') return orderFxApi(req, env, u, url);
   if (url.pathname === '/api/state' && req.method === 'GET' && ['operations','finance'].includes(u.role) &&
@@ -4753,6 +4794,10 @@ async function api(req, env, url, ctx) {
       continue;
     }
     if(scoped){
+      if(body.changes?.some(c=>['channelProgram','channelTier','channelParents','channelAccounting'].includes(c.field)))
+        return json({error:'请使用渠道业务入口'},403);
+      if(oldState?.channelProgram && body.changes?.some(c=>c.field==='orders' && !channelOrderPatchAllowed(oldState,c,u)))
+        return json({error:'渠道订单请由二级账号创建，审核和履约请使用订单操作'},403);
       if(body.changes?.some(c=>['warehouseIssues','supplierStockBooks','legacyWarehouseSupplierId'].includes(c.field)))
         return json({error:'供货方台账只能通过供应商工作台更新'},403);
       if(u.role==='operations' && body.changes?.some(c=>c.field==='purchases'||c.field==='purchaseSequence'))
