@@ -92,16 +92,23 @@ function supplierOperationsContent(search=''){
  if(f.progress&&!stages.includes(f.progress))stages.push(f.progress);
  const visible=fulfillmentRowsForFilters(rows,search,f).sort((a,b)=>fulfillmentRowPriority(a)-fulfillmentRowPriority(b)
   || String(b.date).localeCompare(String(a.date)) || a.orderNo.localeCompare(b.orderNo));
- const groups=new Map();
+ const groups=new Map(),orderProgress=new Map();
+ if(!bySupplier)for(const row of rows){
+  if(!orderProgress.has(row.orderNo))orderProgress.set(row.orderNo,{suppliers:new Set(),tracked:new Set()});
+  const progress=orderProgress.get(row.orderNo),key=fulfillmentSupplierKey(row);
+  progress.suppliers.add(key);
+  if(row.carrier && row.trackingNo)progress.tracked.add(key);
+ }
  for(const row of visible){
   const key=bySupplier?fulfillmentSupplierKey(row):row.orderNo;
   if(!groups.has(key))groups.set(key,[]);
   groups.get(key).push(row);
  }
  const grouped=[...groups.values()].map(group=>{
-  const head=group[0],count=new Set(group.map(r=>bySupplier?r.orderNo:fulfillmentSupplierKey(r))).size;
+  const head=group[0],progress=orderProgress.get(head.orderNo);
+  const count=bySupplier?new Set(group.map(r=>r.orderNo)).size:progress.suppliers.size;
   return `<tbody><tr class="fulfillment-group"><th colspan="6" scope="rowgroup">${esc(bySupplier?head.supplierName:head.orderNo)}
-   <small>${count} ${bySupplier?'笔订单':'个供货方'}${!bySupplier&&head.date?' · '+esc(head.date):''}</small></th></tr>
+   <small>${count} ${bySupplier?'笔订单':'个供货方'}${!bySupplier&&count>1?' · 已登记物流 '+progress.tracked.size+'/'+count:''}${!bySupplier&&head.date?' · '+esc(head.date):''}</small></th></tr>
    ${group.map(r=>fulfillmentTableRow(r,bySupplier)).join('')}</tbody>`;
  }).join('');
  return `<div class="fulfillment-filters"><label>分组<select id="fulfillment-group"><option value="order">按订单</option><option value="supplier" ${bySupplier?'selected':''}>按供应商</option></select></label>

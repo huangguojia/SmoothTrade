@@ -1191,9 +1191,14 @@ function fulfillmentBadge(o) {
             : "gray",
   );
 }
-function logisticsBadge(o) {
+function orderTrackingMarkup(lines) {
+  const shipments = new Set(lines.filter(x=>x.trackingNo).map(x=>`${x.carrier || "物流"} · ${x.trackingNo}`));
+  return shipments.size ? [...shipments].map(text=>`<small>${esc(text)}</small>`).join("") : "<small>尚无物流单号</small>";
+}
+function logisticsBadge(o,lines=[o]) {
   if (isVoidedOrder(o)) return status("已取消","gray");
   if (o.fulfillmentStatus === "待采购") return status("待补货","amber");
+  if (lines.some(x=>x.trackingNo) && lines.some(x=>!x.trackingNo)) return status("部分发货","amber");
   return o.fulfillmentStatus === "已签收"
     ? status("已签收", "green")
     : o.trackingNo
@@ -2217,8 +2222,7 @@ function filteredOperationsOrders(all) {
       o.referenceNo,
       o.distributor,
       o.recipientName,
-      o.trackingNo,
-      ...g.flatMap((x) => [x.sku, db.skus.find((s) => s.sku === x.sku)?.name]),
+      ...g.flatMap((x) => [x.trackingNo, x.sku, db.skus.find((s) => s.sku === x.sku)?.name]),
     ].some((v) =>
       String(v || "")
         .toLocaleLowerCase()
@@ -2244,9 +2248,7 @@ function operationsOrdersTable(groups) {
         next = operationsOrderNextStep(o),
         charges = orderCharges(g),
         cod = o.cod ? codCalc(g) : null,
-        tracking = o.trackingNo
-          ? `${esc(o.carrier || "物流")} · ${esc(o.trackingNo)}`
-          : "尚无物流单号",
+        tracking = orderTrackingMarkup(g),
         fees = o.fxPending ? "汇率待更新 · 美元金额待核算" :
           review === "已确认"
             ? `${money(charges.total)}<small>商品 ${money(charges.products)} · 操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</small>`
@@ -2292,7 +2294,7 @@ function operationsOrdersTable(groups) {
         orderSkuPreview(g),
         fees,
         `<div class="ops-review-payment"><span>审核</span>${reviewBadge(review)}<span>付款</span>${orderPaymentBadge(o)}</div>`,
-        `<div class="order-state-stack">${fulfillmentBadge(o)}${logisticsBadge(o)}</div><small>${tracking}</small>${orderFulfillmentRoute(o) !== "warehouse" ? status(fulfillmentSourceLabel(o),"blue") : ""}`,
+        `<div class="order-state-stack">${fulfillmentBadge(o)}${logisticsBadge(o,g)}</div>${tracking}${orderFulfillmentRoute(o) !== "warehouse" ? status(fulfillmentSourceLabel(o),"blue") : ""}`,
         `${refund}${refundNotePreview(o)}`,
         `<div class="order-next-step">${status(next.label, next.tone)}<div class="inline-actions"><button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看明细</button><button class="action-button secondary" data-view-payment-proofs="${esc(o.orderNo)}">付款凭证</button><button class="action-button secondary" data-edit-operations-order="${esc(o.orderNo)}">修改订单</button>${!isVoidedOrder(o) ? `<button class="action-button secondary" data-fulfillment-source="${esc(o.orderNo)}">发货来源</button>` : ""}${action}</div></div>`,
       ];
@@ -2941,8 +2943,7 @@ function filteredDistributorOrders(all) {
       o.orderNo,
       o.referenceNo,
       o.recipientName,
-      o.trackingNo,
-      ...g.flatMap((x) => [x.sku, db.skus.find((s) => s.sku === x.sku)?.name]),
+      ...g.flatMap((x) => [x.trackingNo, x.sku, db.skus.find((s) => s.sku === x.sku)?.name]),
     ].some((v) =>
       String(v || "")
         .toLocaleLowerCase()
@@ -2972,9 +2973,7 @@ function distributorOrdersTable(groups) {
         review = orderReviewState(o),
         next = distributorOrderNextStep(o),
         items = orderSkuPreview(g),
-        tracking = o.trackingNo
-          ? `<small>${esc(o.carrier || "物流")} · ${esc(o.trackingNo)}</small>`
-          : "<small>尚无物流单号</small>",
+        tracking = orderTrackingMarkup(g),
         charges = orderCharges(g),
         fees = o.fxPending ? "汇率待更新 · 美元金额待核算" :
           review === "已确认"
@@ -2994,7 +2993,7 @@ function distributorOrdersTable(groups) {
                 : "",
         canCancel =
           review === "已确认" &&
-          !o.trackingNo &&
+          !g.some(x=>x.trackingNo) &&
           !["待运营审核", "待退款", "已取消", "已退款"].includes(
             o.cancellationStatus || "",
           ) &&
@@ -3014,7 +3013,7 @@ function distributorOrdersTable(groups) {
         reviewBadge(review),
         orderPaymentBadge(o),
         fulfillmentBadge(o),
-        `${logisticsBadge(o)}${tracking}`,
+        `${logisticsBadge(o,g)}${tracking}`,
         `<div class="order-next-step">${status(next.label, next.tone)}<div class="inline-actions"><button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看明细</button>${action}${cancelAction}</div></div>`,
       ];
     }),
@@ -3106,11 +3105,11 @@ async function deleteRejectedOrder(orderNo) {
   renderRole("distributor", 3);
 }
 function openCancelRequest(orderNo) {
-  const o = db.orders.find((x) => x.orderNo === orderNo);
+  const lines = db.orders.filter(x=>x.orderNo===orderNo), o=lines[0];
   if (
     !o ||
     orderReviewState(o) !== "已确认" ||
-    o.trackingNo ||
+    lines.some(x=>x.trackingNo) ||
     ["已发货", "已签收", "已取消"].includes(o.fulfillmentStatus)
   )
     return toast("当前订单阶段不能申请取消");
@@ -7083,7 +7082,8 @@ byId("action-drawer").addEventListener("click", (e) => {
   if (e.target.closest("[data-submit-password]")) return changePassword();
 });
 function orderSkuPreview(lines) {
-  const inv = currentRole === "operations" ? inventory() : null;
+  const supplierOrder = lines.some(x=>orderFulfillmentRoute(x)==="supplier");
+  const inv = currentRole === "operations" && !supplierOrder ? inventory() : null;
   return `<div class="sku-preview">${lines
     .slice(0, 2)
     .map(
@@ -7092,7 +7092,7 @@ function orderSkuPreview(lines) {
     )
     .join(
       "",
-    )}${lines.length > 2 ? `<small>另有 ${lines.length - 2} 个 SKU，请查看明细</small>` : `<small>共 ${lines.length} 个 SKU</small>`}</div>`;
+    )}${lines.length > 2 ? `<small>另有 ${lines.length - 2} 个 SKU，请查看明细</small>` : `<small>共 ${lines.length} 个 SKU</small>`}${currentRole==="operations" && supplierOrder?'<small>库存见供应商履约</small>':''}</div>`;
 }
 function refundNotePreview(o) {
   if (!o.refundNote) return "";
@@ -7215,7 +7215,7 @@ function openOrderDetail(orderNo) {
       })
       .join(
         "",
-      )}<div class="purchase-detail-empty hidden" id="order-detail-empty">没有匹配的 SKU</div></div></div></div><div class="cod-card purchase-cost-summary"><div class="formula-row"><span>商品金额</span><strong>${o.fxPending?"待核算":money(products)}</strong></div><div class="formula-row"><span>操作费</span><strong>${money(charges.operation)}</strong></div><div class="formula-row"><span>物流费</span><strong>${money(charges.logistics)}</strong></div><div class="formula-total"><span>订单费用合计</span><strong>${o.fxPending?"待核算":money(charges.total)}</strong></div></div>${o.cod && !o.fxPending ? codOrderDetail(lines) : ""}${orderFxDetail(lines)}${orderPaymentProofs(o)}${refundRecordDetail(o)}${cancellation}${distributorStatementDetail(orderNo)}<div class="drawer-section"><h4>流程状态</h4><div class="purchase-summary-grid"><div><span>发货来源</span><strong>${fulfillmentSourceLabel(o)}</strong><small data-i18n-raw>${esc(o.fulfillmentSourceReason || "")}</small></div><div><span>订单审核</span><strong>${esc(orderReviewState(o))}</strong></div><div><span>付款</span><strong>${esc(o.paymentStatus || "—")}</strong></div><div><span>履约</span><strong>${esc(fulfillmentDisplayStatus(o) || "—")}</strong></div><div><span>物流单号</span><strong>${esc(o.trackingNo || "—")}</strong></div></div></div>`,
+      )}<div class="purchase-detail-empty hidden" id="order-detail-empty">没有匹配的 SKU</div></div></div></div><div class="cod-card purchase-cost-summary"><div class="formula-row"><span>商品金额</span><strong>${o.fxPending?"待核算":money(products)}</strong></div><div class="formula-row"><span>操作费</span><strong>${money(charges.operation)}</strong></div><div class="formula-row"><span>物流费</span><strong>${money(charges.logistics)}</strong></div><div class="formula-total"><span>订单费用合计</span><strong>${o.fxPending?"待核算":money(charges.total)}</strong></div></div>${o.cod && !o.fxPending ? codOrderDetail(lines) : ""}${orderFxDetail(lines)}${orderPaymentProofs(o)}${refundRecordDetail(o)}${cancellation}${distributorStatementDetail(orderNo)}<div class="drawer-section"><h4>流程状态</h4><div class="purchase-summary-grid"><div><span>发货来源</span><strong>${fulfillmentSourceLabel(o)}</strong><small data-i18n-raw>${esc(o.fulfillmentSourceReason || "")}</small></div><div><span>订单审核</span><strong>${esc(orderReviewState(o))}</strong></div><div><span>付款</span><strong>${esc(o.paymentStatus || "—")}</strong></div><div><span>履约</span><strong>${esc(fulfillmentDisplayStatus(o) || "—")}</strong></div><div><span>物流单号</span>${orderTrackingMarkup(lines)}</div></div></div>`,
   );
 }
 byId("workspace-content").addEventListener("click", (e) => {

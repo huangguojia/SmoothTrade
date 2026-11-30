@@ -17,6 +17,7 @@ function load(first,next) {
 }
 load('isVoidedOrder','orderGroups');
 load('orderReviewState','orderReviewItems');
+load('orderTrackingMarkup','orderStatusLegend');
 load('operationsOrderNextStep','sortedOperationsOrders');
 load('operationsOrderMatchesFlow','operationsOrderResults');
 load('operationsWorkQueue','openCollectionRates');
@@ -49,4 +50,18 @@ for (const [i,g] of groups.entries()) {
   assert.equal(row.includes('data-review='),cases[i][2]==='data-review=');
   assert.equal(row.includes('data-guarantee-shipping'),cases[i][2]==='data-guarantee-shipping');
 }
+load('orderSkuPreview','refundNotePreview');
+ctx.currentRole='operations';ctx.db={skus:[]};ctx.opsOrderFlow='all';ctx.opsOrderSearch='second-parcel';
+const platform={...base,sku:'PLAT',fulfillmentMode:'supplier',fulfillmentStatus:'待发货',paymentStatus:'已付款',qty:3};
+const external={...platform,sku:'EXT',qty:2,carrier:'UPS',trackingNo:'SECOND-PARCEL'};
+const split=[platform,external];
+assert.equal(ctx.filteredOperationsOrders([split]).length,1);
+for(const group of [split,[external,platform]]){
+  const html=ctx.operationsOrdersTable([group]);
+  for(const text of ['部分发货','SECOND-PARCEL','库存见供应商履约'])assert(html.includes(text));
+  for(const text of ['尚无物流单号','可用 0','data-confirm-delivery'])assert(!html.includes(text));
+}
+platform.carrier='UPS';platform.trackingNo='FIRST-PARCEL';
+assert.match(ctx.orderTrackingMarkup(split),/FIRST-PARCEL.*SECOND-PARCEL/);
+assert.equal(ctx.orderTrackingMarkup([external,external]),'<small>UPS · SECOND-PARCEL</small>');
 console.log('PASS operations queues, counts, cash review, guarantee and warehouse handoff');

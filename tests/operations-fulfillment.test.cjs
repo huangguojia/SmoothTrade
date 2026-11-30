@@ -70,6 +70,8 @@ function change(id,value){
   listeners.change[0]({target:select});
   return ui.byId('supplier-content').innerHTML;
 }
+assert.match(change('fulfillment-issue','缺货'),/SPLIT\s*<small>2 个供货方 · 已登记物流 1\/2/);
+change('fulfillment-issue','');
 const html=change('fulfillment-group','supplier');
 assert.match(html,/同名供货方\s*<small>2 笔订单/);
 assert.match(change('fulfillment-supplier',partner),/UPS-109/);

@@ -1511,3 +1511,6 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 当前库存由外部系统管理，发货无需在此登记采购入库。	Inventory is managed externally. Purchase receipts here are optional for shipping.	El inventario se gestiona externamente. Para enviar no es necesario registrar aquí las entradas de compras.
 审核时保存分配；付款确认或获准先发货后自动放行。平台管理库存的供应商在首次发货时扣减本方库存。	Assignments are saved at review and released after payment confirmation or approval to ship first. Platform-managed inventory is deducted on first shipment.	La asignación se guarda al revisar y se libera al confirmar el pago o autorizar el envío anticipado. El inventario de plataforma se descuenta en el primer envío.
 发货数量必须为正整数	Shipment quantities must be positive whole numbers	Las cantidades enviadas deben ser números enteros positivos
+部分发货	Partially shipped	Envío parcial
+库存见供应商履约	See supplier fulfillment for stock	Consulte el inventario en la gestión de envíos del proveedor
+已登记物流	Tracking registered	Seguimientos registrados
