@@ -108,16 +108,17 @@ assert(!host.innerHTML.includes('ORIGINAL-REF'));
  c.openReceiptFinance(returned.id,true);
  assert.match(drawer,/data-replaces="first"/);
  assert.match(drawer,/max="5"/);
- const child={...returned,id:'child',reference:'REPAY',replaces_payment_id:returned.id,amount_cents:500};
+ const child={...returned,id:'child',reference:'REPAY',replaces_payment_id:returned.id,amount_cents:500,returned_cents:300,repay_due_cents:200};
  detail.payments=[returned,child];
  detail.bankReturns=[{event_id:'review-event',reference:'BANK-RETURN',allocations:[{task_id:'ORDER-C',amount_cents:500}],basis:'recorded'}];
  assert.match(c.settlementPaymentRecord(detail,returned),/data-settlement-jump="child">重付流水 · REPAY/);
  assert.match(c.settlementPaymentRecord(detail,child),/data-settlement-jump="first">原付款流水 · BANK-1/);
- const sibling={...child,id:'sibling',reference:'OTHER-REPAY'};
+ const sibling={...child,id:'sibling',reference:'OTHER-REPAY',returned_cents:400,repay_due_cents:400};
  const next={...child,id:'second-repay',replaces_payment_id:child.id,reference:'REPAY-AGAIN'};
  const separate={...returned,id:'independent',reference:'INDEPENDENT-WIRE'};
  detail.payments=[next,sibling,separate,child,returned];
- detail.allocations=[{payment_id:child.id,task_id:'ORDER-C',amount_cents:500,returned_cents:300}];
+ detail.allocations=[{payment_id:child.id,task_id:'ORDER-C',amount_cents:500,returned_cents:300,repay_due_cents:200},
+  {payment_id:sibling.id,task_id:'ORDER-C',amount_cents:600,returned_cents:400,repay_due_cents:400}];
  const jumps=(record)=>Array.from(record.matchAll(/data-settlement-jump="([^"]+)"/g),m=>m[1]).sort();
  for(const role of ['operations','finance','supplier']){
   c.currentRole=role;
@@ -127,6 +128,9 @@ assert(!host.innerHTML.includes('ORIGINAL-REF'));
   assert.match(rootRecord,/data-settlement-jump="second-repay">后续重付流水 · REPAY-AGAIN/);
   assert.deepEqual(jumps(childRecord),['first','second-repay']);
   assert.match(childRecord,/ORDER-C · USD 5.00 · 银行退回 USD 3.00 · 净分摊 USD 2.00/);
+  assert.match(childRecord,/本笔可重付余额 USD 2.00/);
+  assert.match(childRecord,/ORDER-C · 已登记重付 USD 1.00 · 可重付余额 USD 2.00/);
+  assert.match(c.settlementPaymentRecord(detail,sibling),/ORDER-C · 已登记重付 USD 0.00 · 可重付余额 USD 4.00/);
   assert.deepEqual(jumps(nextRecord),['child','first']);
   assert.match(nextRecord,/data-settlement-jump="first">原付款流水 · BANK-1/);
   assert.match(nextRecord,/data-settlement-jump="child">上笔重付流水 · REPAY/);
@@ -138,7 +142,20 @@ assert(!host.innerHTML.includes('ORIGINAL-REF'));
   c.openReceiptFinance(child.id,repay);
   assert.match(drawer,/本次处理流水 · REPAY · USD 5.00/);
   assert.match(drawer,/原付款流水 · BANK-1/);
+  assert.equal(drawer.includes('data-repay-balance open'),repay);
+  if(repay){
+   assert.match(drawer,/ORDER-C · 已登记重付 USD 1.00 · 可重付余额 USD 2.00/);
+   assert(!drawer.includes('可重付余额 USD 4.00'));
+  }
  }
+ let validated=0;
+ nodes['settlement-pay-amount']={reportValidity:()=>{validated++;return false;}};
+ const beforeMessages=messages.length;
+ const payButton={dataset:{settlementAction:'pay',replaces:child.id},hasAttribute:()=>false,disabled:false};
+ await handlers.click.find(fn=>String(fn).includes('data-settlement-reapply'))({target:{closest:()=>payButton}});
+ assert.equal(validated,1);
+ assert.equal(messages.length,beforeMessages,'Invalid amount stops before reading any other fields or uploading proof');
+ assert.equal(payButton.disabled,false);
  assert.match(c.settlementReturnOrders(detail,'review-event'),/ORDER-C.*USD 5.00/);
  detail.bankReturns[0].basis='unverified';
  assert.match(c.settlementReturnOrders(detail,'review-event'),/订单分摊待核对/);

@@ -28,7 +28,85 @@ function seedPayables(root,supplierId){
   }finally{db.close();}
 }
 
-async function run(origin,password,root,nestedReturn){
+async function overlappingRepayments({pay,receipt,bankReturn,check,finance,url,original,p1,p2,p3}){
+  // REPAY-2 covers B and C. REPAY-3 also covers C, on a separate transfer.
+  const baseline=await finance(url);
+  const originalIds=[original,p1];
+  const branchPayments=[];
+  let bankX=false,bankY=false,yReported=false;
+  async function stage(status,paid,arrived,b,c,otherC){
+    const returnedB=bankX?800:0,returnedC=bankX?1000:0,otherReturnedC=bankY?1900:0;
+    const grossReturned=[0,1500+returnedB,5000+returnedC+otherReturnedC];
+    await check(status,paid,arrived,[2000,3000-b,5000-c-otherC],grossReturned,
+      [0,grossReturned[1]-b,grossReturned[2]-c-otherC],d=>{
+        const byId=new Map(d.payments.map(p=>[p.id,p]));
+        assert.deepEqual([byId.get(p2).arrived_cents,byId.get(p3).arrived_cents],[700,yReported?900:0]);
+        assert.deepEqual([byId.get(p2).repay_due_cents,byId.get(p3).repay_due_cents],[b+c,otherC]);
+        const parts=id=>d.allocations.filter(a=>a.payment_id===id).sort((a,b)=>a.task_id.localeCompare(b.task_id));
+        assert.deepEqual(parts(p2).map(a=>[a.task_id,a.amount_cents,a.returned_cents,a.repay_due_cents]),
+          [['T-B',1500,returnedB,b],['T-C',1000,returnedC,c]]);
+        assert.deepEqual(parts(p3).map(a=>[a.task_id,a.amount_cents,a.returned_cents,a.repay_due_cents]),
+          [['T-C',2800,otherReturnedC,otherC]]);
+        assert.deepEqual(d.payments.filter(p=>originalIds.includes(p.id)),baseline.payments.filter(p=>originalIds.includes(p.id)));
+        assert.deepEqual(d.allocations.filter(a=>originalIds.includes(a.payment_id)),baseline.allocations.filter(a=>originalIds.includes(a.payment_id)));
+        assert.equal(d.payments.length,4+branchPayments.length);
+        assert.equal(d.bankReturns.length,2+Number(bankX)+Number(bankY));
+        for(const [active,source,ref,split] of [[bankX,p2,'X-RETURN',[['T-C',1000],['T-B',800]]],[bankY,p3,'Y-RETURN',[['T-C',1900]]]]){
+          if(!active)continue;
+          const event=d.bankReturns.find(r=>r.reference===ref);
+          assert.deepEqual([event.payment_id,event.basis,event.allocations.map(a=>[a.task_id,a.amount_cents])],[source,'recorded',split]);
+          assert.equal(d.reviewProofs.find(f=>f.event_id===event.event_id).proof_name,ref+'.pdf');
+        }
+        for(const [child,parent,reference,allocations] of branchPayments){
+          const p=byId.get(child);
+          assert.deepEqual([p.replaces_payment_id,p.reference,p.proofs[0].name],[parent,reference,reference+'.pdf']);
+          assert.deepEqual(parts(child).map(a=>[a.task_id,a.amount_cents]),allocations);
+        }
+      });
+  }
+  async function installment(reference,amount,parent,splits){
+    const id=await pay(reference,amount,parent);
+    branchPayments.push([id,parent,reference,splits]);
+    return id;
+  }
+  await receipt(p2,'issue',{receivedAmount:7,note:'25 美元重付实收 7'});
+  await stage('待确认到账',10000,5400,0,0,0);
+  await receipt(p3,'issue',{receivedAmount:9,note:'28 美元重付实收 9'});
+  yReported=true;
+  await stage('待确认到账',10000,6300,0,0,0);
+  await bankReturn(p2,'X-RETURN',18);
+  bankX=true;
+  await stage('部分付款',8200,6300,800,1000,0);
+  await bankReturn(p3,'Y-RETURN',19);
+  bankY=true;
+  await stage('部分付款',6300,6300,800,1000,1900);
+  await pay('EXCEEDS-X',18.01,p2,409);
+  await pay('EXCEEDS-Y',19.01,p3,409);
+  await pay('UNRESERVED',1,undefined,409);
+  const previous=(await finance(url)).batch.version;
+  const x1=await installment('X-1',11,p2,[['T-B',800],['T-C',300]]);
+  const now=await finance(url),first=now.payments.find(p=>p.id===x1);
+  // The same amount fits in Y. Retrying X's request with Y cannot move the transfer.
+  await finance(url+'/action',{action:'pay',amount:11,reference:'X-1',requestId:first.request_id,replacesPaymentId:p3,version:now.batch.version},409);
+  await finance(url+'/action',{action:'pay',amount:5,reference:'Y-1',requestId:randomUUID(),replacesPaymentId:p3,version:previous},409);
+  await stage('部分付款',7400,6300,0,700,1900);
+  const y1=await installment('Y-1',5,p3,[['T-C',500]]);
+  await stage('部分付款',7900,6300,0,700,1400);
+  await receipt(y1,'confirm');
+  await stage('部分付款',7900,6800,0,700,1400);
+  await pay('CANNOT-BORROW-Y',7.01,p2,409);
+  const x2=await installment('X-2',7,p2,[['T-C',700]]);
+  await stage('部分付款',8600,6800,0,0,1400);
+  await pay('X-EXHAUSTED',0.01,p2,409);
+  const y2=await installment('Y-2',14,p3,[['T-C',1400]]);
+  await stage('待确认到账',10000,6800,0,0,0);
+  for(const [id,confirmed,status] of [[y2,8200,'待确认到账'],[x2,8900,'待确认到账'],[x1,10000,'已结清']]){
+    await receipt(id,'confirm');
+    await stage(status,10000,confirmed,0,0,0);
+  }
+}
+
+async function run(origin,password,root,scenario){
   const admin=await signIn(origin,'admin',password);
   const {state}=await admin('state');
   await admin('state/changes',{changes:['categories','assignedCategories'].map(field=>({field,before:state[field],after:['配件']})),auditLogs:[]});
@@ -69,7 +147,7 @@ async function run(origin,password,root,nestedReturn){
   }
 
   const roles=[supplier,ops,finance];
-  async function check(status,paid,arrived,orderPaid,orderReturned,orderRepaid){
+  async function check(status,paid,arrived,orderPaid,orderReturned,orderRepaid,checkDetail){
     for(const actor of roles){
       const d=await actor(url),list=(await actor(center)).batches.find(b=>b.id===id);
       for(const b of [list,d.batch])assert.deepEqual([b.status,b.paid_cents,b.remaining_cents,b.confirmed_cents],[status,paid,10000-paid,arrived]);
@@ -80,6 +158,7 @@ async function run(origin,password,root,nestedReturn){
       assert.deepEqual(rows.map(i=>i.repaid_cents),orderRepaid);
       assert.equal(d.allocations.reduce((n,a)=>n+a.amount_cents-a.returned_cents,0),paid);
       assert.equal(d.payments.reduce((n,p)=>n+p.arrived_cents,0),arrived);
+      checkDetail?.(d);
     }
   }
   const zero=[0,0,0],full=[2000,3000,5000],r1=[0,0,2000],r2=[0,1500,5000];
@@ -102,9 +181,10 @@ async function run(origin,password,root,nestedReturn){
   await check('部分付款',7200,4700,[2000,3000,2200],r2,second);
   const p3=await pay('REPAY-3',28,original);
   await check('待确认到账',10000,4700,full,r2,third);
+  if(scenario==='overlap')return overlappingRepayments({pay,receipt,bankReturn,check,finance,url,original,p1,p2,p3});
   await receipt(p3,'confirm');
   await check('待确认到账',10000,7500,full,r2,third);
-  if(nestedReturn){
+  if(scenario==='nested'){
     const before=await finance(url);
     const unchangedIds=[original,p1,p3];
     await receipt(p2,'issue',{receivedAmount:7,note:'本笔重付 25，仅到账 7'});
@@ -183,5 +263,6 @@ async function run(origin,password,root,nestedReturn){
   }finally{db.close();}
 }
 
-runLocalSite(run).then(()=>runLocalSite((...args)=>run(...args,true)))
-  .then(()=>console.log('PASS multi-order returns, partial receipt of a replacement, linked second replacement and three-role reconciliation')).catch(e=>{console.error(e);process.exitCode=1;});
+runLocalSite(run).then(()=>runLocalSite((...args)=>run(...args,'nested')))
+  .then(()=>runLocalSite((...args)=>run(...args,'overlap')))
+  .then(()=>console.log('PASS multi-order returns, partial receipt of a replacement, interleaved second repayments with shared orders and three-role reconciliation')).catch(e=>{console.error(e);process.exitCode=1;});

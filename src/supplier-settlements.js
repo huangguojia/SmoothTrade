@@ -130,7 +130,7 @@ function settlementProofLink(batchId,file,label){
  return `<a class="settlement-proof-link" target="_blank" rel="noopener" href="${href}">${esc(label)} · ${esc(file.name||'凭证')}</a>`;
 }
 function paymentEntry(batch,limit,source=''){
- return `<label>本次付款金额（${esc(batch.currency)}）<input id="settlement-pay-amount" type="number" step="0.01" min="0.01" max="${limit/100}" value="${limit/100}"></label><label>付款流水号<input id="settlement-pay-reference" maxlength="160"></label>${settlementProofPicker(batch.id)}<label>付款说明<textarea id="settlement-pay-note"></textarea></label><button class="approve" data-settlement-action="pay" data-replaces="${esc(source)}">登记已付款</button>`;
+ return `<label>本次付款金额（${esc(batch.currency)}）<input id="settlement-pay-amount" type="number" required step="0.01" min="0.01" max="${limit/100}" value="${limit/100}"></label><label>付款流水号<input id="settlement-pay-reference" maxlength="160"></label>${settlementProofPicker(batch.id)}<label>付款说明<textarea id="settlement-pay-note"></textarea></label><button class="approve" data-settlement-action="pay" data-replaces="${esc(source)}">登记已付款</button>`;
 }
 function settlementPaymentRelations(payments){
  const links=new Map(payments.map(p=>[p.id,{payment:p,parent:null,original:null,children:[],later:[]}]));
@@ -174,6 +174,15 @@ function settlementReturnOrders(d,eventId){
  });
  return `<div data-bank-return="${esc(row.reference)}"><strong>本次退回分摊</strong>${orders.join('')}${row.basis==='reconstructed'?'<small>按原付款分摊及历史退回顺序还原</small>':''}</div>`;
 }
+function settlementRepayBalance(d,p,expanded=false){
+ if(!p.returned_cents)return '';
+ const show=cents=>money(cents/100,d.batch.currency);
+ const rows=d.allocations.filter(a=>a.payment_id===p.id && a.returned_cents>0).map(a=>{
+  const order=d.items.find(i=>i.task_id===a.task_id);
+  return `<p data-task-repay="${esc(a.task_id)}">${esc(order?.order_no||a.task_id)} · 已登记重付 ${show(a.returned_cents-a.repay_due_cents)} · 可重付余额 ${show(a.repay_due_cents)}</p>`;
+ });
+ return `<details data-repay-balance${expanded?' open':''}><summary>本笔可重付余额 ${show(p.repay_due_cents)}</summary>${rows.join('')}</details>`;
+}
 function settlementPaymentRecord(d,p,relations=settlementPaymentRelations(d.payments).get(p.id)){
  const b=d.batch,show=cents=>money(cents/100,b.currency),label=receiptLabel(p);
  const arrived=p.arrived_cents??(p.receipt_status==='已到账'?p.amount_cents:0);
@@ -191,7 +200,7 @@ function settlementPaymentRecord(d,p,relations=settlementPaymentRelations(d.paym
  const supplierActions=currentRole==='supplier'&&outstanding>0?`<label>本笔累计实收（${esc(b.currency)}）<input type="number" step="0.01" min="${arrived/100}" max="${net/100}" value="${arrived/100}" data-received-amount="${esc(p.id)}"></label><label>到账异常说明（有异常时填写）<textarea data-receipt-note="${esc(p.id)}"></textarea></label><button class="approve" data-settlement-action="confirm" data-payment="${esc(p.id)}">确认本笔净付款已全部到账 · ${show(net)}</button><button class="reject" data-settlement-action="issue" data-payment="${esc(p.id)}">申报到账异常</button>`:'';
  const reviewButton=currentRole==='finance'&&outstanding>0&&p.receipt_status==='异常'?`<button class="action-button" data-receipt-review="${esc(p.id)}">核查并补充凭证</button>`:'';
  const repayButton=currentRole==='finance'&&p.repay_due_cents>0&&!b.blockedReason?`<button class="approve" data-receipt-repay="${esc(p.id)}">重新付款 · ${show(p.repay_due_cents)}</button>`:'';
- return `<article class="settlement-payment" id="settlement-payment-${esc(p.id)}" tabindex="-1"><strong>${show(p.amount_cents)}</strong> ${status(label,settlementTone(label))}<p>${esc(p.reference)} · ${esc(p.paid_at)}</p><p>${esc(p.note)}</p><p>净付款 ${show(net)} · 已确认到账 ${show(arrived)}${p.returned_cents?' · 银行退回 '+show(p.returned_cents):''}</p>${settlementTraceLinks(relations,b.currency)}${proofs.map((f,i)=>settlementProofLink(b.id,f,'付款凭证 '+(i+1))).join('')}<details data-payment-allocations><summary>付款分摊明细</summary>${d.allocations.filter(a=>a.payment_id===p.id).map(a=>`<p>${esc(d.items.find(i=>i.task_id===a.task_id)?.order_no||a.task_id)} · ${show(a.amount_cents)}${a.returned_cents?' · 银行退回 '+show(a.returned_cents)+' · 净分摊 '+show(a.amount_cents-a.returned_cents):''}</p>`).join('')}</details>${p.receipt_note?`<p>到账说明 · ${esc(p.receipt_note)}</p>`:''}${reviewHistory}${supplierActions}${reviewButton}${repayButton}</article>`;
+ return `<article class="settlement-payment" id="settlement-payment-${esc(p.id)}" tabindex="-1"><strong>${show(p.amount_cents)}</strong> ${status(label,settlementTone(label))}<p>${esc(p.reference)} · ${esc(p.paid_at)}</p><p>${esc(p.note)}</p><p>净付款 ${show(net)} · 已确认到账 ${show(arrived)}${p.returned_cents?' · 银行退回 '+show(p.returned_cents):''}</p>${settlementTraceLinks(relations,b.currency)}${proofs.map((f,i)=>settlementProofLink(b.id,f,'付款凭证 '+(i+1))).join('')}<details data-payment-allocations><summary>付款分摊明细</summary>${d.allocations.filter(a=>a.payment_id===p.id).map(a=>`<p>${esc(d.items.find(i=>i.task_id===a.task_id)?.order_no||a.task_id)} · ${show(a.amount_cents)}${a.returned_cents?' · 银行退回 '+show(a.returned_cents)+' · 净分摊 '+show(a.amount_cents-a.returned_cents):''}</p>`).join('')}</details>${p.receipt_note?`<p>到账说明 · ${esc(p.receipt_note)}</p>`:''}${reviewHistory}${settlementRepayBalance(d,p)}${supplierActions}${reviewButton}${repayButton}</article>`;
 }
 function openReceiptFinance(paymentId,repay){
  if(currentRole!=='finance'||!mayCloseSettlementPayment())return;
@@ -201,7 +210,7 @@ function openReceiptFinance(paymentId,repay){
  const form=repay?paymentEntry(b,p.repay_due_cents,p.id):`<label>核查结果<select id="receipt-outcome"><option value="trace">补充凭证，待供应商核实</option><option value="return">银行已退回</option></select></label><div id="bank-return-field" hidden><label>银行实际退回金额（${esc(b.currency)}）<input id="bank-return-amount" type="number" step="0.01" min="0.01" max="${p.outstanding_cents/100}" value="${p.outstanding_cents/100}"></label><label>银行退回流水号<input id="bank-return-reference" maxlength="160"></label></div><label>核查说明<textarea id="receipt-review-note" maxlength="1000"></textarea></label>${settlementProofPicker(b.id,p.id)}<button class="approve" data-settlement-action="review_receipt" data-payment="${esc(p.id)}">保存核查结果</button>`;
  const {original}=settlementPaymentRelations(d.payments).get(p.id);
  const source=original?`<p>原付款流水 · ${esc(original.reference)}</p>`:'';
- showDrawer('SETTLEMENT',repay?'重新付款':'到账异常核查',`<p>本次处理流水 · ${esc(p.reference)} · ${money(p.amount_cents/100,b.currency)}</p>${source}${form}<button class="action-button" data-settlement-open="${esc(b.id)}">返回结算单</button>`);
+ showDrawer('SETTLEMENT',repay?'重新付款':'到账异常核查',`<p>本次处理流水 · ${esc(p.reference)} · ${money(p.amount_cents/100,b.currency)}</p>${source}${repay?settlementRepayBalance(d,p,true):''}${form}<button class="action-button" data-settlement-open="${esc(b.id)}">返回结算单</button>`);
 }
 function focusSettlementPayment(paymentId){
  const record=byId('settlement-payment-'+paymentId);
@@ -267,7 +276,16 @@ document.addEventListener('click',async e=>{
  if(b.dataset.termSave){b.disabled=true;try{await supplierRequest('supplier-settlements/terms',{supplierId:b.dataset.termSave,version:Number(b.dataset.version),mode:document.querySelector(`[data-term-mode="${CSS.escape(b.dataset.termSave)}"]`).value,paymentDay:document.querySelector(`[data-term-payment-day="${CSS.escape(b.dataset.termSave)}"]`).value,days:document.querySelector(`[data-term-days="${CSS.escape(b.dataset.termSave)}"]`).value});toast('账期已保存，仅影响新账单');await openSettlementTerms();}catch(e){toast(e.message);}finally{b.disabled=false;}return;}
  if(b.dataset.settlementAction){if(b.disabled||byId('settlement-updated-notice')?.hidden===false)return;const d=settlementDetail,batch=d.batch,action=b.dataset.settlementAction,body={action,version:batch.version,note:byId('settlement-review-note')?.value||''};b.disabled=true;
  try{
-  if(action==='pay'){body.amount=byId('settlement-pay-amount').value;body.reference=byId('settlement-pay-reference').value.trim();body.note=byId('settlement-pay-note').value;body.requestId=settlementPayId;body.replacesPaymentId=b.dataset.replaces||null;body.proofs=await uploadSettlementProofs(batch.id);}
+  if(action==='pay'){
+   const amount=byId('settlement-pay-amount');
+   if(!amount.reportValidity())return;
+   body.amount=amount.value;
+   body.reference=byId('settlement-pay-reference').value.trim();
+   body.note=byId('settlement-pay-note').value;
+   body.requestId=settlementPayId;
+   body.replacesPaymentId=b.dataset.replaces||null;
+   body.proofs=await uploadSettlementProofs(batch.id);
+  }
   if(action==='review_receipt'){
    const p=d.payments.find(p=>p.id===b.dataset.payment);
    Object.assign(body,{paymentId:p.id,paymentVersion:p.version,outcome:byId('receipt-outcome').value,

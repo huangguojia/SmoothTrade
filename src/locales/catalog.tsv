@@ -1495,3 +1495,7 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 净分摊	Net allocated	Importe neto asignado
 本次处理流水	Payment under review or replacement	Pago que se revisa o se repone
 已付 / 剩余 / 到账	Paid / Remaining / Received	Pagado / Pendiente / Recibido
+本笔可重付余额	Available for repayment on this transfer	Saldo disponible para reponer esta transferencia
+已登记重付	Replacement payments recorded	Pagos de reposición registrados
+可重付余额	Available for repayment	Saldo disponible para reposición
+本次金额超过所选流水的可重付余额	Amount exceeds the available balance on the selected transfer	El importe supera el saldo disponible de la transferencia seleccionada

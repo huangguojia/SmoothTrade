@@ -200,7 +200,9 @@ async function supplierSettlementsApi(req,env,u,url){
   const getRows=async sql=>(await env.DB.prepare(sql).bind(id).all()).results||[];
   const payments=await getRows('SELECT * FROM supplier_settlement_payment_balances WHERE batch_id=? ORDER BY paid_at,id');
   const events=await getRows('SELECT * FROM supplier_settlement_events WHERE object_id=? ORDER BY rowid');
-  const allocations=await getRows('SELECT * FROM supplier_settlement_allocations WHERE batch_id=?');
+  const allocations=await getRows(`SELECT a.*,COALESCE(r.due_cents,0) AS repay_due_cents
+   FROM supplier_settlement_allocations a LEFT JOIN supplier_settlement_repay_allocations r USING(batch_id,payment_id,task_id)
+   WHERE a.batch_id=?`);
   const proofs=await getRows('SELECT f.* FROM supplier_settlement_payment_proofs f JOIN supplier_settlement_payments p ON p.id=f.payment_id WHERE p.batch_id=? ORDER BY f.position');
   const reviewProofs=await getRows('SELECT f.* FROM supplier_settlement_review_proofs f JOIN supplier_settlement_payments p ON p.id=f.payment_id WHERE p.batch_id=? ORDER BY f.position');
   const bankReturns=await getRows(`SELECT r.*,e.detail FROM supplier_settlement_bank_returns r
@@ -243,7 +245,7 @@ async function supplierSettlementsApi(req,env,u,url){
   const reserved=(await env.DB.prepare('SELECT task_id,payment_id,due_cents FROM supplier_settlement_repay_allocations WHERE batch_id=? AND due_cents>0').bind(id).all()).results||[];
   const repayLimit=reserved.filter(r=>r.payment_id===replacement).reduce((n,r)=>n+r.due_cents,0);
   const regularLimit=batch.total_cents-batch.paid_cents-reserved.reduce((n,r)=>n+r.due_cents,0);
-  if(amount>(replacement?repayLimit:regularLimit))return json({error:'金额超过可付余额，银行退回的款项请从对应原流水重新付款'},409);
+  if(amount>(replacement?repayLimit:regularLimit))return json({error:replacement?'本次金额超过所选流水的可重付余额':'金额超过可付余额，银行退回的款项请从对应原流水重新付款'},409);
   const proof=proofs[0];
   if(legacy.some(p=>String(p.reference).trim().toUpperCase()===reference))return json({error:'流水号已用于历史订单付款'},409);
   const paymentId=crypto.randomUUID(),paid=batch.paid_cents+amount;writes=[update(paid===batch.total_cents?'待确认到账':'部分付款',paid),env.DB.prepare('INSERT INTO supplier_settlement_payments(id,batch_id,request_id,amount_cents,reference,note,proof_key,proof_name,paid_at,username,replaces_payment_id) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE '+saved).bind(paymentId,id,b.requestId,amount,reference,String(b.note||'').slice(0,1000),proof.key,String(proof.name||'凭证').slice(0,160),stamp,u.username,replacement,...savedArgs)];
