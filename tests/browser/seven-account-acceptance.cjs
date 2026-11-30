@@ -286,7 +286,7 @@ async function acceptThirdOrder(accounts,first,{second,stale,paidRequest},extern
   }
   return third;
 }
-async function accept(origin,password){
+async function accept(origin,password,bankReturn){
   const [adminApi,opsApi]=await Promise.all(['admin','operations'].map(u=>signIn(origin,u,password)));
   const {categories,child,vendors}=await channelSite(origin,password,adminApi,opsApi,true);
   for(const category of categories)await adminApi('category-fees',{category,settings:{operation:3,logistics:0},expected:null,reason:'验收合同'});
@@ -386,8 +386,12 @@ async function accept(origin,password){
     await acceptSupplierSettlements(accounts,no,vendors);
     const secondRound=await acceptOffset({...accounts,first:no,external:vendors[1],category:categories[1]});
     const third=await acceptThirdOrder(accounts,no,secondRound,vendors[1],categories[1]);
-    await acceptMergedSettlement(accounts,[secondRound.second,third]);
+    await acceptMergedSettlement(accounts,[secondRound.second,third],bankReturn);
     assert.deepEqual(errors,[]);
   } finally {await browser.close();}
 }
-runLocalSite(accept).then(()=>console.log('PASS seven workspaces: split shipments, refunds, three-order payout tracing, retries and single/merged supplier settlements')).catch(e=>{console.error(e);process.exitCode=1;});
+// Full receipt and bank return are alternative outcomes of the same wire.
+const bankReturn=process.argv.includes('--bank-return');
+runLocalSite((origin,password)=>accept(origin,password,bankReturn))
+  .then(()=>console.log('PASS seven workspaces: '+(bankReturn?'partial receipt, two-order bank return and replacement':'normal merged settlement receipt')))
+  .catch(e=>{console.error(e);process.exitCode=1;});

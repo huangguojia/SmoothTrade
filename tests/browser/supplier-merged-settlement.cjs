@@ -1,8 +1,9 @@
 const assert=require('node:assert/strict');
 const {write,readRow,check,dollar}=require('./workspace-helpers.cjs');
 const {settlementTab,acknowledgeBill,openBatch}=require('./supplier-settlement-round.cjs');
+const {acceptMergedBankReturn}=require('./supplier-merged-bank-return.cjs');
 
-async function acceptMergedSettlement({ops,finance,s1,s2},orders){
+async function acceptMergedSettlement({ops,finance,s1,s2},orders,bankReturn=false){
   const supplier={page:s2,name:'外部货盘',amount:21};
   const parties=[[ops,'运营'],[finance,'财务'],[s2,'供应商']];
   const reason='请在结算说明中补齐两单收款信息';
@@ -31,13 +32,14 @@ async function acceptMergedSettlement({ops,finance,s1,s2},orders){
       if(expected)check(role+' 可申请 '+no,(await readRow(table,no))['应结金额'],'$21.00');
     }
   }
-  async function snapshot(target,status,paid,remaining,arrived,perOrder){
+  async function snapshot(target,status,paid,remaining,arrived,perOrder,issue=0){
     for(const [p,role] of parties){
       const table=await settlementTab(p,role,'batches');
       const row=await readRow(table,target);
       const amounts=[42,paid,remaining,arrived].map(dollar);
-      check(role+' '+status+' 列表',[row['状态'],row['总金额'],row['已付 / 剩余 / 到账'].replace(/\s+/g,' ').trim()],
-        [status,amounts[0],dollar(paid)+' 剩余 '+dollar(remaining)+' 已确认到账 '+dollar(arrived)]);
+      const statusText=issue?status+' 到账异常 '+dollar(issue):status;
+      check(role+' '+status+' 列表',[row['状态'].replace(/\s+/g,' ').trim(),row['总金额'],row['已付 / 剩余 / 到账'].replace(/\s+/g,' ').trim()],
+        [statusText,amounts[0],dollar(paid)+' 剩余 '+dollar(remaining)+' 已确认到账 '+dollar(arrived)]);
       const d=await openBatch(p,table,target);
       check(role+' '+status+' 应结/已付/剩余/到账',await d.locator('.settlement-detail-totals strong').allInnerTexts(),amounts);
       for(const [i,no] of orders.entries()){
@@ -115,17 +117,23 @@ async function acceptMergedSettlement({ops,finance,s1,s2},orders){
     confirmed.push(p);
   }
   const [p1,p2,p3]=payments;
-  for(const [run,status,paid,remaining,received,parts] of [
-    [()=>pay(p1),'部分付款',12,30,0,[12,0]],
-    [()=>pay(p2),'部分付款',30,12,0,[21,9]],
-    [()=>receive(p2),'部分付款',30,12,18,[21,9]],
-    [()=>pay(p3),'待确认到账',42,0,18,[21,21]],
-    [()=>receive(p1),'待确认到账',42,0,30,[21,21]],
-    [()=>receive(p3),'已结清',42,0,42,[21,21]]
-  ]){
+  async function step(run,status,paid,remaining,received,parts){
     await run();
     await snapshot(id,status,paid,remaining,received,parts);
     await inspectPayments(posted,confirmed);
+  }
+  await step(()=>pay(p1),'部分付款',12,30,0,[12,0]);
+  await step(()=>pay(p2),'部分付款',30,12,0,[21,9]);
+  if(bankReturn){
+    await step(()=>pay(p3),'待确认到账',42,0,0,[21,21]);
+    await step(()=>receive(p1),'待确认到账',42,0,12,[21,21]);
+    await step(()=>receive(p3),'待确认到账',42,0,24,[21,21]);
+    await acceptMergedBankReturn({parties,finance,s2,id,orders,payments,snapshot});
+  }else{
+    await step(()=>receive(p2),'部分付款',30,12,18,[21,9]);
+    await step(()=>pay(p3),'待确认到账',42,0,18,[21,21]);
+    await step(()=>receive(p1),'待确认到账',42,0,30,[21,21]);
+    await step(()=>receive(p3),'已结清',42,0,42,[21,21]);
   }
   await snapshot(oldId,'已驳回',0,0,0,[0,0]);
   for(const [p,role] of parties){
