@@ -97,6 +97,26 @@ async function reviewOrder(ops,no,vendors,amount,bank){
   await ops.locator('#combined-decision').selectOption('confirm');
   await write(ops,ops.locator('[data-review-order][data-decision=approve]'),'/review_order');
 }
+async function refund({b,ops,finance,a},no,kind,amount,ref,sku){
+  await go(b,'我的订单');await b.locator('[data-channel-order="'+no+'"]').click();
+  const f=form(b,'refund').filter({has:b.locator('[name=kind][value='+kind+']')});
+  if(kind==='goods')await f.locator('[name=sku]').selectOption(sku);
+  await channelSubmit(b,f,kind==='goods'?{qty:'1',reason:'退回一件 '+sku}:{amount:'1',reason:'退操作费一美元'});
+  await go(ops,'订单管理');await ops.locator('[data-channel-review]').click();
+  const review=form(ops,'approve_refund');
+  const reviewRow=review.locator('xpath=ancestor::tr');assert.match(await reviewRow.innerText(),/待运营审核/);assert((await reviewRow.innerText()).includes(dollar(amount)));
+  await channelSubmit(ops,review);
+  await go(finance,'渠道收益结算');const pay=form(finance,'post_refund');
+  const payRow=pay.locator('xpath=ancestor::tr');assert.match(await payRow.innerText(),/待财务退款/);assert((await payRow.innerText()).includes(dollar(amount)));
+  const held=kind==='goods'?[6,0,6,6,0]:[6,-2,4,6,-2];
+  for(const [p,role] of [[a,'一级'],[finance,'财务']])
+    await earnings(p,role,no,'退款待登记',['已签收',36,...held,'退款处理中']);
+  await channelSubmit(finance,pay,{reference:ref,voucher:'V-'+ref});
+  await go(b,'分销商往来账');
+  const receipt=await readRow(panel(b,'资金流水'),ref);
+  check('二级退款流水 '+ref,[receipt['类型'],receipt['金额'],receipt['记账订单 / 抵扣目标单'],receipt['状态']],
+    [kind==='goods'?'售后商品退款':'售后费用退款',dollar(amount),no,'已退款']);
+}
 async function acceptOffset({a,b,finance,ops,s1,s2,first,external,category}){
   const bank='UAT-OFFSET-4', voucher='V-OFFSET-4';
   const second=await purchase(b,'UAT-39-2','UAT-B-PAY-2',[{sku:external.sku,category,qty:3}],39);
@@ -153,7 +173,6 @@ async function acceptOffset({a,b,finance,ops,s1,s2,first,external,category}){
   assert.notEqual(response.request().postDataJSON().requestId,firstRequest.requestId);
   check('旧付款表单重复登记',response.status(),409);
   await staleForm.getByText('可结算净额已变化，请刷新核对').waitFor();
-  await stale.close();
   for(const [p,role] of [[a,'一级'],[finance,'财务']]){
     await earnings(p,role,first,'抵扣后旧单',['已签收',36,6,-2,4,4,0,'已结清']);
     await earnings(p,role,second,'抵扣后新单',['已签收',36,6,0,6,6,0,'已结清']);
@@ -187,6 +206,105 @@ async function acceptOffset({a,b,finance,ops,s1,s2,first,external,category}){
   check('二级新单原付款',[received['类型'],received['金额'],received['记账订单 / 抵扣目标单']],['原收款','$39.00',second]);
   check('二级旧单退款仍归原单',[(await readRow(funds,'UAT-RETURN-12'))['记账订单 / 抵扣目标单'],(await readRow(funds,'UAT-FEE-1'))['记账订单 / 抵扣目标单']],[first,first]);
   assert.equal(await funds.locator('tbody tr').filter({hasText:bank}).count(),0);
+  return {second,stale,paidRequest:firstRequest};
+}
+// Compare the bank payment and every signed allocation, including the original voucher.
+async function bankPayment(ledger,reference){
+  const row=await readRow(ledger,reference);
+  const allocations=await ledger.locator('tbody tr').filter({hasText:reference})
+    .locator('[data-channel-allocation]').allInnerTexts();
+  return [row['凭证编号'],row['整笔实付'],allocations.map(text=>text.trim().replace(/\s+/g,' ').replace('$-','-$'))];
+}
+async function acceptThirdOrder(accounts,first,{second,stale,paidRequest},external,category){
+  const {a,b,finance,ops,s2}=accounts;
+  const roles=[[a,'一级'],[finance,'财务']];
+  const oldBank='UAT-OFFSET-4',newBank='UAT-THIRD-4';
+  async function postedPayments(){
+    return finance.evaluate(async ()=>{
+      const response=await fetch('/api/channels',{cache:'no-store'});
+      if(!response.ok)throw Error('读取财务流水失败 '+response.status);
+      return (await response.json()).payouts;
+    });
+  }
+  const originalPayments=await postedPayments();
+  const oldPayment=['V-OFFSET-4','$4.00',[first+' 抵扣已付差价 -$2.00',second+' 结算差价 $6.00']];
+  const firstClosed=['已签收',36,6,-2,4,4,0,'已结清'];
+  const secondOwes=['已签收',36,6,-2,4,6,-2,'待抵扣'];
+  for(const [p,role] of roles) {
+    await earnings(p,role,second,'第二单退款前',['已签收',36,6,0,6,6,0,'已结清']);
+    check(role+' 退款前原分摊',await bankPayment(panel(p,'差价付款流水'),oldBank),oldPayment);
+  }
+  await refund(accounts,second,'goods',12,'UAT-R2-12',external.sku);
+  for(const [p,role] of roles){
+    await earnings(p,role,first,'第二单退款后第一单',firstClosed);
+    await earnings(p,role,second,'第二单退款后',secondOwes);
+    await parentBalance(p,role,-2);
+    check(role+' 退款后原分摊',await bankPayment(panel(p,'差价付款流水'),oldBank),oldPayment);
+  }
+  const third=await purchase(b,'UAT-39-3','UAT-B-PAY-3',[{sku:external.sku,category,qty:3}],39);
+  assert.equal(new Set([first,second,third]).size,3);console.log('第三轮订单号',first,second,third);
+  await reviewOrder(ops,third,[external],39,'UAT-B-PAY-3');
+  await ship(s2,third,external.sku,3,21,'UAT-EXT-3');
+  for(const [p,role] of roles){
+    await earnings(p,role,third,'第三单发货后',['已发货',36,6,0,6,0,0,'待满足结算条件']);
+    await parentBalance(p,role,-2);
+  }
+  await go(ops,'订单管理');await write(ops,ops.locator('[data-confirm-delivery="'+third+'"]'),'/delivery');
+  for(const [p,role] of roles){
+    await earnings(p,role,first,'第三单签收后第一单',firstClosed,4);
+    await earnings(p,role,second,'第三单签收后第二单',secondOwes,4);
+    await earnings(p,role,third,'第三单签收后',['已签收',36,6,0,6,0,6,'待结算'],4);
+    await parentBalance(p,role,4);
+  }
+  const replayStatus=await finance.evaluate(async body=>{
+    const response=await fetch('/api/channels',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    return response.status;
+  },paidRequest);
+  check('第三单可付时重放上次成功请求',replayStatus,200);
+  assert.deepEqual(await postedPayments(),originalPayments);
+  // The previous round also showed $4. Use an unused bank reference on that older open form.
+  const oldForm=form(stale,'payout');
+  await oldForm.locator('[name=reference]').fill('UAT-STALE-COMPOSITION');
+  await oldForm.locator('[name=voucher]').fill('V-STALE');
+  const oldResponse=stale.waitForResponse(r=>r.request().method()==='POST' && r.url().endsWith('/api/channels'));
+  await oldForm.getByRole('button').click();
+  check('相同净额、不同订单的旧表单',(await oldResponse).status(),409);
+  await oldForm.getByText('结算订单或分摊已变化，请刷新核对').waitFor();
+  await stale.close();
+  assert.deepEqual(await postedPayments(),originalPayments);
+  await parentBalance(finance,'财务',4);
+  await channelSubmit(finance,form(finance,'payout'),{reference:newBank,voucher:'V-THIRD-4'});
+  const allPayments=await postedPayments();
+  assert.equal(allPayments.length,3);
+  assert.deepEqual(allPayments.slice(0,2),originalPayments);
+  const transfers=['UAT-A-6',oldBank,newBank];
+  const newPayment=['V-THIRD-4','$4.00',[second+' 抵扣已付差价 -$2.00',third+' 结算差价 $6.00']];
+  for(const [p,role] of roles){
+    await earnings(p,role,first,'最终第一单',firstClosed);
+    await earnings(p,role,second,'最终第二单',['已签收',36,6,-2,4,4,0,'已结清']);
+    await earnings(p,role,third,'最终第三单',['已签收',36,6,0,6,6,0,'已结清']);
+    await parentBalance(p,role,0);
+    const ledger=panel(p,'差价付款流水');
+    check(role+' 原实付与分摊',await bankPayment(ledger,oldBank),oldPayment);
+    check(role+' 新实付与分摊',await bankPayment(ledger,newBank),newPayment);
+    check(role+' 首笔实付与分摊',await bankPayment(ledger,transfers[0]),['V-PAY-6','$6.00',[first+' 结算差价 $6.00']]);
+    const rows=ledger.locator('tbody tr');
+    check(role+' 全部实付',[await rows.count(),(await rows.locator('td:last-child').allInnerTexts()).reduce((n,x)=>n+Number(x.slice(1)),0)],[3,14]);
+    for(const [no,expected] of [[first,[transfers[0],oldBank]],[second,[oldBank,newBank]],[third,[newBank]]]){
+      await panel(p,'下级订单与差价').getByRole('button',{name:'查看 '+no+' 的差价付款流水',exact:true}).click();
+      check(role+' 按单回查 '+no,await rows.count(),expected.length);
+      for(const reference of expected) await readRow(ledger,reference);
+    }
+  }
+  await go(b,'分销商往来账');
+  const statement=panel(b,'资金流水');
+  const refunds=statement.locator('tbody tr').filter({hasText:'售后商品退款'}).filter({hasText:second});
+  const receipt=await readRow(statement,'UAT-R2-12');
+  check('二级第二单退款笔数、金额和关联单',[await refunds.count(),receipt['金额'],receipt['记账订单 / 抵扣目标单']],[1,'$12.00',second]);
+  for(const [ref,no] of [['UAT-B-PAY-2',second],['UAT-B-PAY-3',third]]){
+    const row=await readRow(statement,ref);
+    check('二级原付款 '+no,[row['金额'],row['记账订单 / 抵扣目标单']],['$39.00',no]);
+  }
 }
 async function accept(origin,password){
   const [adminApi,opsApi]=await Promise.all(['admin','operations'].map(u=>signIn(origin,u,password)));
@@ -258,28 +376,9 @@ async function accept(origin,password){
     for(const [p,role] of [[a,'一级'],[finance,'财务']])await earnings(p,role,no,'整单签收',['已签收',36,6,0,6,0,6,'待结算']);
     await channelSubmit(finance,form(finance,'payout'),{reference:'UAT-A-6',voucher:'V-PAY-6'});
     await earnings(a,'一级',no,'实付差价',['已签收',36,6,0,6,6,0,'已结清']);
-    async function refund(kind,amount,ref){
-      await go(b,'我的订单');await orderRow.locator('[data-channel-order]').click();
-      const f=form(b,'refund').filter({has:b.locator('[name=kind][value='+kind+']')});
-      if(kind==='goods')await f.locator('[name=sku]').selectOption('CH-A');
-      await channelSubmit(b,f,kind==='goods'?{qty:'1',reason:'退回一件平台仓商品'}:{amount:'1',reason:'退操作费一美元'});
-      await go(ops,'订单管理');await ops.locator('[data-channel-review]').click();
-      const review=form(ops,'approve_refund');
-      const reviewRow=review.locator('xpath=ancestor::tr');assert.match(await reviewRow.innerText(),/待运营审核/);assert((await reviewRow.innerText()).includes(dollar(amount)));
-      await channelSubmit(ops,review);
-      await go(finance,'渠道收益结算');const pay=form(finance,'post_refund');
-      const payRow=pay.locator('xpath=ancestor::tr');assert.match(await payRow.innerText(),/待财务退款/);assert((await payRow.innerText()).includes(dollar(amount)));
-      const held=kind==='goods'?[6,0,6,6,0]:[6,-2,4,6,-2];
-      await earnings(a,'一级',no,'退款待登记',['已签收',36,...held,'退款处理中']);
-      await channelSubmit(finance,pay,{reference:ref,voucher:'V-'+ref});
-      await go(b,'分销商往来账');
-      const receipt=await readRow(panel(b,'资金流水'),ref);
-      check('二级退款流水 '+ref,[receipt['类型'],receipt['金额'],receipt['记账订单 / 抵扣目标单'],receipt['状态']],
-        [kind==='goods'?'售后商品退款':'售后费用退款',dollar(amount),no,'已退款']);
-    }
-    await refund('goods',12,'UAT-RETURN-12');
+    await refund({b,ops,finance,a},no,'goods',12,'UAT-RETURN-12','CH-A');
     await earnings(a,'一级',no,'退一件后',['已签收',36,6,-2,4,6,-2,'待抵扣']);
-    await refund('fee',1,'UAT-FEE-1');
+    await refund({b,ops,finance,a},no,'fee',1,'UAT-FEE-1');
     for(const [p,role] of [[a,'一级'],[finance,'财务']]){
       await earnings(p,role,no,'两笔退款完成',['已签收',36,6,-2,4,6,-2,'待抵扣']);
       const transfer=await readRow(panel(p,'差价付款流水'),'UAT-A-6');
@@ -303,8 +402,10 @@ async function accept(origin,password){
     await go(finance,'利润报表');const fin=await readRow(panel(finance,'订单利润明细'),no);
     const cols=['总应收','剩余应收','采购成本','渠道净差价','已登记售后退款','预计利润'];
     check('财务最终核算',cols.map(k=>fin[k].replace('$-','-$')),['$39.00','$0.00','$23.00','$4.00','$13.00','-$1.00']);
-    await acceptOffset({a,b,finance,ops,s1,s2,first:no,external:vendors[1],category:categories[1]});
+    const accounts={a,b,finance,ops,s1,s2};
+    const secondRound=await acceptOffset({...accounts,first:no,external:vendors[1],category:categories[1]});
+    await acceptThirdOrder(accounts,no,secondRound,vendors[1],categories[1]);
     assert.deepEqual(errors,[]);
   } finally {await browser.close();}
 }
-runLocalSite(accept).then(()=>console.log('PASS seven workspaces: split shipments, refunds, two-order payout tracing and retries')).catch(e=>{console.error(e);process.exitCode=1;});
+runLocalSite(accept).then(()=>console.log('PASS seven workspaces: split shipments, refunds, three-order payout tracing and retries')).catch(e=>{console.error(e);process.exitCode=1;});

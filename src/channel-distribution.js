@@ -66,7 +66,7 @@ function channelEarnings(d,role){
   for(const s of d.sales) sums.set(s.parentId,(sums.get(s.parentId)||0)+s.available);
   const bank=channelField('reference','银行流水号','maxlength="100"')+channelField('voucher','凭证编号','maxlength="180"');
   const balances=[...sums].map(([id,total])=>[esc(d.links.find(l=>l.parentId===id)?.parent||id),channelMoney(total),
-    total<0?'由后续收益抵扣':role==='finance' && total>0?channelForm('payout',bank,'登记差价付款',{parentId:id,expected:total}):'—']);
+    total<0?'由后续收益抵扣':role==='finance' && total>0?channelForm('payout',bank,'登记差价付款',{parentId:id,expected:total,allocationKey:d.payoutKeys[id]}):'—']);
   const paidOrders=new Set(d.payouts.flatMap(p=>p.allocations.map(a=>a.orderNo)));
   const rows=d.sales.map(s=>[paidOrders.has(s.orderNo)?channelTransferLink(s.orderNo):esc(s.orderNo),esc(s.child),esc(s.fulfillmentStatus),s.items.map(i=>`<div>${esc(i.sku)} × ${i.qty} · ${money(i.base,i.currency)} → ${money(i.price,i.currency)}</div>`).join(''),
     s.fxPending?'汇率待确认':channelMoney(s.goods),s.fxPending?'汇率待确认':channelMoney(s.gross),channelMoney(-s.reversal),s.fxPending?'汇率待确认':channelMoney(s.net),channelMoney(s.paid),channelMoney(s.available),esc(s.status)]);

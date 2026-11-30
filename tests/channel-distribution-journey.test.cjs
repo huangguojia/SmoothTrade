@@ -81,8 +81,11 @@ async function journey(origin,password,root,onReady){
   for(const api of [a,finance,ops]){
     const s=await snap(api,first);assert.deepEqual([s.gross,s.net,s.available],[600,600,600]);
   }
-  await post(finance,'payout',{parentId,expected:600,reference:'CH-BUY-1',voucher:'WRONG'},409);
-  const payout={action:'payout',requestId:randomUUID(),parentId,expected:600,reference:'CH-PAY-1',voucher:'BANK-P1'};
+  const firstKey=(await view(finance)).payoutKeys[parentId];
+  assert.match(firstKey,/^[a-f0-9]{64}$/);
+  assert.equal((await view(a)).payoutKeys,undefined);
+  await post(finance,'payout',{parentId,expected:600,allocationKey:firstKey,reference:'CH-BUY-1',voucher:'WRONG'},409);
+  const payout={action:'payout',requestId:randomUUID(),parentId,expected:600,allocationKey:firstKey,reference:'CH-PAY-1',voucher:'BANK-P1'};
   await Promise.all([finance('channels',payout),finance('channels',payout)]);
   assert.equal((await view(a)).payouts.length,1);
   await post(finance,'payout',{...payout,requestId:randomUUID()},409);
@@ -114,7 +117,13 @@ async function journey(origin,password,root,onReady){
   assert.equal((await snap(finance,first)).available,-200);
   await post(ops,'reject_refund',{id:pending.id,reason:'该费用已核实'});
   await post(finance,'payout',{parentId,expected:600,reference:'CH-PAY-2',voucher:'BANK-P2'},409);
-  const offset={action:'payout',requestId:randomUUID(),parentId,expected:400,reference:'CH-PAY-2',voucher:'BANK-P2'};
+  const offsetKey=(await view(finance)).payoutKeys[parentId];
+  assert.notEqual(firstKey,offsetKey);
+  const offset={action:'payout',requestId:randomUUID(),parentId,expected:400,allocationKey:offsetKey,reference:'CH-PAY-2',voucher:'BANK-P2'};
+  for(const allocationKey of [undefined,firstKey]){
+    const result=await finance('channels',{...offset,requestId:randomUUID(),allocationKey},409);
+    assert.match(result.error,/分摊已变化/);
+  }
   await post(finance,'payout',{...offset,requestId:randomUUID(),reference:'CH-PAY-1'},409);
   await Promise.all([finance('channels',offset),finance('channels',offset)]);
   await finance('channels',offset);

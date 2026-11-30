@@ -90,7 +90,19 @@ function channelSales(state) {
   }
   return sales;
 }
-function channelView(state,u) {
+function channelPayableGroups(sales) {
+  const groups=new Map();
+  for(const sale of sales) {
+    if(!sale.available) continue;
+    if(!groups.has(sale.parentId)) groups.set(sale.parentId,[]);
+    groups.get(sale.parentId).push({orderNo:sale.orderNo,amount:sale.available});
+  }
+  return groups;
+}
+function channelAllocationKey(parentId,allocations) {
+  return hash(JSON.stringify([parentId,allocations]));
+}
+async function channelView(state,u) {
   const book=channelBook(state),id=u.distributorId,buyer=u.role==='distributor',link=buyer && channelLink(state,id);
   const staff=!buyer,ops=u.role==='operations';
   const all=channelSales(state), allowed=new Set(u.categories||state.assignedCategories||[]);
@@ -107,7 +119,10 @@ function channelView(state,u) {
   const own=channelCustomer(state,id);
   const serverInventoryCache=buyer && !link ? serverInventory(state) : {};
   const products=buyer && !link ? state.skus.filter(s=>own?.visibleCategories?.includes(s.category)).map(s=>({sku:s.sku,category:s.category,currency:s.currency||'USD',base:platformDistributorPrice(state,own.name,s,serverInventoryCache[s.sku]?.avg)})) : [];
-  return {tier:link?2:1,links,rules,products,requests:book.requests.filter(r=>staff || r.parentId===id),
+  const payoutKeys=u.role==='finance'?Object.fromEntries(await Promise.all(
+    Array.from(channelPayableGroups(sales),async ([parentId,allocations])=>[parentId,await channelAllocationKey(parentId,allocations)])
+  )):undefined;
+  return {tier:link?2:1,links,rules,products,payoutKeys,requests:book.requests.filter(r=>staff || r.parentId===id),
     sales:sales.map(s=>buyer && s.childId===id ? {orderNo:s.orderNo,items:s.items.map(({sku,qty,price,currency})=>({sku,qty,price,currency})),signed:s.signed,eligible:s.eligible,goods:s.goods,fees:s.fees,refundAmount:s.refundAmount} : buyer ? {orderNo:s.orderNo,parentId:s.parentId,childId:s.childId,child:s.child,date:s.date,fxPending:s.fxPending,orderStatus:s.orderStatus,fulfillmentStatus:s.fulfillmentStatus,items:s.items,goods:s.goods,gross:s.gross,reversal:s.reversal,paid:s.paid,net:s.net,available:s.available,status:s.status} : s),
     payouts:book.payouts.filter(p=>u.role==='finance'||u.role==='admin'||buyer && p.parentId===id),refunds};
 }
@@ -220,11 +235,17 @@ function channelMutate(state,u,b) {
     }
   } else if(b.action==='payout') {
     role('finance');
-    const allocations=channelSales(state).filter(s=>s.parentId===b.parentId && s.available!==0).map(s=>({orderNo:s.orderNo,amount:s.available}));
-    const amount=allocations.reduce((n,a)=>n+a.amount,0);
-    channelCheck(amount>0 && b.expected===amount,'可结算净额已变化，请刷新核对',409);
-    book.payouts.push({id:crypto.randomUUID(),parentId:b.parentId,amount,allocations,...channelTransfer(state,b),at:now,by:u.username});
+    return channelRegisterPayout(state,u,b,now);
   } else channelFail('渠道操作不存在',404);
+}
+async function channelRegisterPayout(state,u,b,now) {
+  const allocations=channelPayableGroups(channelSales(state)).get(b.parentId)||[];
+  const amount=allocations.reduce((n,a)=>n+a.amount,0);
+  channelCheck(amount>0 && b.expected===amount,'可结算净额已变化，请刷新核对',409);
+  const currentKey=await channelAllocationKey(b.parentId,allocations);
+  channelCheck(b.allocationKey===currentKey,'结算订单或分摊已变化，请刷新核对',409);
+  const transfer=channelTransfer(state,b);
+  channelBook(state).payouts.push({id:crypto.randomUUID(),parentId:b.parentId,amount,allocations,...transfer,at:now,by:u.username});
 }
 function channelTransfer(state,b) {
   const reference=String(b.reference||'').trim(),voucher=String(b.voucher||'').trim();
@@ -246,7 +267,7 @@ async function channelApi(req,env,u) {
     const state=normalizeState(JSON.parse(row.payload));
     if(u.role==='distributor' && channelCustomer(state,u.distributorId)?.status!=='正常') return json({error:'账号不可用'},403);
     try {
-      if(!b) return json(channelView(state,u));
+      if(!b) return json(await channelView(state,u));
       const book=channelBook(state);
       channelCheck(/^[a-zA-Z0-9-]{16,80}$/.test(b.requestId||''),'缺少有效请求编号');
       const receipts=book.commands??=[], key=u.username+'/'+b.requestId;
@@ -255,7 +276,7 @@ async function channelApi(req,env,u) {
         channelCheck(command.fingerprint===fingerprint,'请求编号已用于另一项操作',409);
         return json({ok:true});
       }
-      channelMutate(state,u,b);
+      await channelMutate(state,u,b);
       receipts.push({key,fingerprint});
       const at=new Date().toISOString(),writer=u.username+':channel:'+crypto.randomUUID();
       const result=await env.DB.batch([
