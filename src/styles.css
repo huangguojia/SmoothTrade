@@ -383,7 +383,7 @@ html:not([lang="zh-CN"]):not([lang="zh-TW"]) .drawer label{line-height:1.5}
 #workspace-content .profit-formula{margin:5px 0 0;padding:4px 6px;font-size:var(--fs-1);flex:0 0 auto}
 #workspace-content .profit-line{grid-template-columns:minmax(60px,1fr) 56px 48px 62px 26px;gap:5px;padding:7px}
 @media(min-width:901px){#workspace-content .product-profit-layout{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
-@media(min-width:721px) and (max-width:900px){
+@media(min-width:721px) and (max-width:1100px), (min-width:721px) and (max-height:680px){
  body.distributor-products-mode #workspace-content{display:block;overflow-y:auto}
  #workspace-content #dist-product-results{height:auto;overflow:visible}
  #workspace-content .product-profit-layout{display:flex;flex-direction:column;height:auto;gap:8px;overflow:visible}
@@ -1120,4 +1120,84 @@ textarea,option{color:var(--ink);font-family:inherit}
   .sku-management-toolbar .toolbar-head .toolbar-actions{margin-left:0;width:100%}
   .sku-workspace-actions{justify-content:flex-start;width:100%}
   .sku-import-tools{max-width:100%}
+}
+
+/* 分销商宽表可横向查阅，操作固定在各自表格的右边缘。 */
+#workspace-content .panel > .scroll.distributor-action-scroll,
+#workspace-content .panel > .scroll.distributor-ledger-scroll {
+  overflow-x:auto;
+}
+#workspace-content .distributor-action-scroll .data-table {
+  border-collapse:separate;
+  border-spacing:0;
+}
+#workspace-content .distributor-action-scroll .data-table :is(th,td):last-child:not([colspan]) {
+  position:sticky;
+  right:0;
+  left:auto;
+  z-index:2;
+  background:#fff;
+  box-shadow:-1px 0 var(--line);
+}
+#workspace-content .distributor-action-scroll .data-table th:last-child:not([colspan]) {
+  z-index:5;
+  background:#f4f5fb;
+}
+#workspace-content .distributor-action-scroll .data-table .action-button {
+  margin:0;
+  white-space:nowrap;
+}
+#workspace-content .distributor-action-scroll .inline-actions {
+  display:flex;
+  flex-wrap:wrap;
+  gap:4px;
+}
+#workspace-content .distributor-order-scroll.distributor-action-scroll .order-next-step {
+  display:grid;
+  align-items:start;
+  justify-items:start;
+  grid-template-columns:minmax(0,1fr);
+  width:9.5rem;
+  gap:4px;
+}
+#workspace-content .distributor-action-scroll .order-next-step :is(.status,.action-button) {
+  max-width:100%;
+  white-space:normal!important;
+  overflow-wrap:anywhere;
+}
+#workspace-content .distributor-action-scroll.product-catalog-scroll .data-table {
+  min-width:32rem;
+  table-layout:auto;
+}
+@media (max-width:720px) {
+  #workspace-content .distributor-action-scroll .numbered-table :is(th,td):nth-child(-n+2) {
+    position:static;
+    box-shadow:none;
+  }
+  #workspace-content .distributor-order-scroll.distributor-action-scroll .order-next-step {
+    width:6rem;
+  }
+  #workspace-content .distributor-action-scroll .action-button {
+    min-height:40px;
+  }
+}
+
+/* 试算商品与费用表单按内容排列，短窗口也可滚动到报价和下单。 */
+#workspace-content .profit-trial-body {overflow-y:auto}
+#workspace-content .profit-editor {flex:0 0 auto;max-height:none;overflow:visible}
+#workspace-content .profit-editor .profit-lines {flex:0 0 auto;max-height:12rem}
+#workspace-content .profit-output-actions {flex-shrink:0}
+@media (max-width:720px) {
+  #workspace-content .profit-trial-panel {order:0;height:auto;min-height:0}
+}
+
+@media (min-width:721px) and (max-height:700px) {
+  body:is(.distributor-orders-mode,.distributor-ledger-mode) #workspace-content {
+    display:block;
+    overflow-y:auto;
+  }
+  body.distributor-orders-mode #dist-order-results .distributor-order-scroll,
+  body.distributor-ledger-mode #workspace-content .distributor-ledger-scroll {
+    max-height:65vh;
+  }
 }

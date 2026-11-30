@@ -1,0 +1,233 @@
+// Run with Playwright and Chromium available. All orders and uploads use a temporary database.
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const {chromium} = require('playwright');
+const {runLocalSite} = require('../helpers/local-site.cjs');
+const {setupCodSite} = require('../helpers/cod-site.cjs');
+
+async function navigate(page, title) {
+  const toggle = page.locator('#nav-toggle');
+  if (await toggle.isVisible() && await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  await page.getByRole('button', {name:title, exact:true}).and(page.locator('.nav-item')).click();
+  assert.equal(await page.locator('.nav-item[aria-current="page"]').getAttribute('title'), title);
+}
+
+async function write(page, path, control) {
+  const [response] = await Promise.all([
+    page.waitForResponse(r => new URL(r.url()).pathname.endsWith(path) && r.request().method() === 'POST'),
+    control.click(),
+  ]);
+  const result = await response.json();
+  assert(response.ok(), path + ' ' + JSON.stringify(result));
+  return result;
+}
+
+async function checkPinned(button) {
+  // Only scroll vertically to this row. Automatic horizontal scrolling to the button would hide the regression.
+  const readings = await button.evaluate(el => {
+    const scroller = el.closest('.scroll');
+    el.scrollIntoView({block:'center', inline:'nearest'});
+    return [0, scroller.scrollWidth / 2, scroller.scrollWidth].map(left => {
+      scroller.scrollLeft = left;
+      const r = el.getBoundingClientRect(), area = scroller.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return {viewport:[innerWidth,innerHeight], button:[r.left,r.top,r.right,r.bottom], hitElement:hit?.tagName + '.' + hit?.className, scrollerHeight:scroller.clientHeight, inBounds:r.left >= Math.max(0, area.left) && r.right <= Math.min(innerWidth, area.left + scroller.clientWidth) + 1,
+        hit:el.contains(hit), scroll:scroller.scrollLeft, overflow:getComputedStyle(scroller).overflowX};
+    });
+  });
+  assert(readings.every(r => r.inBounds && r.hit && r.overflow === 'auto'), JSON.stringify(readings));
+}
+
+async function run(origin, password) {
+  const site = await setupCodSite(origin, password);
+  await site.stock('DISTRIBUTOR-UI', 30);
+  const unpaid = await site.create('CHECK-ACTIONS', 0, false);
+  const cod = await site.create('CHECK-REFUND', 40);
+  await site.ship(cod);
+  await site.action(cod, 'delivery');
+  const refund = {amount:(await site.read(cod)).refundAmount, reference:'UI-RETURN', method:'Bank Transfer', voucher:'UI-RECEIPT.pdf', note:'Bank receipt'};
+  await site.action(cod, 'refund', refund);
+  const browser = await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined});
+  try {
+    const page = await browser.newPage({locale:'zh-CN', viewport:{width:1366,height:768}});
+    page.setDefaultTimeout(8000);
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    page.on('dialog', dialog => dialog.accept());
+    const login = await page.request.post(origin + '/api/login', {data:{username:'distributor', password}});
+    assert(login.ok());
+    await page.goto(origin);
+    const menus = ['业务概览','商品与价格','创建与导入订单','我的订单','采购付款','代收返款','账户资料','分销商往来账'];
+    const loc = selector => page.locator(selector);
+    async function close() {
+      await loc('#close-drawer').click();
+      await page.waitForFunction(() => document.querySelector('#action-drawer').getBoundingClientRect().left >= innerWidth);
+    }
+    const detail = no => loc('[data-order-detail="' + no + '"]').first();
+    for (const [width,height] of [[1440,900],[1366,768],[1024,768],[1024,600],[768,1024],[390,844]]) {
+      await page.setViewportSize({width,height});
+      for (const title of menus) {
+        await navigate(page, title);
+        assert(await loc('#workspace-content').innerText(), title);
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), title + ' ' + width);
+        if (title === '我的订单' || title === '业务概览') {
+          if (title === '我的订单' && height === 600) await loc('#date-mode').selectOption('range');
+          await checkPinned(detail(cod));
+          await detail(cod).click();
+          assert((await loc('#drawer-title').innerText()).includes(cod));
+          await close();
+          if (title === '我的订单' && height === 600) await loc('#date-mode').selectOption('all');
+        } else if (title === '采购付款') {
+          await checkPinned(loc('[data-distributor-pay="' + unpaid + '"]'));
+        } else if (title === '代收返款') {
+          await checkPinned(loc('[data-report-refund="' + cod + '"]'));
+          assert((await loc('#workspace-content').innerText()).includes(refund.voucher));
+        } else if (title === '商品与价格') {
+          await checkPinned(loc('[data-profit-add]').first());
+          await loc('#profit-fee-rate').click();
+        } else if (title === '分销商往来账') {
+          await loc('[data-statement-link]').first().click();
+          await loc('[data-reload-statement]').waitFor();
+          await close();
+        }
+      }
+    }
+    await page.setViewportSize({width:1366,height:768});
+    await navigate(page, '创建与导入订单');
+    const template = page.waitForEvent('download');
+    await loc('[data-template="distorder"]').click();
+    const workbook = await template;
+    assert.match(workbook.suggestedFilename(), /\.xlsx$/);
+    const templateBytes = await fs.readFile(await workbook.path());
+    await navigate(page, '商品与价格');
+    await loc('[data-profit-add]').first().click();
+    await loc('#profit-goods-income').fill('27');
+    await loc('[data-customer-quote]').click();
+    await loc('[data-quote-field="customer"]').fill('Demo customer');
+    await loc('[data-quote-field="seller"]').fill('Demo seller');
+    await write(page, '/quote-history', loc('[data-save-quote-history]'));
+    const quotation = page.waitForEvent('download');
+    await loc('[data-quote-pdf="download"]').click();
+    assert.match((await quotation).suggestedFilename(), /\.pdf$/);
+    await close();
+    await loc('[data-history-open]').click();
+    await loc('[data-history-detail]').first().click();
+    await loc('[data-history-prepare]').click();
+    await loc('#history-order-confirm').check();
+    await loc('[data-history-create]').click();
+    for (const [field,value] of Object.entries({reference:'UI-QUOTED',recipient:'UI Buyer',address1:'12 Test Street',city:'Test City',state:'CA',postal:'90001'})) {
+      await loc('#single-' + field).fill(value);
+    }
+    await loc('#single-order-type').selectOption('direct');
+    const {orderNos:[no]} = await write(page, '/orders/actions/create', loc('[data-submit-single-order]'));
+    await loc(`[data-view-trial-order="${no}"]`).click();
+    await detail(no).waitFor();
+    await navigate(page, '采购付款');
+    assert.equal(await loc('[data-distributor-pay="' + no + '"]').count(), 0);
+    assert((await detail(no).locator("xpath=ancestor::tr").innerText()).includes("待审定"));
+    await site.action(no, 'review_order', {approved:false, note:'Please correct the recipient'});
+    async function reloadOrders() {
+      await page.reload();
+      await navigate(page, '我的订单');
+    }
+    await reloadOrders();
+    await loc('[data-edit-rejected-order="' + no + '"]').click();
+    await loc('#edit-order-recipient').fill('Updated recipient');
+    await write(page, '/update_rejected', loc('[data-save-rejected-order]'));
+    await loc('#action-drawer.show').waitFor({state:'hidden'});
+    assert.equal((await site.read(no)).orderReviewStatus, '待运营审核');
+    await site.action(no, 'review_order', {approved:true,source:'warehouse',operation:2,logistics:3,confirmPayment:false});
+    await reloadOrders();
+    await loc('#dist-order-search').fill('UI-QUOTED');
+    assert.equal(await loc('#dist-order-results tbody tr').count(), 1);
+    const download = page.waitForEvent('download');
+    await loc('[data-export-orders]').click();
+    const csv = await fs.readFile(await (await download).path(), 'utf8');
+    assert(csv.includes('UI-QUOTED') && !csv.includes('CHECK-ACTIONS'));
+    await loc('#dist-order-search').fill('NO-MATCH-987654');
+    await loc('.order-filter-empty').waitFor();
+    await loc('[data-clear-dist-orders]').click();
+    await loc('[data-distributor-pay="' + no + '"]').click();
+    await loc('#dist-payment-reference').fill('UI-PAID');
+    await loc('#dist-payment-proof-file').setInputFiles({name:'UI.pdf', mimeType:'application/pdf', buffer:Buffer.from('%PDF-1.4\nUI receipt\n%%EOF')});
+    await write(page, '/submit_payment', loc('[data-submit-distributor-payment]'));
+    assert.equal((await site.read(no)).paymentStatus, '审核中');
+    await site.action(no, 'payment_review', {approved:true,paid:15,paymentReference:'UI-PAID'});
+    await site.ship(no);
+    await site.action(no, 'delivery');
+    await reloadOrders();
+    await loc('#dist-order-flow').selectOption('complete');
+    assert((await loc('#dist-order-results').innerText()).includes('TEST-' + no));
+    assert.equal(await loc('[data-request-cancel="' + no + '"]').count(), 0);
+    await loc('[data-clear-dist-orders]').click();
+    await loc('[data-request-cancel="' + unpaid + '"]').click();
+    await loc('#cancel-request-reason').fill('Buyer requested cancellation');
+    await write(page, '/request_cancel', loc('[data-submit-cancel-request]'));
+    await loc('#action-drawer.show').waitFor({state:'hidden'});
+    await navigate(page, '采购付款');
+    assert.equal(await loc('[data-distributor-pay="' + unpaid + '"]').count(), 0);
+    await navigate(page, '我的订单');
+    await loc('[data-report-refund="' + cod + '"]').click();
+    await loc('#refund-issue-reason').fill('Please verify the bank transfer');
+    await write(page, '/report_refund_issue', loc('[data-submit-refund-issue]'));
+    assert.equal((await site.read(cod)).settlementStatus, '返款异常');
+    await site.action(cod, 'refund', refund);
+    await page.reload();
+    await navigate(page, '代收返款');
+    await write(page, '/confirm_refund', loc('[data-confirm-refund="' + cod + '"]'));
+    assert.equal((await site.read(cod)).settlementStatus, '分销商已确认');
+    await navigate(page, '分销商往来账');
+    await loc('[data-statement-link][data-order-detail="' + no + '"]').first().click();
+    await loc('#drawer-title').filter({hasText:no}).waitFor();
+    await close();
+
+    // A manual submission must be findable even after an incompatible search on My Orders.
+    await navigate(page, '我的订单');
+    await loc('#dist-order-type').selectOption('cod');
+    await loc('#dist-order-search').fill('NO-SUCH-ORDER');
+    await loc('[data-page="2"]').first().click();
+    await loc('[data-single-order]').first().click();
+    await loc('.single-sku').fill(site.sku);
+    await loc('[data-pick-single-sku]').first().click();
+    for (const [field,value] of Object.entries({reference:'UI-MANUAL',recipient:'Manual buyer',address1:'8 Test St',city:'City',state:'CA',postal:'90001'})) {
+      await loc('#single-' + field).fill(value);
+    }
+    await loc('#single-order-type').selectOption('direct');
+    const manual = await write(page, '/orders/actions/create', loc('[data-submit-single-order]'));
+    await detail(manual.orderNos[0]).waitFor();
+    assert.equal(await loc('#dist-order-results tbody tr').count(), 1);
+
+    await navigate(page, '创建与导入订单');
+    const batch = ['分销商订单号,订单日期,收件人,地址-1,城市名称,省/州,邮编,国家/地区,是否代收,SKU1,数量1',
+      ...['A','B'].map(key => ['UI-BATCH-' + key,site.date,'Demo Buyer','10 Test St','City','CA','90001','US','否',site.sku,1].join(','))
+    ].join('\n');
+    const [imported] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith('/orders/actions/import')),
+      loc('#file-distorder').setInputFiles({name:'batch.csv',mimeType:'text/csv',buffer:Buffer.from(batch)}),
+    ]);
+    const result = await imported.json();
+    assert(imported.ok(), JSON.stringify(result));
+    assert.equal(result.orderNos.length, 2);
+    for (const order of result.orderNos) await detail(order).waitFor();
+    const excel = await page.evaluate(({template,date,sku}) => {
+      const wb = XLSX.read(Uint8Array.from(template), {type:'array'});
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      XLSX.utils.sheet_add_aoa(ws, [['UI-XLSX',date,'','Excel buyer','45 Test Street','','City','CA','90001','US','否','','',sku,2]], {origin:'A2'});
+      return Array.from(new Uint8Array(XLSX.write(wb, {type:'array', bookType:'xlsx'})));
+    }, {template:Array.from(templateBytes),date:site.date,sku:site.sku});
+    await navigate(page, '创建与导入订单');
+    const [uploaded] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith('/orders/actions/import')),
+      loc('#file-distorder').setInputFiles({name:'orders.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from(excel)}),
+    ]);
+    const importedExcel = await uploaded.json();
+    assert(uploaded.ok(), JSON.stringify(importedExcel));
+    const excelOrder = await site.read(importedExcel.orderNos[0]);
+    assert.deepEqual([excelOrder.referenceNo,excelOrder.sku,excelOrder.qty], ['UI-XLSX',site.sku,2]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+}
+runLocalSite(run).then(() => console.log('PASS distributor pages, pinned actions, quotation to delivery and refund confirmation'))
+  .catch(error => { console.error(error); process.exitCode = 1; });

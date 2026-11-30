@@ -1514,3 +1514,6 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 部分发货	Partially shipped	Envío parcial
 库存见供应商履约	See supplier fulfillment for stock	Consulte el inventario en la gestión de envíos del proveedor
 已登记物流	Tracking registered	Seguimientos registrados
+待审定	Pending order review	Pendiente de revisión del pedido
+汇率待更新	Awaiting exchange rate	Tipo de cambio pendiente
+订单审核通过后可提交付款或代收资料，核款进度可在此查询。	After order approval, submit payment or collection details and track payment review here.	Tras la aprobación del pedido, envíe los datos del pago o del cobro y consulte aquí su revisión.

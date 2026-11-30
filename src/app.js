@@ -1195,10 +1195,13 @@ function orderTrackingMarkup(lines) {
   const shipments = new Set(lines.filter(x=>x.trackingNo).map(x=>`${x.carrier || "物流"} · ${x.trackingNo}`));
   return shipments.size ? [...shipments].map(text=>`<small>${esc(text)}</small>`).join("") : "<small>尚无物流单号</small>";
 }
+function isPartiallyShipped(lines) {
+  return lines.some(x => x.trackingNo) && lines.some(x => !x.trackingNo);
+}
 function logisticsBadge(o,lines=[o]) {
   if (isVoidedOrder(o)) return status("已取消","gray");
   if (o.fulfillmentStatus === "待采购") return status("待补货","amber");
-  if (lines.some(x=>x.trackingNo) && lines.some(x=>!x.trackingNo)) return status("部分发货","amber");
+  if (isPartiallyShipped(lines)) return status("部分发货","amber");
   return o.fulfillmentStatus === "已签收"
     ? status("已签收", "green")
     : o.trackingNo
@@ -2501,7 +2504,7 @@ function distributorProductResults() {
         `<button class="action-button trial-add-button" title="将 ${esc(s.sku)} 加入利润试算" data-profit-add="${esc(s.sku)}">试算</button>`,
       ];
     });
-  return `<div class="product-profit-layout"><section class="panel product-catalog-panel"><div class="panel-head"><div><span class="eyebrow">PRODUCT CATALOG</span><h3>可采购商品</h3><p>显示 ${rows.length} 个 SKU · 按 SKU 编码升序</p></div></div>${table(["SKU", "产品名称", "品类", "我的分销价", "供货状态", ""], rows.map((r) => [r[0], r[1], r[2], r[4], r[5], r[6]]), "product-catalog-scroll")}</section>${distributorProfitCalculator()}</div>`;
+  return `<div class="product-profit-layout"><section class="panel product-catalog-panel"><div class="panel-head"><div><span class="eyebrow">PRODUCT CATALOG</span><h3>可采购商品</h3><p>显示 ${rows.length} 个 SKU · 按 SKU 编码升序</p></div></div>${table(["SKU", "产品名称", "品类", "我的分销价", "供货状态", "操作"], rows.map((r) => [r[0], r[1], r[2], r[4], r[5], r[6]]), "product-catalog-scroll distributor-action-scroll")}</section>${distributorProfitCalculator()}</div>`;
 }
 function profitTrialNumbers() {
   const p = distributorProfile(),
@@ -2833,26 +2836,31 @@ async function submitSingleOrder() {
     singleOrderContext = null;
     return;
   }
-  dateMode = "range";
-  dateStart = date;
-  dateEnd = date;
-  closeDrawer();
   toast(`订单 ${orderNo} 已保存并同步`);
+  showSubmittedDistributorOrder(orderNo);
+}
+function showSubmittedDistributorOrder(orderNo) {
+  closeDrawer();
+  applyPreset("all");
+  distOrderFlow = "all";
+  distOrderType = "all";
+  distOrderSearch = orderNo;
   renderRole("distributor", 3);
 }
-function distributorOrderNextStep(o) {
+function distributorOrderNextStep(o, lines = [o]) {
   const review = orderReviewState(o);
   if (o.cancellationStatus === "待运营审核")
     return { label: "取消申请审核中", tone: "red", flow: "exception" };
-  if (o.cancellationStatus === "待退款")
+  if (o.cancellationStatus === "待退款" || o.orderStatus === "取消待退款")
     return { label: "取消待退款", tone: "amber", flow: "exception" };
   if (["已取消", "已退款"].includes(o.cancellationStatus))
     return { label: o.cancellationStatus, tone: "gray", flow: "complete" };
+  if (isVoidedOrder(o)) return {label:"已取消",tone:"gray",flow:"complete"};
   if (review === "审核驳回")
     return { label: "需修改订单", tone: "red", flow: "mine" };
   if (review === "待运营审核")
     return { label: "待运营审核", tone: "blue", flow: "review" };
-  if (o.guaranteeStatus === "已担保" && o.settlementStatus === "代收待到账")
+  if (o.cod && o.guaranteeStatus === "已担保" && o.paymentStatus === "已付款" && o.settlementStatus === "代收待到账")
     return {label:"提交代收资料",tone:"amber",flow:"mine"};
   if (o.paymentStatus === "待补差额")
     return { label: "补付代收差额", tone: "amber", flow: "mine" };
@@ -2874,6 +2882,8 @@ function distributorOrderNextStep(o) {
     return { label: "已完成", tone: "green", flow: "complete" };
   if (o.fulfillmentStatus === "已签收" && Number(o.creditDebt)>0)
     return {label:"待冲抵授信",tone:"amber",flow:"refund"};
+  if (isPartiallyShipped(lines))
+    return {label:"部分发货",tone:"blue",flow:"fulfillment"};
   if (o.fulfillmentStatus === "待采购")
     return { label: "待采购", tone: "amber", flow: "fulfillment" };
   if (["已锁库", "待发货", "待锁库"].includes(o.fulfillmentStatus))
@@ -2884,8 +2894,8 @@ function distributorOrderNextStep(o) {
     return { label: "已发货", tone: "blue", flow: "shipped" };
   return {
     label: o.fulfillmentStatus === "已签收" ? "已完成" : "查看进度",
-    tone: "green",
-    flow: "complete",
+    tone: o.fulfillmentStatus === "已签收" ? "green" : "gray",
+    flow: o.fulfillmentStatus === "已签收" ? "complete" : "fulfillment",
   };
 }
 function distributorOrderDate(o) {
@@ -2924,18 +2934,13 @@ function filteredDistributorOrders(all) {
     )
       return false;
     if (distOrderFlow !== "all") {
-      const matches =
-        distOrderFlow === "refund"
-          ? o.cod &&
-            o.paymentStatus === "已付款" &&
-            o.settlementStatus === "待返款"
-          : distOrderFlow === "fulfillment"
-            ? ["待采购", "已锁库", "待发货", "待锁库"].includes(
-                o.fulfillmentStatus,
-              ) && o.paymentStatus === "已付款"
-            : distOrderFlow === "shipped"
-              ? o.fulfillmentStatus === "已发货"
-              : distributorOrderNextStep(o).flow === distOrderFlow;
+      const next = distributorOrderNextStep(o, g);
+      const active = !isVoidedOrder(o) && o.cancellationStatus !== "待运营审核";
+      const matches = next.flow === distOrderFlow || (active && (
+        (distOrderFlow === "refund" && o.cod && o.paymentStatus === "已付款" && o.settlementStatus === "待返款") ||
+        (distOrderFlow === "fulfillment" && o.paymentStatus === "已付款" && ["待采购", "已锁库", "待发货", "待锁库"].includes(o.fulfillmentStatus)) ||
+        (distOrderFlow === "shipped" && o.fulfillmentStatus === "已发货" && !isPartiallyShipped(g))
+      ));
       if (!matches) return false;
     }
     if (!query) return true;
@@ -2950,6 +2955,18 @@ function filteredDistributorOrders(all) {
         .includes(query),
     );
   });
+}
+function distributorPaymentAction(o) {
+  if (isVoidedOrder(o) || o.cancellationStatus === "待运营审核" || orderReviewState(o) !== "已确认") return "";
+  const guaranteed = o.cod && o.guaranteeStatus === "已担保" && o.paymentStatus === "已付款" && o.settlementStatus === "代收待到账";
+  if (!guaranteed && !["待付款", "付款异常", "待补差额"].includes(o.paymentStatus)) return "";
+  const label = o.paymentStatus === "待补差额" ? "补付代收差额" : o.cod ? "提交代收资料" : "提交付款凭证";
+  return `<button class="action-button" data-distributor-pay="${esc(o.orderNo)}">${label}</button>`;
+}
+function distributorRefundActions(o) {
+  if (!o.cod || o.settlementStatus !== "运营已返款" || isVoidedOrder(o) || o.cancellationStatus === "待运营审核") return "";
+  const no = esc(o.orderNo);
+  return `<button class="action-button" data-confirm-refund="${no}">确认到账</button><button class="action-button danger" data-report-refund="${no}">报告问题</button>`;
 }
 function distributorOrdersTable(groups) {
   return table(
@@ -2971,7 +2988,7 @@ function distributorOrdersTable(groups) {
     groups.map((g) => {
       const o = g[0],
         review = orderReviewState(o),
-        next = distributorOrderNextStep(o),
+        next = distributorOrderNextStep(o, g),
         items = orderSkuPreview(g),
         tracking = orderTrackingMarkup(g),
         charges = orderCharges(g),
@@ -2981,23 +2998,11 @@ function distributorOrdersTable(groups) {
             : `<strong>默认操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong><small>待运营审核，可按单修改</small>`,
         address = `${esc(o.address1 || "—")} ${esc(o.address2 || "")}<small>${esc(o.city || "")}, ${esc(o.state || "")} ${esc(o.postalCode || "")} ${esc(o.country || "")}</small>`,
         action =
-          review === "审核驳回" && o.paymentStatus === "待付款"
-            ? `<div class="inline-actions"><button class="action-button" data-edit-rejected-order="${esc(o.orderNo)}">修改</button><button class="action-button danger" data-delete-rejected-order="${esc(o.orderNo)}">删除</button></div>`
-            : review === "已确认" &&
-                (["待付款", "待补差额", "付款异常"].includes(o.paymentStatus) ||
-                  (o.guaranteeStatus === "已担保" && o.settlementStatus === "代收待到账")) &&
-                (!o.cancellationStatus || o.cancellationStatus === "已驳回")
-              ? `<button class="action-button" data-distributor-pay="${esc(o.orderNo)}">${o.paymentStatus==="待补差额" ? "补付代收差额" : o.cod ? "提交代收资料" : "提交付款凭证"}</button>`
-              : o.cod && o.settlementStatus === "运营已返款"
-                ? `<button class="action-button" data-confirm-refund="${esc(o.orderNo)}">确认到账</button>`
-                : "",
-        canCancel =
-          review === "已确认" &&
-          !g.some(x=>x.trackingNo) &&
-          !["待运营审核", "待退款", "已取消", "已退款"].includes(
-            o.cancellationStatus || "",
-          ) &&
-          !["已发货", "已签收", "已取消"].includes(o.fulfillmentStatus),
+          !isVoidedOrder(o) && review === "审核驳回" && o.paymentStatus === "待付款"
+            ? `<button class="action-button" data-edit-rejected-order="${esc(o.orderNo)}">修改</button><button class="action-button danger" data-delete-rejected-order="${esc(o.orderNo)}">删除</button>`
+            : distributorPaymentAction(o) || distributorRefundActions(o),
+        canCancel = review === "已确认" && !isVoidedOrder(o) && o.cancellationStatus !== "待运营审核" &&
+          !g.some(x => x.trackingNo || ["已发货", "已签收", "已取消"].includes(x.fulfillmentStatus)),
         cancelAction = canCancel
           ? `<button class="action-button danger" data-request-cancel="${esc(o.orderNo)}">申请取消</button>`
           : "";
@@ -3017,7 +3022,7 @@ function distributorOrdersTable(groups) {
         `<div class="order-next-step">${status(next.label, next.tone)}<div class="inline-actions"><button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看明细</button>${action}${cancelAction}</div></div>`,
       ];
     }),
-    "distributor-order-scroll",
+    "distributor-order-scroll distributor-action-scroll",
   );
 }
 function distributorOrderResults() {
@@ -3207,7 +3212,8 @@ function distributorPaymentPage() {
         g[0].paymentStatus,
       ),
   );
-  return `${distributorHeader("采购付款", "上传付款金额、方式、流水号和凭证，运营审核通过后锁定库存。")}${panel(
+  const records = new Map(financialRows(groups).map(r => [r.orderNo, r]));
+  return `${distributorHeader("采购付款", "订单审核通过后可提交付款或代收资料，核款进度可在此查询。")}${panel(
     "付款记录",
     `${groups.length} 个订单`,
     table(
@@ -3224,20 +3230,14 @@ function distributorPaymentPage() {
       ],
       groups.map((g) => {
         const o = g[0],
-          record = financialRows([g])[0],
-          due = record?.receivable || 0,
-          action =
-            ["待付款", "付款异常", "待补差额"].includes(o.paymentStatus) ||
-            (o.cod &&
-              o.guaranteeStatus === "已担保" &&
-              o.settlementStatus === "代收待到账")
-            ? `<button class="action-button" data-distributor-pay="${esc(o.orderNo)}">${o.paymentStatus==="待补差额" ? "补付代收差额" : o.cod ? "提交代收资料" : "提交付款"}</button>`
-            : `<button class="action-button secondary" disabled>${o.paymentStatus === "审核中" ? "等待审核" : "已确认"}</button>`;
+          record = records.get(o.orderNo),
+          due = o.fxPending ? "汇率待更新" : record ? money(record.receivable) : "待审定",
+          action = distributorPaymentAction(o) || `<small>${esc(distributorOrderNextStep(o, g).label)}</small><button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看明细</button>`;
         return [
           o.orderNo,
           o.date,
           status(o.cod ? "代收" : "非代收", o.cod ? "blue" : "gray"),
-          money(due),
+          due,
           o.paidAmount ? money(o.paidAmount) : "—",
           o.paymentMethod || "—",
           orderPaymentBadge(o),
@@ -3245,7 +3245,7 @@ function distributorPaymentPage() {
           action,
         ];
       }),
-      "distributor-ledger-scroll",
+      "distributor-ledger-scroll distributor-action-scroll",
     ),
   )}`;
 }
@@ -3274,12 +3274,9 @@ function distributorSettlementPage() {
         const o = g[0],
           c = codCalc(g),
           settlement = o.settlementStatus || "待返款",
-          action =
-            settlement === "运营已返款"
-              ? `<div class="inline-actions"><button class="action-button" data-confirm-refund="${esc(o.orderNo)}">确认到账</button><button class="action-button danger" data-report-refund="${esc(o.orderNo)}">报告问题</button></div>`
-              : settlement === "分销商已确认"
-                ? `<button class="action-button secondary" disabled>交易完成</button>`
-                : `<button class="action-button secondary" disabled>${settlement}</button>`;
+          actions = distributorRefundActions(o),
+          action = actions ? `<div class="inline-actions">${actions}</div>` :
+            `<button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看明细</button>`;
         return [
           o.orderNo,
           o.recipientName,
@@ -3290,11 +3287,11 @@ function distributorSettlementPage() {
           money(c.fee),
           `<strong>${money(o.actualRefundAmount ?? c.refund)}</strong>${c.applied > 0 ? `<small class="refund-offset-note">抵扣非代收订单 ${money(c.applied)}</small><small>抵扣前应返 ${money(c.grossRefund)}</small>` : ""}`,
           refundBadge(settlement),
-          `<span data-i18n-raw>${esc(o.refundReference || "—")}</span>${refundNotePreview(o)}`,
+          `<span data-i18n-raw>${esc(o.refundReference || "—")}</span>${o.refundVoucher ? `<small>${esc(o.refundVoucher)}</small>` : ""}${refundNotePreview(o)}`,
           action,
         ];
       }),
-      "distributor-ledger-scroll",
+      "distributor-ledger-scroll distributor-action-scroll",
     ),
   )}`;
 }
@@ -7708,7 +7705,7 @@ document.addEventListener("click", e => {
   if (e.target.closest("[data-create-from-trial]")) openSingleOrder(true);
   if (e.target.closest("[data-continue-trial]")) closeDrawer();
   const view = e.target.closest("[data-view-trial-order]");
-  if (view) { closeDrawer(); dateMode="all"; distOrderFlow="all"; distOrderType="all"; distOrderSearch=view.dataset.viewTrialOrder; renderRole("distributor",3); }
+  if (view) showSubmittedDistributorOrder(view.dataset.viewTrialOrder);
 });
 
 function skuAttributeInputs(prefix,s={}){
