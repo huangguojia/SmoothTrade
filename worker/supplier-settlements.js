@@ -45,6 +45,53 @@ async function validateSettlementProofs(env,proofs,prefix){
 function settlementItemsInOrder(items,fallbackDate){
  return items.slice().sort((a,b)=>String(JSON.parse(a.snapshot).dueDate||fallbackDate).localeCompare(String(JSON.parse(b.snapshot).dueDate||fallbackDate))||a.order_no.localeCompare(b.order_no)||a.task_id.localeCompare(b.task_id));
 }
+// Consume the latest-due allocations of this payment first. Balances are local to the calculation.
+function splitSettlementReturn(amount,balances){
+ const parts=[];
+ let left=amount;
+ for(const balance of balances){
+  const take=Math.min(left,balance.remaining);
+  if(take>0){
+   parts.push({task_id:balance.task_id,amount_cents:take});
+   balance.remaining-=take;
+   left-=take;
+  }
+  if(!left)break;
+ }
+ return left?null:parts;
+}
+function returnBalances(orderedItems,allocations,replay=false){
+ const byTask=new Map(allocations.map(a=>[a.task_id,a]));
+ return orderedItems.filter(i=>byTask.has(i.task_id)).map(i=>{
+  const a=byTask.get(i.task_id);
+  return {task_id:i.task_id,remaining:a.amount_cents-(replay?0:a.returned_cents)};
+ });
+}
+function settlementReturnHistory(orderedItems,allocations,bankReturns,payments){
+ const history=[];
+ for(const paymentId of new Set(bankReturns.map(r=>r.payment_id))){
+  const original=allocations.filter(a=>a.payment_id===paymentId);
+  const balances=returnBalances(orderedItems,original,true);
+  const expected=new Map(original.map(a=>[a.task_id,a.amount_cents-a.returned_cents]));
+  const records=[];
+  let verified=balances.length===original.length;
+  for(const {detail,...row} of bankReturns.filter(r=>r.payment_id===paymentId)){
+   const parts=splitSettlementReturn(row.amount_cents,balances);
+   let saved;
+   try{
+    const review=JSON.parse(detail||'{}');
+    if(review?.paymentId!==paymentId||review?.outcome!=='return'||review?.returned!==row.amount_cents||review?.returnReference!==row.reference)verified=false;
+    saved=review?.allocations;
+   }catch{verified=false;}
+   if(!parts||(saved&&(!Array.isArray(saved)||saved.length!==parts.length||parts.some((p,i)=>p.task_id!==saved[i]?.task_id||p.amount_cents!==saved[i]?.amount_cents))))verified=false;
+   records.push({...row,allocations:saved||parts,basis:saved?'recorded':'reconstructed'});
+  }
+  const total=records.reduce((sum,r)=>sum+r.amount_cents,0);
+  if(total!==payments.find(p=>p.id===paymentId)?.returned_cents||balances.some(b=>b.remaining!==expected.get(b.task_id)))verified=false;
+  for(const r of records)history.push(verified?r:{...r,allocations:[],basis:'unverified'});
+ }
+ return history;
+}
 async function supplierSettlementsApi(req,env,u,url){
  try{
  if(!['supplier','operations','finance','admin'].includes(u.role))return json({error:'无结算权限'},403);
@@ -149,7 +196,26 @@ async function supplierSettlementsApi(req,env,u,url){
  if(match[1]==='proof'&&req.method==='GET'){
   const key=url.searchParams.get('key'),p=await env.DB.prepare('SELECT p.id FROM supplier_settlement_payments p JOIN (SELECT payment_id,proof_key FROM supplier_settlement_payment_proofs UNION ALL SELECT payment_id,proof_key FROM supplier_settlement_review_proofs) f ON f.payment_id=p.id WHERE p.batch_id=? AND f.proof_key=?').bind(id,key).first();if(!p)return json({error:'凭证不存在'},404);const object=await env.FILES.get(key);if(!object)return json({error:'文件不存在'},404);return new Response(object.body,{headers:{'content-type':object.httpMetadata?.contentType||'application/octet-stream','cache-control':'private, no-store','x-content-type-options':'nosniff'}});
  }
- if(match.length===1&&req.method==='GET'){const payments=(await env.DB.prepare('SELECT * FROM supplier_settlement_payment_balances WHERE batch_id=? ORDER BY paid_at').bind(id).all()).results||[],events=(await env.DB.prepare('SELECT * FROM supplier_settlement_events WHERE object_id=? ORDER BY created_at').bind(id).all()).results||[],allocations=(await env.DB.prepare('SELECT * FROM supplier_settlement_allocations WHERE batch_id=?').bind(id).all()).results||[];const proofs=(await env.DB.prepare('SELECT f.* FROM supplier_settlement_payment_proofs f JOIN supplier_settlement_payments p ON p.id=f.payment_id WHERE p.batch_id=? ORDER BY f.position').bind(id).all()).results||[];const reviewProofs=(await env.DB.prepare('SELECT f.* FROM supplier_settlement_review_proofs f JOIN supplier_settlement_payments p ON p.id=f.payment_id WHERE p.batch_id=? ORDER BY f.position').bind(id).all()).results||[];return json({reviewProofs,batch:present(batch),items:batchItems(id).map(i=>({...i,snapshot:JSON.parse(i.snapshot)})),payments:payments.map(p=>({...p,proofs:proofs.filter(f=>f.payment_id===p.id).map(f=>({key:f.proof_key,name:f.proof_name}))})),events,allocations});}
+ if(match.length===1&&req.method==='GET'){
+  const getRows=async sql=>(await env.DB.prepare(sql).bind(id).all()).results||[];
+  const payments=await getRows('SELECT * FROM supplier_settlement_payment_balances WHERE batch_id=? ORDER BY paid_at,id');
+  const events=await getRows('SELECT * FROM supplier_settlement_events WHERE object_id=? ORDER BY rowid');
+  const allocations=await getRows('SELECT * FROM supplier_settlement_allocations WHERE batch_id=?');
+  const proofs=await getRows('SELECT f.* FROM supplier_settlement_payment_proofs f JOIN supplier_settlement_payments p ON p.id=f.payment_id WHERE p.batch_id=? ORDER BY f.position');
+  const reviewProofs=await getRows('SELECT f.* FROM supplier_settlement_review_proofs f JOIN supplier_settlement_payments p ON p.id=f.payment_id WHERE p.batch_id=? ORDER BY f.position');
+  const bankReturns=await getRows(`SELECT r.*,e.detail FROM supplier_settlement_bank_returns r
+   JOIN supplier_settlement_payments p ON p.id=r.payment_id LEFT JOIN supplier_settlement_events e ON e.id=r.event_id
+   WHERE p.batch_id=? ORDER BY r.rowid`);
+  const items=batchItems(id),reverseOrder=settlementItemsInOrder(items,batch.due_date).reverse();
+  const replacements=new Set(payments.filter(p=>p.replaces_payment_id).map(p=>p.id));
+  return json({batch:present(batch),items:items.map(i=>{
+   const rows=allocations.filter(a=>a.task_id===i.task_id);
+   return {...i,snapshot:JSON.parse(i.snapshot),remaining_cents:i.active?i.amount_cents-i.paid_cents:0,
+    returned_cents:rows.reduce((n,a)=>n+a.returned_cents,0),
+    repaid_cents:rows.reduce((n,a)=>n+(replacements.has(a.payment_id)?a.amount_cents:0),0)};
+  }),payments:payments.map(p=>({...p,proofs:proofs.filter(f=>f.payment_id===p.id).map(f=>({key:f.proof_key,name:f.proof_name}))})),
+   bankReturns:settlementReturnHistory(reverseOrder,allocations,bankReturns,payments),events,allocations,reviewProofs});
+ }
  if(req.method!=='POST'||match[1]!=='action')return json({error:'不支持的操作'},404);
  const b=await req.json(),action=b.action,token=crypto.randomUUID();
  if(action==='pay'&&u.role!=='finance')return json({error:'仅财务可登记实际付款'},403);
@@ -204,23 +270,17 @@ async function supplierSettlementsApi(req,env,u,url){
    if(returned&&await env.DB.prepare('SELECT 1 FROM supplier_settlement_bank_returns WHERE payment_id=? AND reference=?').bind(payment.id,returnReference).first())return json({error:'本笔银行退回流水已登记'},409);
    const paid=batch.paid_cents-returned;
    writes=[update(settlementFundsStatus(batch.total_cents,paid,batch.confirmed_cents),paid),env.DB.prepare('UPDATE supplier_settlement_payments SET returned_cents=returned_cents+?,version=version+1 WHERE id=? AND '+saved).bind(returned,payment.id,...savedArgs)];
-   if(returned){
-    const allocations=(await env.DB.prepare('SELECT * FROM supplier_settlement_allocations WHERE payment_id=?').bind(payment.id).all()).results||[];
-    let left=returned;
-    for(const item of settlementItemsInOrder(batchItems(id),batch.due_date).reverse()){
-     const allocation=allocations.find(a=>a.task_id===item.task_id);
-     if(!allocation)continue;
-     const take=Math.min(left,allocation.amount_cents-allocation.returned_cents);
-     if(!take)continue;
-     writes.push(env.DB.prepare('UPDATE supplier_settlement_allocations SET returned_cents=returned_cents+? WHERE payment_id=? AND task_id=? AND '+saved).bind(take,payment.id,item.task_id,...savedArgs),
-      env.DB.prepare('UPDATE supplier_settlement_items SET paid_cents=paid_cents-? WHERE batch_id=? AND task_id=? AND '+saved).bind(take,id,item.task_id,...savedArgs));
-     left-=take;
-     if(!left)break;
-    }
-    if(left)return json({error:'原付款分摊未能对齐，请核对后再处理'},409);
-   }
    detail={paymentId:payment.id,note,outcome:b.outcome,returned};
    if(returned){
+    const allocations=(await env.DB.prepare('SELECT * FROM supplier_settlement_allocations WHERE payment_id=?').bind(payment.id).all()).results||[];
+    const order=settlementItemsInOrder(batchItems(id),batch.due_date).reverse();
+    const parts=splitSettlementReturn(returned,returnBalances(order,allocations));
+    if(!parts)return json({error:'原付款分摊未能对齐，请核对后再处理'},409);
+    for(const part of parts){
+     writes.push(env.DB.prepare('UPDATE supplier_settlement_allocations SET returned_cents=returned_cents+? WHERE payment_id=? AND task_id=? AND '+saved).bind(part.amount_cents,payment.id,part.task_id,...savedArgs),
+      env.DB.prepare('UPDATE supplier_settlement_items SET paid_cents=paid_cents-? WHERE batch_id=? AND task_id=? AND '+saved).bind(part.amount_cents,id,part.task_id,...savedArgs));
+    }
+    detail.allocations=parts;
     detail.returnReference=returnReference;
     bankReturnWrite=env.DB.prepare('INSERT INTO supplier_settlement_bank_returns(event_id,payment_id,reference,amount_cents) SELECT ?,?,?,? WHERE '+saved).bind(token,payment.id,returnReference,returned,...savedArgs);
    }

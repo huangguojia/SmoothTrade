@@ -1485,3 +1485,8 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 银行退回	Bank return	Devolución bancaria
 返回结算单	Back to settlement	Volver a la liquidación
 确认本笔净付款已全部到账	Confirm full net payment received	Confirmar recepción de todo el pago neto
+本次退回分摊	Allocation of this bank return	Distribución de esta devolución
+本次退回的订单分摊待核对	Order allocations for this return need review	La distribución de esta devolución por pedido requiere revisión
+按原付款分摊及历史退回顺序还原	Reconstructed from original allocations and the order of bank returns	Reconstruida a partir de la distribución original y el orden de las devoluciones
+累计退回	Total returned	Total devuelto
+累计重付	Total replacement payments	Total de pagos de reposición
