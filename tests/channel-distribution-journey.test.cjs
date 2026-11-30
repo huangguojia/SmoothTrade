@@ -114,9 +114,16 @@ async function journey(origin,password,root,onReady){
   assert.equal((await snap(finance,first)).available,-200);
   await post(ops,'reject_refund',{id:pending.id,reason:'该费用已核实'});
   await post(finance,'payout',{parentId,expected:600,reference:'CH-PAY-2',voucher:'BANK-P2'},409);
-  await post(finance,'payout',{parentId,expected:400,reference:'CH-PAY-2',voucher:'BANK-P2'});
+  const offset={action:'payout',requestId:randomUUID(),parentId,expected:400,reference:'CH-PAY-2',voucher:'BANK-P2'};
+  await post(finance,'payout',{...offset,requestId:randomUUID(),reference:'CH-PAY-1'},409);
+  await Promise.all([finance('channels',offset),finance('channels',offset)]);
+  await finance('channels',offset);
+  await finance('channels',{...offset,requestId:randomUUID()},409);
   const settled=await view(a);
+  assert.deepEqual(settled.payouts.map(p=>[p.reference,p.amount]),[['CH-PAY-1',600],['CH-PAY-2',400]]);
+  assert.deepEqual(settled.payouts[0].allocations,[{orderNo:first,amount:600}]);
   assert.deepEqual(settled.payouts[1].allocations,[{orderNo:first,amount:-200},{orderNo:second,amount:600}]);
+  assert.deepEqual((await view(finance)).payouts,settled.payouts);
   assert.deepEqual(settled.sales.map(s=>[s.net,s.paid,s.available]),[[400,400,0],[600,600,0]]);
   assert.equal((await view(c)).refunds.length,0);assert.equal((await view(b)).payouts.length,0);
   const draft={referenceNo:'CH-REJECT',date:day,recipientName:'Private Recipient',address1:'Secret Address',city:'City',state:'CA',postalCode:'90001',country:'US',cod:false,items:[{sku:'CH-B',qty:2}]};
@@ -137,7 +144,9 @@ async function journey(origin,password,root,onReady){
   try {
     const audit=db.prepare("SELECT detail, COUNT(*) AS n FROM audit_events WHERE action LIKE '渠道业务 %' GROUP BY detail HAVING COUNT(*)>1").all();
     assert.deepEqual(audit,[]);
-    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM audit_events WHERE detail=?').get(payout.requestId).n,1);
+    for(const id of [payout.requestId,offset.requestId]){
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM audit_events WHERE detail=?').get(id).n,1);
+    }
   } finally {db.close();}
   if(onReady) await onReady({origin,password,first,parent,child});
 }

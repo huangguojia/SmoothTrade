@@ -1208,5 +1208,8 @@ textarea,option{color:var(--ink);font-family:inherit}
 .channel-form :is(input,select) {min-height:34px;padding:5px 9px;border:1px solid #cbd5e1;border-radius:5px;background:white;color:#172333}
 .channel-form [role=status] {color:#a13c21;white-space:normal}
 .channel-form [role=status]:empty {display:none}
+.channel-order-link {background:none;border:0;padding:2px 0;color:var(--blue,#2458a7);font:inherit;text-decoration:underline;cursor:pointer}
+.channel-transfer-filter {display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:8px 16px}
+.channel-workspace [data-channel-allocation] {display:flex;align-items:baseline;gap:8px;white-space:nowrap}
 .channel-empty {padding:10px 16px;color:var(--muted)}
 .channel-workspace td .channel-form {padding:3px 0}

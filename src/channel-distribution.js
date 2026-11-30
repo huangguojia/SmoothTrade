@@ -44,9 +44,22 @@ function channelPrices(d){
     panel('生效规则','',channelTable(['二级分销商','范围','品类 / SKU','每件加价'],rules,'尚未设置加价。'))+
     panel('下级采购价','',channelTable(['二级分销商','SKU','一级基价','二级采购价'],prices,'暂无可报价商品。'));
 }
-function channelTransfers(d){
-  const rows=d.payouts.flatMap(p=>p.allocations.map(a=>[esc(p.at.slice(0,10)),esc(p.reference),esc(p.voucher),esc(a.orderNo),channelMoney(a.amount),channelMoney(p.amount)]));
-  return panel('差价付款流水','同一笔付款按订单列出分摊金额。',channelTable(['登记日期','银行流水号','凭证编号','系统订单号','本单分摊','整笔实付'],rows,'暂无差价付款记录。'));
+function channelTransferLink(orderNo){
+  const no=esc(orderNo);
+  return `<button type="button" class="channel-order-link" data-channel-transfers-for="${no}" aria-label="查看 ${no} 的差价付款流水">${no}</button>`;
+}
+function channelTransfers(payouts,selected=''){
+  const matching=selected?payouts.filter(p=>p.allocations.some(a=>a.orderNo===selected)):payouts;
+  const rows=matching.map(p=>{
+    const allocations=p.allocations.map(a=>{
+      const label=a.amount<0?'抵扣已付差价':'结算差价';
+      return `<div data-channel-allocation>${channelTransferLink(a.orderNo)} <span>${label}</span> <strong>${channelMoney(a.amount)}</strong></div>`;
+    }).join('');
+    return [esc(p.at.slice(0,10)),esc(p.reference),esc(p.voucher),allocations,channelMoney(p.amount)];
+  });
+  const filter=selected?`<div class="channel-transfer-filter"><strong>当前订单：${esc(selected)}</strong><button type="button" class="action-button secondary" data-channel-transfers-for="">查看全部流水</button></div>`:'';
+  return panel('差价付款流水','每笔银行付款列示一次。点击系统订单号可查看该单参与的付款及同笔分摊。',
+    filter+channelTable(['登记日期','银行流水号','凭证编号','按订单分摊','整笔实付'],rows,'暂无差价付款记录。'));
 }
 function channelEarnings(d,role){
   const sums=new Map();
@@ -54,10 +67,11 @@ function channelEarnings(d,role){
   const bank=channelField('reference','银行流水号','maxlength="100"')+channelField('voucher','凭证编号','maxlength="180"');
   const balances=[...sums].map(([id,total])=>[esc(d.links.find(l=>l.parentId===id)?.parent||id),channelMoney(total),
     total<0?'由后续收益抵扣':role==='finance' && total>0?channelForm('payout',bank,'登记差价付款',{parentId:id,expected:total}):'—']);
-  const rows=d.sales.map(s=>[esc(s.orderNo),esc(s.child),esc(s.fulfillmentStatus),s.items.map(i=>`<div>${esc(i.sku)} × ${i.qty} · ${money(i.base,i.currency)} → ${money(i.price,i.currency)}</div>`).join(''),
+  const paidOrders=new Set(d.payouts.flatMap(p=>p.allocations.map(a=>a.orderNo)));
+  const rows=d.sales.map(s=>[paidOrders.has(s.orderNo)?channelTransferLink(s.orderNo):esc(s.orderNo),esc(s.child),esc(s.fulfillmentStatus),s.items.map(i=>`<div>${esc(i.sku)} × ${i.qty} · ${money(i.base,i.currency)} → ${money(i.price,i.currency)}</div>`).join(''),
     s.fxPending?'汇率待确认':channelMoney(s.goods),s.fxPending?'汇率待确认':channelMoney(s.gross),channelMoney(-s.reversal),s.fxPending?'汇率待确认':channelMoney(s.net),channelMoney(s.paid),channelMoney(s.available),esc(s.status)]);
   return panel(role==='finance'?'渠道收益结算':'渠道收益','签收及收款完成后可结算。负余额在同一一级的下一笔差价付款中抵扣。',channelTable(['一级分销商','可结算净额 (USD)','操作'],balances,'暂无二级订单。'))+
-    panel('下级订单与差价','',channelTable(['系统订单号','二级分销商','履约进度','商品 · 基价 → 成交价','商品金额','原差价','退款冲回','净收益','已付分摊','可结算','状态'],rows,'暂无下级订单。'))+channelTransfers(d);
+    panel('下级订单与差价','',channelTable(['系统订单号','二级分销商','履约进度','商品 · 基价 → 成交价','商品金额','原差价','退款冲回','净收益','已付分摊','可结算','状态'],rows,'暂无下级订单。'))+`<div data-channel-transfers tabindex="-1">${channelTransfers(d.payouts)}</div>`;
 }
 function channelRefunds(d,role,selected){
   const buyer=role==='distributor' && d.tier===2;
@@ -106,6 +120,14 @@ async function loadChannelPanel(selected=''){
     if(role==='distributor') html=page===8?channelRequests(d,role):page===9?channelPrices(d):page===10?channelEarnings(d,role)+channelRefunds(d,role):channelRefunds(d,role,selected);
     else html=role==='finance'?channelEarnings(d,role)+channelRefunds(d,role):channelRequests(d,role)+(role==='operations'?channelRefunds(d,role):'');
     node.innerHTML=html;
+    const transfers=node.querySelector('[data-channel-transfers]');
+    if(transfers) node.onclick=event=>{
+      const link=event.target.closest('[data-channel-transfers-for]');
+      if(!link)return;
+      transfers.innerHTML=channelTransfers(d.payouts,link.dataset.channelTransfersFor);
+      transfers.focus({preventScroll:true});
+      transfers.scrollIntoView({block:'nearest'});
+    };
     filterChannelPrices(node.querySelector('[data-channel-action="price"]'));
     if(channelScrollToRefunds && role==='operations') {
       node.lastElementChild?.scrollIntoView({block:'start'});channelScrollToRefunds=false;
