@@ -9,6 +9,7 @@ console.log('PASS supplier finance UI currency isolation, serials, tab filters a
 
 vm.runInContext(`
   settlementData.batches[0].orderNos=['ORDER-A','ORDER-B'];
+  settlementData.batches[0].note='ORDER-A 与 ORDER-B 合并结算';
   settlementData.payments=[
     {id:'pay1',batch_id:'batch',paid_at:'2026-11-08',reference:'BANK-ONE',amount_cents:3000,receipt_status:'已到账',orderNos:['ORDER-A']},
     {id:'pay2',batch_id:'batch',paid_at:'2026-11-08',reference:'BANK-TWO',amount_cents:2000,receipt_status:'已到账',orderNos:['ORDER-B']}
@@ -18,6 +19,10 @@ vm.runInContext(`
 assert(host.innerHTML.includes('data-settlement-open="batch"'));
 vm.runInContext("settlementTab='payments';renderSettlementCenter()",c);
 assert(host.innerHTML.includes('BANK-ONE') && !host.innerHTML.includes('BANK-TWO'));
+vm.runInContext("settlementFilter.q='ORDER-B';renderSettlementCenter()",c);
+assert(!host.innerHTML.includes('BANK-ONE') && host.innerHTML.includes('BANK-TWO'));
+vm.runInContext("settlementFilter.q='合并结算';renderSettlementCenter()",c);
+assert(host.innerHTML.includes('BANK-ONE') && host.innerHTML.includes('BANK-TWO'));
 vm.runInContext("settlementTab='batches';settlementFilter.q='';settlementData.payments=[]",c);
 
 assert.equal(c.settlementTermText({mode:'monthly',period:'2026-10',paymentDay:10,basis:'order_date'}),'自然月结 · 2026-10（按订单日期，次月10日付款）');

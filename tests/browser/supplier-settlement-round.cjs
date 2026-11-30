@@ -130,4 +130,4 @@ async function acceptSupplierSettlements({s1,s2,ops,finance},no,vendors){
     check(role+' 已结清原单可再结算笔数',await records.locator('tbody tr').filter({hasText:no}).count(),0);
   }
 }
-module.exports={acceptSupplierSettlements};
+module.exports={acceptSupplierSettlements,settlementTab,acknowledgeBill,openBatch};

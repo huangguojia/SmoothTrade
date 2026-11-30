@@ -5,6 +5,7 @@ const {runLocalSite,signIn}=require('../helpers/local-site.cjs');
 const {channelSite}=require('../helpers/channel-site.cjs');
 const {go,write,readRow,check,dollar}=require('./workspace-helpers.cjs');
 const {acceptSupplierSettlements}=require('./supplier-settlement-round.cjs');
+const {acceptMergedSettlement}=require('./supplier-merged-settlement.cjs');
 
 function panel(page,title){return page.locator('section.panel').filter({has:page.getByRole('heading',{name:title,exact:true})});}
 function form(page,action){return page.locator('[data-channel-action="'+action+'"]');}
@@ -283,6 +284,7 @@ async function acceptThirdOrder(accounts,first,{second,stale,paidRequest},extern
     const row=await readRow(statement,ref);
     check('二级原付款 '+no,[row['金额'],row['记账订单 / 抵扣目标单']],['$39.00',no]);
   }
+  return third;
 }
 async function accept(origin,password){
   const [adminApi,opsApi]=await Promise.all(['admin','operations'].map(u=>signIn(origin,u,password)));
@@ -383,8 +385,9 @@ async function accept(origin,password){
     const accounts={a,b,finance,ops,s1,s2};
     await acceptSupplierSettlements(accounts,no,vendors);
     const secondRound=await acceptOffset({...accounts,first:no,external:vendors[1],category:categories[1]});
-    await acceptThirdOrder(accounts,no,secondRound,vendors[1],categories[1]);
+    const third=await acceptThirdOrder(accounts,no,secondRound,vendors[1],categories[1]);
+    await acceptMergedSettlement(accounts,[secondRound.second,third]);
     assert.deepEqual(errors,[]);
   } finally {await browser.close();}
 }
-runLocalSite(accept).then(()=>console.log('PASS seven workspaces: split shipments, refunds, three-order payout tracing, retries and supplier settlements')).catch(e=>{console.error(e);process.exitCode=1;});
+runLocalSite(accept).then(()=>console.log('PASS seven workspaces: split shipments, refunds, three-order payout tracing, retries and single/merged supplier settlements')).catch(e=>{console.error(e);process.exitCode=1;});
