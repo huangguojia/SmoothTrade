@@ -68,6 +68,8 @@ function channelSales(state) {
     const receipts=FinancialReporting.records({orders:lines,skus:state.skus})[0];
     const voided=lines.some(isVoidedOrder);
     const signed=lines.every(l=>l.fulfillmentStatus==='已签收');
+    const partialShipment=!voided && !signed && lines.some(l=>l.trackingNo) && lines.some(l=>!l.trackingNo);
+    const fulfillmentStatus=partialShipment?'部分发货':h.fulfillmentStatus;
     const cashClear=receipts.receiptsComplete && !Number(h.creditDebt) && (!h.cod || ['分销商已确认','无需返款'].includes(h.settlementStatus));
     const eligible=!voided && signed && cashClear;
     const held=ref.some(r=>['待运营审核','待财务退款'].includes(r.status));
@@ -83,7 +85,7 @@ function channelSales(state) {
     const net=gross-reversal,available=eligible && !held ? net-paid : Math.min(0,net-paid);
     sales.push({orderNo:sale.orderNo,parentId:sale.parentId,childId:sale.childId,
       parent:channelCustomer(state,sale.parentId)?.name,child:h.distributor,date:h.date,items,
-      fxPending:lines.some(l=>l.fxPending),orderStatus:h.orderStatus,fulfillmentStatus:h.fulfillmentStatus,signed,eligible,held,voided,goods:items.reduce((n,i)=>n+i.goods,0),fees:channelCents(receipts.operation+receipts.logisticsCharge),
+      fxPending:lines.some(l=>l.fxPending),orderStatus:h.orderStatus,fulfillmentStatus,signed,eligible,held,voided,goods:items.reduce((n,i)=>n+i.goods,0),fees:channelCents(receipts.operation+receipts.logisticsCharge),
       gross,reversal,refundAmount,paid,net,available,status:voided?'已取消':held?'退款处理中':!eligible?'待满足结算条件':available<0?'待抵扣':available>0?'待结算':'已结清'});
   }
   return sales;

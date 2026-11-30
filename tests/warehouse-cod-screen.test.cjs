@@ -15,7 +15,7 @@ function use(first,next) {
 }
 use('orderCharges','refundableBalance');
 use('isVoidedOrder','orderGroups');
-use('logisticsBadge','orderStatusLegend');
+use('isPartiallyShipped','orderStatusLegend');
 use('codSettlementAmount','distributorRefundMetric');
 use('refundDeductions','completeRefund');
 use('cancellationRefundDetail','openOrderDetail');
@@ -101,6 +101,8 @@ const history=browser.cancellationRefundDetail({cancellationRefundAmount:20,canc
   cancellationRefunds:[{amount:7,reference:'REF-1',voucher:'voucher.pdf',method:'PayPal',note:'First payment'}]});
 for(const expected of ['累计已退</span><strong>$7.00','待退余额</span><strong>$13.00','REF-1','voucher.pdf'])assert(history.includes(expected));
 assert.equal(browser.logisticsBadge({fulfillmentStatus:'待采购',paymentStatus:'已付款'}),'待补货');
+const waiting={fulfillmentStatus:'待采购',paymentStatus:'已付款'};
+assert.equal(browser.logisticsBadge(waiting,[waiting,{trackingNo:'SECOND-PARCEL'}]),'部分发货');
 assert.equal(browser.logisticsBadge({fulfillmentStatus:'已取消'}),'已取消');
 for(const status of ['运营已返款','分销商已确认'])assert(browser.canFinanceReviewRefund({...sku,settlementStatus:status}));
 assert(!browser.canFinanceReviewRefund({...sku,settlementStatus:'返款异常'}));

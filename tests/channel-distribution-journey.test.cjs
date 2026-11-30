@@ -4,24 +4,12 @@ const {DatabaseSync}=require('node:sqlite');
 const {join}=require('node:path');
 const {runLocalSite,signIn,proof}=require('./helpers/local-site.cjs');
 
+const {channelSite}=require('./helpers/channel-site.cjs');
+
 async function journey(origin,password,root,onReady){
   const [admin,ops,a,finance]=await Promise.all(['admin','operations','distributor','finance'].map(name=>signIn(origin,name,password)));
   const post=(api,action,fields={},status)=>api('channels',{action,requestId:randomUUID(),...fields},status);
-  const categories=['国内货盘','外部货盘'];
-  const {state}=await admin('state'),parent=state.customers[0],parentId=parent.id;
-  await admin('state/changes',{changes:[...['categories','assignedCategories'].map(field=>({field,before:state[field],after:categories})),
-    {field:'customers',key:parentId,before:[parent],after:[{...parent,category:categories[0],categories,visibleCategories:categories}]}],auditLogs:[]});
-  const vendors=[];
-  for(const [i,category] of categories.entries()){
-    const sku=['CH-A','CH-B'][i],username='sup.channel.'+i,unit=8-i;
-    const {id}=await admin('suppliers',{name:category,username,password,inventoryMode:'external',categories:[category]});
-    const api=await signIn(origin,username,password);
-    const r=await api('suppliers/sku-requests',{kind:'create',sku,name:sku,category,currency:'USD',supplyPrice:unit,originPrices:{'国内发货':{unitPrice:unit,currency:'USD',version:0}}});
-    await ops('suppliers/sku-requests/'+r.id+'/review',{decision:'approve',customerPrice:10});
-    await admin('suppliers/shipping-rates',{supplierId:id,origin:'国内发货',shipping:0,currency:'USD',version:0});
-    vendors.push({id,sku,api,unit});
-  }
-  const {customer:child}=await admin('customers',{account:'channel.child',name:'二级甲',password,contact:'乙'});
+  const {categories,parent,parentId,vendors,child}=await channelSite(origin,password,admin,ops);
   const b=await signIn(origin,'channel.child',password);
   const {customer:sibling}=await admin('customers',{account:'channel.sibling',name:'二级乙',password});
   const c=await signIn(origin,'channel.sibling',password);
@@ -57,6 +45,7 @@ async function journey(origin,password,root,onReady){
   const first=await purchase('CH-BUY-1',[{sku:'CH-A',qty:2},{sku:'CH-B',qty:1}],39);
   await price('category',categories[0],3);
   const view=api=>api('channels');
+  const snap=async(api,no)=>(await view(api)).sales.find(s=>s.orderNo===no);
   const order=async(api,no)=>(await api('state')).state.orders.filter(o=>o.orderNo===no);
   assert.deepEqual((await order(b,first)).map(l=>[l.qty,l.salePrice]),[[2,12],[1,12]]);
   assert.deepEqual(await order(a,first),[]);assert.deepEqual(await order(c,first),[]);
@@ -82,12 +71,13 @@ async function journey(origin,password,root,onReady){
       const bill=(await v.api('suppliers/finance')).records.find(r=>r.bill.task_id===task.id).bill;
       assert.equal(bill.total_cents,units[v.sku]*v.unit*100);
       await v.api('supplier-tasks/'+task.id+'/action',{action:'ship',carrier:'UPS',trackingNo:ref+v.sku,version:task.version});
-      assert.equal((await view(a)).sales.find(s=>s.orderNo===no).available,0);
+      const shipped=await snap(a,no);
+      assert.equal(shipped.available,0);
+      assert.equal(shipped.fulfillmentStatus,v===use.at(-1)?'已发货':'部分发货');
     }
     await ops(path+'delivery',{});
   }
   await reviewAndShip(first,'CH-BUY-1',39,3,{'CH-A':2,'CH-B':1});
-  const snap=async(api,no)=>(await view(api)).sales.find(s=>s.orderNo===no);
   for(const api of [a,finance,ops]){
     const s=await snap(api,first);assert.deepEqual([s.gross,s.net,s.available],[600,600,600]);
   }
