@@ -390,8 +390,8 @@ async function accept(origin,password,receiptScenario){
     assert.deepEqual(errors,[]);
   } finally {await browser.close();}
 }
-const receiptScenario=process.argv.includes('--repeat-bank-return')?'repeat-bank-return':
-  process.argv.includes('--bank-return')?'bank-return':'normal';
+const receiptScenario=['overlapping-repayments','repeat-bank-return','bank-return']
+  .find(scenario=>process.argv.includes('--'+scenario))||'normal';
 runLocalSite((origin,password)=>accept(origin,password,receiptScenario))
   .then(()=>console.log('PASS seven workspaces: merged settlement '+receiptScenario))
   .catch(e=>{console.error(e);process.exitCode=1;});

@@ -32,7 +32,7 @@ async function acceptMergedSettlement({ops,finance,s1,s2},orders,receiptScenario
       if(expected)check(role+' 可申请 '+no,(await readRow(table,no))['应结金额'],'$21.00');
     }
   }
-  async function snapshot(target,status,paid,remaining,arrived,perOrder,issue=0){
+  async function snapshot(target,status,paid,remaining,arrived,perOrder,issue=0,checkDetail){
     for(const [p,role] of parties){
       const table=await settlementTab(p,role,'batches');
       const row=await readRow(table,target);
@@ -53,6 +53,7 @@ async function acceptMergedSettlement({ops,finance,s1,s2},orders,receiptScenario
         assert.equal(await d.locator('article.settlement-payment').count(),0);
         assert.equal(await d.locator('[data-settlement-action="pay"]').count(),0);
       }
+      if(checkDetail)await checkDetail(p,role,d);
     }
   }
   async function action(page,role,batch,kind,fill,ref){
@@ -128,7 +129,7 @@ async function acceptMergedSettlement({ops,finance,s1,s2},orders,receiptScenario
     await step(()=>pay(p3),'待确认到账',42,0,0,[21,21]);
     await step(()=>receive(p1),'待确认到账',42,0,12,[21,21]);
     await step(()=>receive(p3),'待确认到账',42,0,24,[21,21]);
-    await acceptMergedBankReturn({parties,finance,s2,id,orders,payments,snapshot},receiptScenario==='repeat-bank-return');
+    await acceptMergedBankReturn({parties,finance,s2,id,orders,payments,snapshot},receiptScenario);
   }else{
     await step(()=>receive(p2),'部分付款',30,12,18,[21,9]);
     await step(()=>pay(p3),'待确认到账',42,0,18,[21,21]);

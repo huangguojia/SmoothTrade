@@ -2,8 +2,9 @@ const assert=require('node:assert/strict');
 const {check,dollar,readRow,write}=require('./workspace-helpers.cjs');
 const {settlementTab,openBatch}=require('./supplier-settlement-round.cjs');
 const {acceptReplacementReturn}=require('./supplier-replacement-return.cjs');
+const {acceptOverlappingRepayments}=require('./supplier-overlapping-repayments.cjs');
 
-async function acceptMergedBankReturn({parties,finance,s2,id,orders,payments,snapshot},repeatReturn=false){
+async function acceptMergedBankReturn({parties,finance,s2,id,orders,payments,snapshot},scenario){
   const [first,original,last]=payments;
   const bank='UAT-MERGE-RETURN-12';
   const replacement='UAT-MERGE-REPAY-12';
@@ -119,14 +120,17 @@ async function acceptMergedBankReturn({parties,finance,s2,id,orders,payments,sna
     await field.fill(String(amount));
     await write(finance,form.locator('[data-settlement-action="review_receipt"]'),actionPath);
   }
-  async function repay(source,ref,amount){
+  async function repay(source,ref,amount,available=amount,otherSources=[]){
     const due=await batch(finance,'财务');
     assert.equal(await due.locator('[data-settlement-action="pay"]').count(),0);
-    check('本批唯一可重付入口',await due.locator('[data-receipt-repay]').count(),1);
+    check('本批可重付来源数',await due.locator('[data-receipt-repay]').count(),1+otherSources.length);
+    for(const other of otherSources)assert.equal(await card(finance,other).locator('[data-receipt-repay]').count(),1);
     await card(finance,source).locator('[data-receipt-repay]').click();
     const form=drawer(finance);
     await form.getByText('本次处理流水 · '+source+' ·',{exact:false}).waitFor();
-    check('原流水可重新支付金额',await form.locator('#settlement-pay-amount').inputValue(),String(amount));
+    const field=form.locator('#settlement-pay-amount');
+    check(source+' 可重新支付金额',[await field.inputValue(),await field.getAttribute('max')],[String(available),String(available)]);
+    await field.fill(String(amount));
     await form.locator('#settlement-pay-reference').fill(ref);
     await upload(finance,ref);
     await write(finance,form.locator('[data-settlement-action="pay"]'),actionPath);
@@ -142,10 +146,15 @@ async function acceptMergedBankReturn({parties,finance,s2,id,orders,payments,sna
   await recordReturn(original.ref,bank,12);
   await ledger({status:'部分付款',paid:30,remaining:12,arrived:30,hasReturn:true});
 
+  if(scenario==='overlapping-repayments'){
+    await acceptOverlappingRepayments({parties,finance,orders,payments,id,bank,snapshot,
+      card,checkProof,reportPartial,recordReturn,repay,confirm});
+    return;
+  }
   await repay(original.ref,replacement,12);
   await ledger({status:'待确认到账',paid:42,remaining:0,arrived:30,hasReturn:true,repaid:true});
 
-  if(repeatReturn){
+  if(scenario==='repeat-bank-return'){
     await acceptReplacementReturn({parties,orders,payments,id,bank,replacement,snapshot,
       card,focused,checkProof,reportPartial,recordReturn,repay,confirm});
     return;
