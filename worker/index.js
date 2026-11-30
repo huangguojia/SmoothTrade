@@ -4156,7 +4156,50 @@ async function importSkuApi(req,env,u){
 
 // These two patches own no order fields. Validate the changed records independently
 // so an unrelated historical order cannot prevent a receipt or staff-account change.
-async function saveWorkspacePatch(env, row, state, u, body) {
+function isCategoryAccessPatch(body, u) {
+  const actions = ['新增并授权品类','修改运营品类权限','修改分销商品类权限'];
+  return u.role === 'admin' && Array.isArray(body.auditLogs) && body.auditLogs.length > 0 &&
+    body.auditLogs.every(log => actions.includes(log?.action)) &&
+    Array.isArray(body.changes) && body.changes.length > 0 &&
+    body.changes.every(c => ['categories','assignedCategories','systemUsers','customers'].includes(c?.field));
+}
+
+function applyCategoryAccess(state, view, changes) {
+  const catalog = changes.find(c => c.field === 'categories')?.after ?? view.categories;
+  const validNames = list => Array.isArray(list) && list.every(name =>
+    typeof name === 'string' && name.trim() === name && name.length > 0 && name.length <= 50) &&
+    new Set(list.map(name => name.toLowerCase())).size === list.length;
+  if (!validNames(catalog) || !view.categories.every(name => catalog.includes(name)))
+    return '品类名称为空、重复或原有品类已被移除';
+
+  for (const c of changes) {
+    if (c.field === 'categories') { state.categories = catalog; continue; }
+    const isAccount = c.field !== 'assignedCategories';
+    const field = c.field === 'customers' ? 'visibleCategories' : 'categories';
+    const selection = isAccount ? c.after[0]?.[field] : c.after;
+    const previousSelection = (isAccount ? c.before[0]?.[field] : c.before) || [];
+    if (!validNames(selection) || selection.some(name => !catalog.includes(name) && !previousSelection.includes(name)))
+      return '请选择目录中的有效品类';
+    if (!isAccount) { state.assignedCategories = selection; continue; }
+    if (c.before.length !== 1 || c.after.length !== 1) return '请通过账号管理新增或移除账号';
+    const before = c.before[0], after = c.after[0];
+    // Older forms add presentation defaults during hydration. Never persist these as part of a grant.
+    const defaults = c.field === 'customers' ? {
+      company:before.name || before.account || '', contact:'—', phone:'—', defaultPayment:'PayPal',
+      defaultShipping:'Company Direct', riskNote:'—',
+    } : {};
+    for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
+      if (k !== field && !equal(before[k],after[k]) &&
+          !(Object.hasOwn(defaults,k) && !before[k] && after[k] === defaults[k])) return '品类权限仅可修改品类范围';
+    }
+    const account = state[c.field].find(x => (x.id || x.username) === c.key);
+    if (!account || (c.field === 'systemUsers' && account.role !== '运营')) return '品类授权账号无效';
+    account[field] = selection;
+  }
+  return null;
+}
+
+async function saveWorkspacePatch(env, row, state, u, body, categoryAccess = false) {
   const warehouse = u.role === 'supplier';
   const view = warehouse ? await supplierStockState(env,state,u) : publicState(structuredClone(state),u);
   if (warehouse) {
@@ -4191,8 +4234,11 @@ async function saveWorkspacePatch(env, row, state, u, body) {
   try { merged = StatePatch.apply(warehouse ? view : state,view,body); }
   catch (e) { return json({error:e.message},422); }
   if (merged.conflicts.length) return json({error:'记录已更新，请刷新后核对',code:'ENTITY_CONFLICT',conflicts:merged.conflicts},409);
-  const next = warehouse ? structuredClone(state) : merged.state;
-  if (warehouse) {
+  const next = warehouse || categoryAccess ? structuredClone(state) : merged.state;
+  if (categoryAccess) {
+    const error = applyCategoryAccess(next,view,body.changes);
+    if (error) return json({error},422);
+  } else if (warehouse) {
     const legacy = next.legacyWarehouseSupplierId === u.supplierId;
     const ledger = legacy ? next : supplierStockBook(next,u.supplierId);
     ledger.purchases = merged.state.purchases;
@@ -4217,8 +4263,8 @@ async function saveWorkspacePatch(env, row, state, u, body) {
   next.auditLogs = [...body.auditLogs,...(state.auditLogs || [])];
   if (!secureAuditLogs(state,next,u)) return json({error:'审计记录无效'},422);
   const stamp = new Date().toISOString(), writer = u.username + ':' + crypto.randomUUID();
-  const action = warehouse ? '供应商采购入库' : '维护内部账号';
-  const ids = body.changes.filter(c=>c.key).map(c=>c.key).join(', ').slice(0,1000);
+  const action = categoryAccess ? body.auditLogs[0].action : warehouse ? '供应商采购入库' : '维护内部账号';
+  const ids = categoryAccess ? String(body.auditLogs[0].orderNo || '').slice(0,1000) : body.changes.filter(c=>c.key).map(c=>c.key).join(', ').slice(0,1000);
   const writes = await env.DB.batch([
     env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?')
       .bind(JSON.stringify(next),stamp,writer,row.version),
@@ -4820,9 +4866,10 @@ async function api(req, env, url, ctx) {
     if(row&&!scoped)return json({error:'页面版本已更新，请刷新页面后重试；当前输入请先保留',code:'CLIENT_UPGRADE_REQUIRED'},409);
     const staffOnly = scoped && u.role === 'admin' && Array.isArray(body.changes) &&
       body.changes.length && body.changes.every(c => c?.field === 'systemUsers');
-    if (scoped && (staffOnly || u.role === 'supplier')) {
+    const categoryAccess = scoped && isCategoryAccessPatch(body,u);
+    if (scoped && (categoryAccess || staffOnly || u.role === 'supplier')) {
       if (!row) return json({error:'数据库尚未初始化'},409);
-      const result = await saveWorkspacePatch(env,row,JSON.parse(row.payload),u,body);
+      const result = await saveWorkspacePatch(env,row,JSON.parse(row.payload),u,body,categoryAccess);
       if (result) return result;
       continue;
     }
