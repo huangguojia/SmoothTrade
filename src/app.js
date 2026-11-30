@@ -688,7 +688,10 @@ async function persistState() {
   const pending=StatePatch.diff(submitted,db);
   stateSaveBase=structuredClone(data.state||submitted);db=structuredClone(stateSaveBase);
   if(pending.changes.length||pending.auditLogs.length){const merged=StatePatch.apply(db,submitted,pending);db=merged.state;db.auditLogs=[...pending.auditLogs,...(db.auditLogs||[])].slice(0,1000);pendingSync=true;}
-  serverVersion=data.version;saveConflict=false;byId('save-conflict-banner')?.remove();return true;
+  serverVersion=data.version;saveConflict=false;byId('save-conflict-banner')?.remove();
+  const categoryChange=body.changes?.find(change=>change.field==='categories');
+  if(categoryChange) renderSavedCategoryCatalog(categoryChange);
+  return true;
  }catch(err){showSaveConflict(err.message||'网络异常，数据尚未保存');return false;}
  finally{syncing=false;if(pendingSync&&!saveConflict){pendingSync=false;persistState();}}
 }
@@ -4369,12 +4372,14 @@ function openNewCategory() {
   );
 }
 async function saveCategory() {
-  const name = byId("new-category-name").value.trim(),
+  const input = byId("new-category-name"),
+    name = input.value.trim(),
     reason = byId("new-category-reason").value.trim();
   if (!name) return toast("请输入品类名称");
   if (!reason) return toast("请填写新增原因");
   if ((db.categories || []).some((x) => x.toLowerCase() === name.toLowerCase()))
     return toast("该品类已存在");
+  input.dataset.submittedCategory = name;
   db.categories.push(name);
   db.assignedCategories = [
     ...new Set([...(db.assignedCategories || []), name]),
@@ -4395,10 +4400,17 @@ async function saveCategory() {
     name,
     `${reason}；已默认授权运营和 ${db.customers.length} 个分销商`,
   );
-  const ok = await persistState();
-  if (!ok) return;
-  closeDrawer();
-  toast(`品类 ${name} 已新增并完成默认授权`);
+  return persistState();
+}
+function renderSavedCategoryCatalog(change) {
+  if (currentRole !== "admin" || currentPage !== 2) return;
+  const input = byId("new-category-name");
+  const name = input?.dataset.submittedCategory;
+  if (name && input.value.trim() === name && byId("action-drawer").classList.contains("show") &&
+      !(change.before || []).includes(name) && stateSaveBase.categories.includes(name)) {
+    closeDrawer();
+    toast(`品类 ${name} 已新增并完成默认授权`);
+  }
   renderRole("admin", 2);
 }
 function openChangePassword() {

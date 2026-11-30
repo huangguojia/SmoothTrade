@@ -859,14 +859,16 @@ body.supplier-portal-mode .supplier-table .supplier-order-actions .supplier-proc
 body:has(#workspace-content .data-table) .workspace,
 body:has(#workspace-content .permission-cards) .workspace{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden}
 
-/* 概览同时包含指标、快捷操作和表格，各区块按内容高度排列并一起滚动。 */
+/* 概览与品类权限页含多个纵向区块，整页滚动可避免末尾区块被裁切。 */
 @media (min-width:721px) {
   #workspace-content:has(.quick-grid),
+  #workspace-content:has(.permission-cards),
   #workspace-content:has(.distributor-workflow-overview) {
     display:block;
     overflow-y:auto;
   }
-  #workspace-content:has(.distributor-workflow-overview) > * + * {
+  #workspace-content:has(.distributor-workflow-overview) > * + *,
+  #workspace-content:has(.permission-cards) > .panel {
     margin-top:8px;
   }
   #workspace-content:has(.distributor-workflow-overview) .panel > .distributor-order-scroll {

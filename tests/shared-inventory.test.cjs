@@ -30,8 +30,13 @@ line.fulfillmentStatus='已发货';expectStock(0,0,2,8);
 line.fulfillmentStatus='已签收';expectStock(0,0,2,8);
 assert.match(block('operationsHome','customerPage'),/本仓可用库存.*待锁库需求/);
 const css=fs.readFileSync('src/styles.css','utf8');
-const overviewScroll=css.match(/#workspace-content:has\(\.quick-grid\),\s*#workspace-content:has\(\.distributor-workflow-overview\)\s*\{([^}]+)\}/);
-assert(overviewScroll && /display:\s*block/.test(overviewScroll[1]) && /overflow-y:\s*auto/.test(overviewScroll[1]));
+// Each page must scroll even if other selectors share its declaration.
+const cssRules=Array.from(css.matchAll(/([^{}]+)\{([^{}]*)\}/g));
+for (const layout of ['quick-grid','distributor-workflow-overview','permission-cards']) {
+  const selector='#workspace-content:has(.'+layout+')';
+  assert(cssRules.some(([,selectors,style])=>selectors.split(',').some(s=>s.trim()===selector) &&
+    /display:\s*block/.test(style) && /overflow-y:\s*auto/.test(style)),selector);
+}
 assert.match(css,/#workspace-content:has\(\.distributor-workflow-overview\)\s+\.panel\s*>\s*\.distributor-order-scroll\s*\{[^}]*overflow-x:\s*auto/);
 assert.match(css,/#workspace-content:has\(\.quick-grid\)\s*>\s*\.content-grid\s*\{[^}]*grid-template-rows:\s*auto/);
 console.log('PASS: shared stock/value unchanged across 4 distributor filters; voided orders excluded; category permissions retained.');
