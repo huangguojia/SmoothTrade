@@ -79,6 +79,7 @@ assert(!host.innerHTML.includes('ORIGINAL-REF'));
   vm.runInContext("settlementFilter={q:'',currency:'',due:'',month:'',status:'到账异常'};settlementTab='batches';renderSettlementCenter()",c);
   assert.match(host.innerHTML,/到账异常.*USD 7.00/);
   assert.match(host.innerHTML,/剩余 USD 21.00/);
+  assert.match(host.innerHTML,/已确认到账 USD 2.00/);
   assert(!host.innerHTML.includes('data-settlement-open="rejected"'));
   vm.runInContext("settlementTab='payments';renderSettlementCenter()",c);
   assert(host.innerHTML.includes('BANK-1'));assert(host.innerHTML.includes('data-focus-payment="first"'));
@@ -112,6 +113,32 @@ assert(!host.innerHTML.includes('ORIGINAL-REF'));
  detail.bankReturns=[{event_id:'review-event',reference:'BANK-RETURN',allocations:[{task_id:'ORDER-C',amount_cents:500}],basis:'recorded'}];
  assert.match(c.settlementPaymentRecord(detail,returned),/data-settlement-jump="child">重付流水 · REPAY/);
  assert.match(c.settlementPaymentRecord(detail,child),/data-settlement-jump="first">原付款流水 · BANK-1/);
+ const sibling={...child,id:'sibling',reference:'OTHER-REPAY'};
+ const next={...child,id:'second-repay',replaces_payment_id:child.id,reference:'REPAY-AGAIN'};
+ const separate={...returned,id:'independent',reference:'INDEPENDENT-WIRE'};
+ detail.payments=[next,sibling,separate,child,returned];
+ detail.allocations=[{payment_id:child.id,task_id:'ORDER-C',amount_cents:500,returned_cents:300}];
+ const jumps=(record)=>Array.from(record.matchAll(/data-settlement-jump="([^"]+)"/g),m=>m[1]).sort();
+ for(const role of ['operations','finance','supplier']){
+  c.currentRole=role;
+  const rootRecord=c.settlementPaymentRecord(detail,returned),childRecord=c.settlementPaymentRecord(detail,child);
+  const nextRecord=c.settlementPaymentRecord(detail,next);
+  assert.deepEqual(jumps(rootRecord),['child','second-repay','sibling']);
+  assert.match(rootRecord,/data-settlement-jump="second-repay">后续重付流水 · REPAY-AGAIN/);
+  assert.deepEqual(jumps(childRecord),['first','second-repay']);
+  assert.match(childRecord,/ORDER-C · USD 5.00 · 银行退回 USD 3.00 · 净分摊 USD 2.00/);
+  assert.deepEqual(jumps(nextRecord),['child','first']);
+  assert.match(nextRecord,/data-settlement-jump="first">原付款流水 · BANK-1/);
+  assert.match(nextRecord,/data-settlement-jump="child">上笔重付流水 · REPAY/);
+  assert.deepEqual(jumps(c.settlementPaymentRecord(detail,sibling)),['first']);
+  assert.deepEqual(jumps(c.settlementPaymentRecord(detail,separate)),[]);
+ }
+ c.currentRole='finance';
+ for(const repay of [false,true]){
+  c.openReceiptFinance(child.id,repay);
+  assert.match(drawer,/本次处理流水 · REPAY · USD 5.00/);
+  assert.match(drawer,/原付款流水 · BANK-1/);
+ }
  assert.match(c.settlementReturnOrders(detail,'review-event'),/ORDER-C.*USD 5.00/);
  detail.bankReturns[0].basis='unverified';
  assert.match(c.settlementReturnOrders(detail,'review-event'),/订单分摊待核对/);

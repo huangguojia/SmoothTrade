@@ -28,7 +28,7 @@ function seedPayables(root,supplierId){
   }finally{db.close();}
 }
 
-async function run(origin,password,root){
+async function run(origin,password,root,nestedReturn){
   const admin=await signIn(origin,'admin',password);
   const {state}=await admin('state');
   await admin('state/changes',{changes:['categories','assignedCategories'].map(field=>({field,before:state[field],after:['配件']})),auditLogs:[]});
@@ -42,11 +42,12 @@ async function run(origin,password,root){
   const url=center+'/'+id;
   await ops(url+'/action',{action:'approve',version:(await ops(url)).batch.version});
 
-  async function pay(reference,amount,source){
+  async function pay(reference,amount,source,expectedStatus=200){
     const {batch}=await finance(url);
     const attachment=await finance(url+'/proof',proof(reference));
     const body={action:'pay',amount,reference,requestId:randomUUID(),replacesPaymentId:source,version:batch.version,proofs:[attachment]};
-    await finance(url+'/action',body);
+    await finance(url+'/action',body,expectedStatus);
+    if(expectedStatus!==200)return;
     await finance(url+'/action',body); // retry after the commit
     return (await supplier(url)).payments.find(p=>p.reference===reference).id;
   }
@@ -56,12 +57,13 @@ async function run(origin,password,root){
     await supplier(url+'/action',body);
     await supplier(url+'/action',body,409);
   }
-  async function bankReturn(paymentId,reference,amount){
+  async function bankReturn(paymentId,reference,amount,expectedStatus=200){
     const d=await finance(url);
     const attachment=await finance(url+'/proof?payment='+paymentId,proof(reference));
     const body={paymentId,action:'review_receipt',outcome:'return',returnReference:reference,returnAmount:amount,
       note:'银行已退回',proofs:[attachment],version:d.batch.version,paymentVersion:d.payments.find(p=>p.id===paymentId).version};
-    await finance(url+'/action',body);
+    await finance(url+'/action',body,expectedStatus);
+    if(expectedStatus!==200)return;
     await finance(url+'/action',body,409);
     return body;
   }
@@ -102,6 +104,53 @@ async function run(origin,password,root){
   await check('待确认到账',10000,4700,full,r2,third);
   await receipt(p3,'confirm');
   await check('待确认到账',10000,7500,full,r2,third);
+  if(nestedReturn){
+    const before=await finance(url);
+    const unchangedIds=[original,p1,p3];
+    await receipt(p2,'issue',{receivedAmount:7,note:'本笔重付 25，仅到账 7'});
+    await check('待确认到账',10000,8200,full,r2,third);
+    await bankReturn(p2,'RETURN-EXCESS',18.01,422);
+    await bankReturn(p2,'RETURN-REPAY',18);
+    const returned=[0,2300,6000];
+    await check('部分付款',8200,8200,[2000,2200,4000],returned,third);
+    const pending=await finance(url);
+    assert.deepEqual(pending.payments.filter(p=>p.repay_due_cents>0).map(p=>[p.id,p.repay_due_cents]),[[p2,1800]]);
+    for(const wrongSource of [undefined,original,p1,p3])await pay('WRONG-SOURCE',18,wrongSource,409);
+    await pay('REPAY-2',18,p2,409); // a new request must not reuse the first replacement's reference
+    const next=await pay('REPAY-2-AGAIN',18,p2);
+    await check('待确认到账',10000,8200,full,returned,returned);
+    await receipt(next,'confirm');
+    await check('已结清',10000,10000,full,returned,returned);
+    for(const actor of roles){
+      const detail=await actor(url);
+      assert.deepEqual(detail.payments.filter(p=>unchangedIds.includes(p.id)),before.payments.filter(p=>unchangedIds.includes(p.id)));
+      assert.deepEqual(detail.allocations.filter(a=>unchangedIds.includes(a.payment_id)),before.allocations.filter(a=>unchangedIds.includes(a.payment_id)));
+      const byId=new Map(detail.payments.map(p=>[p.id,p]));
+      const firstRepay=byId.get(p2),secondRepay=byId.get(next);
+      assert.equal(firstRepay.replaces_payment_id,original);
+      assert.equal(secondRepay.replaces_payment_id,p2);
+      assert.deepEqual(detail.payments.filter(p=>p.replaces_payment_id===original).map(p=>p.id),[p1,p2,p3]);
+      assert.deepEqual(detail.payments.filter(p=>p.replaces_payment_id===p2).map(p=>p.id),[next]);
+      assert.deepEqual([firstRepay.amount_cents,firstRepay.returned_cents,firstRepay.arrived_cents],[2500,1800,700]);
+      assert.deepEqual([secondRepay.amount_cents,secondRepay.returned_cents,secondRepay.arrived_cents],[1800,0,1800]);
+      assert.deepEqual(firstRepay.proofs,before.payments.find(p=>p.id===p2).proofs);
+      assert.equal(secondRepay.proofs[0].name,'REPAY-2-AGAIN.pdf');
+      const splits=payment=>detail.allocations.filter(a=>a.payment_id===payment).sort((a,b)=>a.task_id.localeCompare(b.task_id))
+        .map(a=>[a.task_id,a.amount_cents,a.returned_cents]);
+      assert.deepEqual(splits(p2),[['T-B',1500,800],['T-C',1000,1000]]);
+      assert.deepEqual(splits(next),[['T-B',800,0],['T-C',1000,0]]);
+      assert.deepEqual(detail.bankReturns.filter(r=>r.payment_id===original),before.bankReturns);
+      const bank=detail.bankReturns.find(r=>r.payment_id===p2);
+      assert.deepEqual([bank.reference,bank.basis,bank.allocations.map(a=>[a.task_id,a.amount_cents])],
+        ['RETURN-REPAY','recorded',[['T-C',1000],['T-B',800]]]);
+      assert.equal(detail.reviewProofs.find(f=>f.event_id===bank.event_id).proof_name,'RETURN-REPAY.pdf');
+      assert.equal(detail.payments.length,5);
+      assert.equal(detail.bankReturns.length,3);
+      assert.equal(detail.reviewProofs.length,3);
+      assert(detail.payments.every(p=>p.repay_due_cents===0&&p.outstanding_cents===0));
+    }
+    return;
+  }
   await receipt(p2,'confirm');
   await check('已结清',10000,10000,full,r2,third);
   for(const actor of roles){
@@ -134,4 +183,5 @@ async function run(origin,password,root){
   }finally{db.close();}
 }
 
-runLocalSite(run).then(()=>console.log('PASS three orders, two bank returns, three linked repayments and three-role balances at every step')).catch(e=>{console.error(e);process.exitCode=1;});
+runLocalSite(run).then(()=>runLocalSite((...args)=>run(...args,true)))
+  .then(()=>console.log('PASS multi-order returns, partial receipt of a replacement, linked second replacement and three-role reconciliation')).catch(e=>{console.error(e);process.exitCode=1;});

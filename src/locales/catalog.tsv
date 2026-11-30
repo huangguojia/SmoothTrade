@@ -1490,3 +1490,8 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 按原付款分摊及历史退回顺序还原	Reconstructed from original allocations and the order of bank returns	Reconstruida a partir de la distribución original y el orden de las devoluciones
 累计退回	Total returned	Total devuelto
 累计重付	Total replacement payments	Total de pagos de reposición
+上笔重付流水	Preceding replacement payment	Pago de reposición anterior
+后续重付流水	Subsequent replacement payment	Pago de reposición posterior
+净分摊	Net allocated	Importe neto asignado
+本次处理流水	Payment under review or replacement	Pago que se revisa o se repone
+已付 / 剩余 / 到账	Paid / Remaining / Received	Pagado / Pendiente / Recibido
