@@ -3,7 +3,7 @@ const {write,readRow,check,dollar}=require('./workspace-helpers.cjs');
 const {settlementTab,acknowledgeBill,openBatch}=require('./supplier-settlement-round.cjs');
 const {acceptMergedBankReturn}=require('./supplier-merged-bank-return.cjs');
 
-async function acceptMergedSettlement({ops,finance,s1,s2},orders,bankReturn=false){
+async function acceptMergedSettlement({ops,finance,s1,s2},orders,receiptScenario='normal'){
   const supplier={page:s2,name:'外部货盘',amount:21};
   const parties=[[ops,'运营'],[finance,'财务'],[s2,'供应商']];
   const reason='请在结算说明中补齐两单收款信息';
@@ -124,11 +124,11 @@ async function acceptMergedSettlement({ops,finance,s1,s2},orders,bankReturn=fals
   }
   await step(()=>pay(p1),'部分付款',12,30,0,[12,0]);
   await step(()=>pay(p2),'部分付款',30,12,0,[21,9]);
-  if(bankReturn){
+  if(receiptScenario!=='normal'){
     await step(()=>pay(p3),'待确认到账',42,0,0,[21,21]);
     await step(()=>receive(p1),'待确认到账',42,0,12,[21,21]);
     await step(()=>receive(p3),'待确认到账',42,0,24,[21,21]);
-    await acceptMergedBankReturn({parties,finance,s2,id,orders,payments,snapshot});
+    await acceptMergedBankReturn({parties,finance,s2,id,orders,payments,snapshot},receiptScenario==='repeat-bank-return');
   }else{
     await step(()=>receive(p2),'部分付款',30,12,18,[21,9]);
     await step(()=>pay(p3),'待确认到账',42,0,18,[21,21]);

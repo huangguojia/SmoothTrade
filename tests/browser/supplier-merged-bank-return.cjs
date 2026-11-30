@@ -1,8 +1,9 @@
 const assert=require('node:assert/strict');
 const {check,dollar,readRow,write}=require('./workspace-helpers.cjs');
 const {settlementTab,openBatch}=require('./supplier-settlement-round.cjs');
+const {acceptReplacementReturn}=require('./supplier-replacement-return.cjs');
 
-async function acceptMergedBankReturn({parties,finance,s2,id,orders,payments,snapshot}){
+async function acceptMergedBankReturn({parties,finance,s2,id,orders,payments,snapshot},repeatReturn=false){
   const [first,original,last]=payments;
   const bank='UAT-MERGE-RETURN-12';
   const replacement='UAT-MERGE-REPAY-12';
@@ -94,38 +95,62 @@ async function acceptMergedBankReturn({parties,finance,s2,id,orders,payments,sna
     }
   }
 
-  await batch(s2,'供应商');
-  const orig=card(s2,original.ref);
-  await orig.locator('[data-received-amount]').fill('6');
-  await orig.locator('[data-receipt-note]').fill(explanation);
-  await write(s2,orig.locator('[data-settlement-action="issue"]'),actionPath);
+  async function reportPartial(ref,amount,note){
+    await batch(s2,'供应商');
+    const entry=card(s2,ref);
+    await entry.locator('[data-received-amount]').fill(String(amount));
+    await entry.locator('[data-receipt-note]').fill(note);
+    await write(s2,entry.locator('[data-settlement-action="issue"]'),actionPath);
+  }
+  async function recordReturn(ref,returnRef,amount){
+    await batch(finance,'财务');
+    await card(finance,ref).locator('[data-receipt-review]').click();
+    const form=drawer(finance);
+    await form.getByText('本次处理流水 · '+ref+' ·',{exact:false}).waitFor();
+    await form.locator('#receipt-outcome').selectOption('return');
+    const field=form.locator('#bank-return-amount');
+    check('财务可退未到账余款',await field.getAttribute('max'),String(amount));
+    await form.locator('#bank-return-reference').fill(returnRef);
+    await form.locator('#receipt-review-note').fill('银行已将未到账的'+amount+'美元退回');
+    await upload(finance,returnRef);
+    await field.fill((amount+0.01).toFixed(2));
+    await form.locator('[data-settlement-action="review_receipt"]').click();
+    await finance.getByText('请核对退回金额及银行退回流水号',{exact:true}).waitFor();
+    await field.fill(String(amount));
+    await write(finance,form.locator('[data-settlement-action="review_receipt"]'),actionPath);
+  }
+  async function repay(source,ref,amount){
+    const due=await batch(finance,'财务');
+    assert.equal(await due.locator('[data-settlement-action="pay"]').count(),0);
+    check('本批唯一可重付入口',await due.locator('[data-receipt-repay]').count(),1);
+    await card(finance,source).locator('[data-receipt-repay]').click();
+    const form=drawer(finance);
+    await form.getByText('本次处理流水 · '+source+' ·',{exact:false}).waitFor();
+    check('原流水可重新支付金额',await form.locator('#settlement-pay-amount').inputValue(),String(amount));
+    await form.locator('#settlement-pay-reference').fill(ref);
+    await upload(finance,ref);
+    await write(finance,form.locator('[data-settlement-action="pay"]'),actionPath);
+  }
+  async function confirm(ref){
+    await batch(s2,'供应商');
+    await write(s2,card(s2,ref).locator('[data-settlement-action="confirm"]'),actionPath);
+  }
+
+  await reportPartial(original.ref,6,explanation);
   await ledger({status:'待确认到账',paid:42,remaining:0,arrived:30});
 
-  await batch(finance,'财务');
-  await card(finance,original.ref).locator('[data-receipt-review]').click();
-  await drawer(finance).locator('#receipt-outcome').selectOption('return');
-  check('财务可退未到账余款',await drawer(finance).locator('#bank-return-amount').getAttribute('max'),'12');
-  await drawer(finance).locator('#bank-return-reference').fill(bank);
-  await drawer(finance).locator('#receipt-review-note').fill('银行已将未到账的12美元退回');
-  await upload(finance,bank);
-  await drawer(finance).locator('#bank-return-amount').fill('12.01');
-  await drawer(finance).locator('[data-settlement-action="review_receipt"]').click();
-  await finance.getByText('请核对退回金额及银行退回流水号',{exact:true}).waitFor();
-  await drawer(finance).locator('#bank-return-amount').fill('12');
-  await write(finance,drawer(finance).locator('[data-settlement-action="review_receipt"]'),actionPath);
+  await recordReturn(original.ref,bank,12);
   await ledger({status:'部分付款',paid:30,remaining:12,arrived:30,hasReturn:true});
 
-  const due=await batch(finance,'财务');
-  assert.equal(await due.locator('[data-settlement-action="pay"]').count(),0);
-  await card(finance,original.ref).locator('[data-receipt-repay]').click();
-  check('原付款可重新支付金额',await drawer(finance).locator('#settlement-pay-amount').inputValue(),'12');
-  await drawer(finance).locator('#settlement-pay-reference').fill(replacement);
-  await upload(finance,replacement);
-  await write(finance,drawer(finance).locator('[data-settlement-action="pay"]'),actionPath);
+  await repay(original.ref,replacement,12);
   await ledger({status:'待确认到账',paid:42,remaining:0,arrived:30,hasReturn:true,repaid:true});
 
-  await batch(s2,'供应商');
-  await write(s2,card(s2,replacement).locator('[data-settlement-action="confirm"]'),actionPath);
+  if(repeatReturn){
+    await acceptReplacementReturn({parties,orders,payments,id,bank,replacement,snapshot,
+      card,focused,checkProof,reportPartial,recordReturn,repay,confirm});
+    return;
+  }
+  await confirm(replacement);
   await ledger({status:'已结清',paid:42,remaining:0,arrived:42,hasReturn:true,repaid:true,received:true});
 }
 module.exports={acceptMergedBankReturn};
