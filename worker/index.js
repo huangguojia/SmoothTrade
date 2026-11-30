@@ -290,12 +290,8 @@ function normalizeState(state) {
       codOutstandingLimit: Number(
         c.codOutstandingLimit ?? ((c.allowCod ?? true) ? 10000 : 0),
       ),
-      allowedCollectionMethods: c.allowedCollectionMethods || [
-        "PayPal",
-        "Stripe",
-        "Zelle",
-        "Bank Transfer",
-      ],
+      allowedCollectionMethods: c.allowedCollectionMethods ?? ((c.allowCod ?? true) ?
+        (state.collectionMethodConfig ? Object.keys(state.collectionMethodConfig) : ["PayPal","Stripe","Zelle","Bank Transfer"]) : []),
       riskLevel: c.riskLevel || "正常",
       codEffectiveDate: c.codEffectiveDate || "",
       codApprovalReason: c.codApprovalReason || "",
@@ -1162,7 +1158,7 @@ async function applyDefaultSupplierRouting(env,state,lines,u,stamp) {
       applyFulfillmentSource([line], 'external', '品类绑定供应商直发', u.username, stamp, 'supplier');
   }
 }
-function validate(state, previous = null) {
+function validate(state, previous = null, orderNos = null) {
   const errors = [];
   for (const k of [
     "skus",
@@ -1213,7 +1209,9 @@ function validate(state, previous = null) {
   const previousQuantities = new Map((previous?.orders || []).map(o => [lineKey(o), Number(o.qty)]));
   const payRefs = new Map(),
     refundRefs = new Map();
+  const inScope = o => !orderNos || orderNos.has(o.orderNo);
   for (const o of state.orders || []) {
+    if (!inScope(o)) continue;
     const customer = customerMap.get(o.distributor),
       sku = skuMap.get(o.sku);
     if (
@@ -1250,13 +1248,16 @@ function validate(state, previous = null) {
         +o.collectionAmount > +customer?.codLimit)
     )
       errors.push(`代收订单 ${o.orderNo} 金额、手续费或授信不合法`);
+  }
+  // A new order's reference must still be unique across historical orders.
+  for (const o of state.orders || []) {
     for (const [ref, map, label] of [
       [o.paymentReference, payRefs, "付款流水号"],
       [o.refundReference, refundRefs, "返款流水号"],
     ])
       if (ref) {
         const prior = map.get(ref);
-        if (prior && prior !== o.orderNo)
+        if (prior && prior !== o.orderNo && (inScope(o) || orderNos.has(prior)))
           errors.push(`${label} ${ref} 已用于订单 ${prior}`);
         map.set(ref, o.orderNo);
       }
@@ -1271,7 +1272,7 @@ function validate(state, previous = null) {
     if (
       unsettled &&
       customer &&
-      !(customer.allowedCollectionMethods || []).some(
+      inScope(o) && !(customer.allowedCollectionMethods || []).some(
         (m) =>
           String(m).toLocaleLowerCase() ===
           String(o.collectionMethod).toLocaleLowerCase(),
@@ -1281,7 +1282,7 @@ function validate(state, previous = null) {
     if (
       unsettled &&
       customer &&
-      ["暂停", "待审核"].includes(customer.riskLevel)
+      inScope(o) && ["暂停", "待审核"].includes(customer.riskLevel)
     )
       errors.push(`代收订单 ${o.orderNo} 的分销商代收状态不可用`);
     if (!["分销商已确认", "无需返款"].includes(o.settlementStatus))
@@ -1310,11 +1311,11 @@ function validate(state, previous = null) {
   const creditTotals = new Map();
   for (const o of creditByCustomer.values()) {
     if (o.codShortfallMode === "credit" && Number(o.creditDebt || 0) > 0) {
-      if (
+      if (inScope(o) && (
         o.paymentStatus !== "已付款" ||
         !o.paymentProofKey ||
         !(o.paymentReference || o.settlementRecordId || o.paymentReview === "approved_credit")
-      )
+      ))
         errors.push(`代收授信订单 ${o.orderNo} 缺少已核实的代收凭证`);
       creditTotals.set(
         o.distributor,
@@ -1322,7 +1323,7 @@ function validate(state, previous = null) {
       );
     }
     if (
-      o.codShortfallMode === "topup" &&
+      inScope(o) && o.codShortfallMode === "topup" &&
       o.paymentStatus === "已付款" &&
       (!o.supplementProofKey || !o.supplementReference)
     )
@@ -2420,8 +2421,10 @@ async function performOrderCollectionAction(env, u, action, body) {
     }
     try{for(const entry of created)await applyOrderFx(env,state,state.orders.filter(x=>x.orderNo===entry.orderNo));}catch(error){return {error:error.message,status:503};}
     const createdNos = new Set(created.map(entry => entry.orderNo));
-    await applyDefaultSupplierRouting(env,state,state.orders.filter(x => createdNos.has(x.orderNo)),u,stamp);
-    const errors = [...validate(state, JSON.parse(row.payload)), ...validateOrderStateMachine(state)];
+    const newLines = state.orders.filter(x => createdNos.has(x.orderNo));
+    await applyDefaultSupplierRouting(env,state,newLines,u,stamp);
+    const previous = JSON.parse(row.payload);
+    const errors = [...validate(state,previous,createdNos), ...validateOrderStateMachine({orders:newLines})];
     if (errors.length) return { error: errors[0], status: 422 };
     const label =
         action === "import" ? "分销商批量导入订单" : "分销商手动创建订单",
@@ -2440,7 +2443,8 @@ async function performOrderCollectionAction(env, u, action, body) {
     const now=new Date().toISOString(),writer=u.username+':create:'+crypto.randomUUID();
     const guard=' WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)';
     const ownership=skuOwnerGuard(orderProducts);
-    const statements=[env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?'+ownership.sql).bind(JSON.stringify(state),now,writer,row.version,...ownership.args)];
+    const stored = {...state,orders:[...previous.orders,...newLines]};
+    const statements=[env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?'+ownership.sql).bind(JSON.stringify(stored),now,writer,row.version,...ownership.args)];
     for(const entry of created){
       const head=state.orders.find(x=>x.orderNo===entry.orderNo);
       for(const eventAction of [action==='import'?'import_order':'create_order',...(head.paymentProofKey?['submit_payment']:[])])statements.push(env.DB.prepare('INSERT INTO order_events(order_no,action,username,role,occurred_at,before_state,after_state,detail) SELECT ?,?,?,?,?,?,?,?'+guard).bind(entry.orderNo,eventAction,u.username,u.role,now,'{}',orderEventSnapshot(head),eventAction==='submit_payment'?JSON.stringify({proof:head.paymentProofKey,amount:head.paidAmount,reference:head.paymentReference}):`${entry.items} 条 SKU 明细`,row.version+1,writer));
@@ -4154,14 +4158,86 @@ async function importSkuApi(req,env,u){
   }catch(error){await cleanup();return json({error:error.message||'导入失败，请重试'},422);}
 }
 
-// These two patches own no order fields. Validate the changed records independently
-// so an unrelated historical order cannot prevent a receipt or staff-account change.
+// Validate workspace changes against the records owned by the action.
 function isCategoryAccessPatch(body, u) {
   const actions = ['新增并授权品类','修改运营品类权限','修改分销商品类权限'];
   return u.role === 'admin' && Array.isArray(body.auditLogs) && body.auditLogs.length > 0 &&
     body.auditLogs.every(log => actions.includes(log?.action)) &&
     Array.isArray(body.changes) && body.changes.length > 0 &&
     body.changes.every(c => ['categories','assignedCategories','systemUsers','customers'].includes(c?.field));
+}
+
+function customerDisplayDefaults(customer) {
+  return {company:customer.name || customer.account || '', contact:'—', phone:'—',
+    defaultPayment:'PayPal', defaultShipping:'Company Direct', riskNote:'—'};
+}
+
+function isCollectionMethodPatch(body) {
+  const log = body.auditLogs?.[0];
+  return Array.isArray(body.auditLogs) && body.auditLogs.length <= 5 &&
+    ['新增全局代收方式','修改全局代收方式'].includes(log?.action) &&
+    body.auditLogs.every(l => l?.action === log.action && l.orderNo === log.orderNo);
+}
+
+function applyCollectionMethod(state, view, body) {
+  const changes = body.changes;
+  const rule = changes.find(c => c.field === 'collectionMethodConfig');
+  const log = body.auditLogs[0], adding = log.action === '新增全局代收方式';
+  if (!rule || !rule.after || typeof rule.after !== 'object' || Array.isArray(rule.after) ||
+      typeof log.detail !== 'string' || !log.detail.trim()) return '请填写代收规则和修改原因';
+  const before = rule.before || {}, after = rule.after;
+  const original = log.orderNo;
+  const added = Object.keys(after).filter(k => !Object.hasOwn(before,k));
+  const removed = Object.keys(before).filter(k => !Object.hasOwn(after,k));
+  const name = added.length ? added[0] : original;
+  if (adding ? added.length !== 1 || name !== original || removed.length :
+      !Object.hasOwn(before,original) || added.length > 1 || !equal(removed,added.length ? [original] : []))
+    return '每次只能新增或修改一种代收方式';
+  if (Object.keys(before).some(k => k !== original && !equal(before[k],after[k])))
+    return '每次只能新增或修改一种代收方式';
+  if (typeof name !== 'string' || !name || name.length > 50 || name !== name.trim().replace(/\s+/g,' ') ||
+      name in Object.prototype || name === 'prototype' ||
+      Object.keys(after).some(k => k !== name && k.toLowerCase() === name.toLowerCase()))
+    return '代收方式名称无效或重复';
+  const fee = after[name];
+  if (!fee || !Number.isFinite(fee.rate) || fee.rate < 0 || fee.rate > 100 ||
+      !Number.isFinite(fee.fixed) || fee.fixed < 0 || Object.keys(fee).length !== 2)
+    return '比例手续费需在 0% 至 100% 之间，固定手续费不能为负数';
+
+  const renamed = !adding && name !== original;
+  // Older tabs submit copies of customer and order rows. Verify their intended delta,
+  // then derive the update from current stored rows, including concurrent order changes.
+  for (const c of changes) {
+    if (c === rule) continue;
+    if (!['customers','orders'].includes(c.field) || !Array.isArray(c.before) || !Array.isArray(c.after) ||
+        !c.before.length || c.before.length !== c.after.length) return '代收规则只能更新方式及其关联名称';
+    for (const [i,prev] of c.before.entries()) {
+      const next = c.after[i];
+      if (!prev || !next) return '代收规则关联记录无效';
+      if (c.field === 'orders') {
+        if (!renamed || prev.orderNo !== c.key || !equal(next,prev.collectionMethod === original ?
+            {...prev,collectionMethod:name} : prev)) return '代收规则不能修改订单金额或其他资料';
+      } else {
+        const defaults = customerDisplayDefaults(prev);
+        if (prev.id !== c.key || Object.keys({...prev,...next}).some(k => !equal(prev[k],next[k]) &&
+            !(k === 'allowedCollectionMethods' && equal(next[k],Object.keys(after))) &&
+            !(Object.hasOwn(defaults,k) && !prev[k] && next[k] === defaults[k])))
+          return '代收规则不能修改分销商资料或额度';
+      }
+    }
+  }
+  state.collectionMethodConfig = after;
+  if (adding || renamed) {
+    const customers = new Map(view.customers.map(c => [c.id,c]));
+    for (const c of state.customers) {
+      const {allowCod,allowedCollectionMethods:methods} = customers.get(c.id);
+      if (adding && allowCod && !methods.includes(name)) c.allowedCollectionMethods = [...methods,name];
+      if (renamed && methods.includes(original))
+        c.allowedCollectionMethods = [...new Set(methods.map(k => k === original ? name : k))];
+    }
+    if (renamed) for (const o of state.orders) if (o.collectionMethod === original) o.collectionMethod = name;
+  }
+  return null;
 }
 
 function applyCategoryAccess(state, view, changes) {
@@ -4184,10 +4260,7 @@ function applyCategoryAccess(state, view, changes) {
     if (c.before.length !== 1 || c.after.length !== 1) return '请通过账号管理新增或移除账号';
     const before = c.before[0], after = c.after[0];
     // Older forms add presentation defaults during hydration. Never persist these as part of a grant.
-    const defaults = c.field === 'customers' ? {
-      company:before.name || before.account || '', contact:'—', phone:'—', defaultPayment:'PayPal',
-      defaultShipping:'Company Direct', riskNote:'—',
-    } : {};
+    const defaults = c.field === 'customers' ? customerDisplayDefaults(before) : {};
     for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
       if (k !== field && !equal(before[k],after[k]) &&
           !(Object.hasOwn(defaults,k) && !before[k] && after[k] === defaults[k])) return '品类权限仅可修改品类范围';
@@ -4199,8 +4272,9 @@ function applyCategoryAccess(state, view, changes) {
   return null;
 }
 
-async function saveWorkspacePatch(env, row, state, u, body, categoryAccess = false) {
+async function saveWorkspacePatch(env, row, state, u, body, scope) {
   const warehouse = u.role === 'supplier';
+  const collection = scope === 'collection';
   const view = warehouse ? await supplierStockState(env,state,u) : publicState(structuredClone(state),u);
   if (warehouse) {
     const receipts = Array.isArray(body.changes) ? body.changes.filter(c => c?.field === 'purchases') : [];
@@ -4231,12 +4305,15 @@ async function saveWorkspacePatch(env, row, state, u, body, categoryAccess = fal
     body.auditLogs = [{action:'供应商采购入库',orderNo:receipts.map(c=>c.key).join(', '),detail:'登记供应商采购批次'}];
   }
   let merged;
-  try { merged = StatePatch.apply(warehouse ? view : state,view,body); }
+  try {
+    const patch = collection ? {...body,changes:body.changes.filter(c=>c.field==='collectionMethodConfig')} : body;
+    merged = StatePatch.apply(warehouse ? view : state,view,patch);
+  }
   catch (e) { return json({error:e.message},422); }
   if (merged.conflicts.length) return json({error:'记录已更新，请刷新后核对',code:'ENTITY_CONFLICT',conflicts:merged.conflicts},409);
-  const next = warehouse || categoryAccess ? structuredClone(state) : merged.state;
-  if (categoryAccess) {
-    const error = applyCategoryAccess(next,view,body.changes);
+  const next = warehouse || scope ? structuredClone(state) : merged.state;
+  if (scope) {
+    const error = collection ? applyCollectionMethod(next,view,body) : applyCategoryAccess(next,view,body.changes);
     if (error) return json({error},422);
   } else if (warehouse) {
     const legacy = next.legacyWarehouseSupplierId === u.supplierId;
@@ -4260,16 +4337,17 @@ async function saveWorkspacePatch(env, row, state, u, body, categoryAccess = fal
     }
     await credentials({systemUsers:state.systemUsers},{systemUsers:next.systemUsers});
   }
-  next.auditLogs = [...body.auditLogs,...(state.auditLogs || [])];
+  const logs = collection ? [body.auditLogs[0]] : body.auditLogs;
+  next.auditLogs = [...logs,...(state.auditLogs || [])];
   if (!secureAuditLogs(state,next,u)) return json({error:'审计记录无效'},422);
   const stamp = new Date().toISOString(), writer = u.username + ':' + crypto.randomUUID();
-  const action = categoryAccess ? body.auditLogs[0].action : warehouse ? '供应商采购入库' : '维护内部账号';
-  const ids = categoryAccess ? String(body.auditLogs[0].orderNo || '').slice(0,1000) : body.changes.filter(c=>c.key).map(c=>c.key).join(', ').slice(0,1000);
+  const action = scope ? body.auditLogs[0].action : warehouse ? '供应商采购入库' : '维护内部账号';
+  const ids = scope ? String(body.auditLogs[0].orderNo || '').slice(0,1000) : body.changes.filter(c=>c.key).map(c=>c.key).join(', ').slice(0,1000);
   const writes = await env.DB.batch([
     env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?')
       .bind(JSON.stringify(next),stamp,writer,row.version),
     env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)')
-      .bind(stamp,u.username,u.role,action,ids,action,row.version+1,writer),
+      .bind(stamp,u.username,u.role,action,ids,collection ? next.auditLogs[0].detail : action,row.version+1,writer),
   ]);
   if (!writes[0].meta.changes) return null;
   return json({ok:true,state:warehouse ? await supplierStockState(env,next,u) : publicState(next,u),version:row.version+1});
@@ -4866,10 +4944,12 @@ async function api(req, env, url, ctx) {
     if(row&&!scoped)return json({error:'页面版本已更新，请刷新页面后重试；当前输入请先保留',code:'CLIENT_UPGRADE_REQUIRED'},409);
     const staffOnly = scoped && u.role === 'admin' && Array.isArray(body.changes) &&
       body.changes.length && body.changes.every(c => c?.field === 'systemUsers');
-    const categoryAccess = scoped && isCategoryAccessPatch(body,u);
-    if (scoped && (categoryAccess || staffOnly || u.role === 'supplier')) {
+    const collection = scoped && isCollectionMethodPatch(body);
+    if (collection && u.role !== 'admin') return json({error:'仅管理员可维护全局代收规则'},403);
+    const scope = collection ? 'collection' : scoped && isCategoryAccessPatch(body,u) ? 'category' : null;
+    if (scoped && (scope || staffOnly || u.role === 'supplier')) {
       if (!row) return json({error:'数据库尚未初始化'},409);
-      const result = await saveWorkspacePatch(env,row,JSON.parse(row.payload),u,body,categoryAccess);
+      const result = await saveWorkspacePatch(env,row,JSON.parse(row.payload),u,body,scope);
       if (result) return result;
       continue;
     }

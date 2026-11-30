@@ -691,6 +691,8 @@ async function persistState() {
   serverVersion=data.version;saveConflict=false;byId('save-conflict-banner')?.remove();
   const categoryChange=body.changes?.find(change=>change.field==='categories');
   if(categoryChange) renderSavedCategoryCatalog(categoryChange);
+  const collectionChange=body.changes?.find(change=>change.field==='collectionMethodConfig');
+  if(collectionChange) renderSavedCollectionMethod(collectionChange.after);
   return true;
  }catch(err){showSaveConflict(err.message||'网络异常，数据尚未保存');return false;}
  finally{syncing=false;if(pendingSync&&!saveConflict){pendingSync=false;persistState();}}
@@ -785,12 +787,7 @@ async function hydrateState() {
     db.auditLogs = db.auditLogs || [];
     db.collectionMethodConfig =
       db.collectionMethodConfig || clone(collectionMethods);
-    Object.keys(collectionMethods).forEach(
-      (name) => delete collectionMethods[name],
-    );
-    Object.entries(db.collectionMethodConfig).forEach(
-      ([name, value]) => (collectionMethods[name] = value),
-    );
+    syncCollectionMethods(db.collectionMethodConfig);
     db.customers.forEach((c) =>
       Object.assign(c, {
         name: c.name || c.company || c.account || "",
@@ -4043,7 +4040,7 @@ function adminPricesPage() {
 }
 function adminCollectionPage() {
   const rows = Object.entries(collectionMethods).map(([name, v]) => [
-    name,
+    esc(name),
     `${Number(v.rate).toFixed(2)}%`,
     money(v.fixed),
     name === "Zelle" ? "即时转账" : "线上收款",
@@ -4202,58 +4199,53 @@ function openAdminFeeEditor(name) {
     `<label>代收方式名称<input id="admin-fee-name" maxlength="50" value="${esc(name)}"></label><div class="payment-amounts"><label>比例手续费 (%)<input id="admin-fee-rate" type="number" min="0" max="100" step="0.01" value="${v.rate}"></label><label>固定手续费<input id="admin-fee-fixed" type="number" min="0" step="0.01" value="${v.fixed}"></label></div><div class="drawer-section"><p class="drawer-help">名称修改后，将全局同步到运营端、分销商端以及现有订单；订单原有费率快照保持不变。</p></div><label>修改原因<textarea id="admin-fee-reason" placeholder="必填，例如：收款渠道更名或费率调整"></textarea></label><div class="drawer-actions one"><button class="approve" data-save-admin-fee="${esc(name)}">保存全局规则</button></div>`,
   );
 }
-async function saveAdminFee(oldName) {
-  const newName = byId("admin-fee-name").value.trim().replace(/\s+/g, " "),
-    rate = Number(byId("admin-fee-rate").value),
-    fixed = Number(byId("admin-fee-fixed").value),
-    reason = byId("admin-fee-reason").value.trim();
-  if (!newName) return toast("请填写代收方式名称");
-  if (newName.length > 50) return toast("代收方式名称不能超过 50 个字符");
-  if (
-    Object.keys(collectionMethods).some(
-      (x) => x !== oldName && x.toLowerCase() === newName.toLowerCase(),
-    )
-  )
+function syncCollectionMethods(config) {
+  for (const key of Object.keys(collectionMethods)) delete collectionMethods[key];
+  Object.assign(collectionMethods,config);
+}
+function renderSavedCollectionMethod(config) {
+  syncCollectionMethods(stateSaveBase.collectionMethodConfig);
+  if (currentRole !== "admin" || currentPage !== 4) return;
+  const input = byId("admin-fee-name") || byId("new-collection-name");
+  const name = input?.dataset.submittedMethod;
+  if (name && name === input.value.trim().replace(/\s+/g," ") && Object.hasOwn(config,name) &&
+      byId("action-drawer").classList.contains("show")) {
+    closeDrawer();
+    toast(`代收方式 ${name} 已保存`);
+  }
+  renderRole("admin",4);
+}
+async function saveCollectionMethod(oldName) {
+  const prefix = oldName ? "admin-fee-" : "new-collection-";
+  const input = byId(prefix+"name");
+  const name = input.value.trim().replace(/\s+/g," ");
+  const rate = byId(prefix+"rate").valueAsNumber, fixed = byId(prefix+"fixed").valueAsNumber;
+  const reason = byId(prefix+"reason").value.trim();
+  if (!name || name.length > 50 || name in Object.prototype || name === "prototype")
+    return toast("请填写有效的代收方式名称（最多 50 个字符）");
+  if (Object.keys(collectionMethods).some(k => k !== oldName && k.toLowerCase() === name.toLowerCase()))
     return toast("该代收方式名称已经存在");
-  if (
-    !Number.isFinite(rate) ||
-    rate < 0 ||
-    rate > 100 ||
-    !Number.isFinite(fixed) ||
-    fixed < 0
-  )
+  if (!Number.isFinite(rate) || rate < 0 || rate > 100 || !Number.isFinite(fixed) || fixed < 0)
     return toast("比例手续费需在 0% 至 100% 之间，固定手续费不能为负数");
-  if (!reason) return toast("请填写修改原因");
-  const renamed = newName !== oldName,
-    nextConfig = {};
-  Object.entries(db.collectionMethodConfig).forEach(([key, value]) => {
-    nextConfig[key === oldName ? newName : key] =
-      key === oldName ? { rate, fixed } : value;
-  });
-  db.collectionMethodConfig = nextConfig;
-  Object.keys(collectionMethods).forEach(
-    (key) => delete collectionMethods[key],
-  );
-  Object.entries(nextConfig).forEach(
-    ([key, value]) => (collectionMethods[key] = value),
-  );
-  db.customers.forEach((c) => {
-    c.allowedCollectionMethods = Object.keys(collectionMethods);
-  });
-  if (renamed)
-    db.orders.forEach((o) => {
-      if (o.collectionMethod === oldName) o.collectionMethod = newName;
-    });
-  logAction(
-    "修改全局代收方式",
-    oldName,
-    `${renamed ? `${oldName} → ${newName}；` : ""}${rate}% + ${money(fixed)}；${reason}`,
-  );
-  const saved = await persistState();
-  if (!saved) return;
-  closeDrawer();
-  toast(`代收方式 ${newName} 已全局更新`);
-  renderRole("admin", 4);
+  if (!reason) return toast(oldName ? "请填写修改原因" : "请填写新增原因");
+  const previous = collectionMethods[oldName];
+  if (name === oldName && previous?.rate === rate && previous.fixed === fixed)
+    return toast("代收规则没有变更");
+  if (syncing && input.dataset.submittedMethod) return;
+  const staged = input.dataset.submittedMethod || oldName;
+  if (input.pendingAudit) db.auditLogs = db.auditLogs.filter(log => log !== input.pendingAudit);
+  const config = db.collectionMethodConfig;
+  if (staged && Object.hasOwn(config,staged)) {
+    db.collectionMethodConfig = Object.fromEntries(Object.entries(config).map(
+      ([key,value]) => key === staged ? [name,{rate,fixed}] : [key,value],
+    ));
+  } else config[name] = {rate,fixed};
+  input.dataset.submittedMethod = name;
+  const rename = oldName && oldName !== name ? oldName+" → "+name+"；" : "";
+  logAction(oldName ? "修改全局代收方式" : "新增全局代收方式",oldName || name,
+    rename+rate+"% + "+money(fixed)+"；"+reason);
+  input.pendingAudit = db.auditLogs[0];
+  return persistState();
 }
 function openNewCollectionMethod() {
   showDrawer(
@@ -4261,40 +4253,6 @@ function openNewCollectionMethod() {
     "新增全局代收方式",
     `<div class="drawer-section"><p class="drawer-help">新增后立即成为全局代收规则，并同步到运营端和所有已开通代收的分销商。</p></div><label>代收方式名称<input id="new-collection-name" maxlength="50" placeholder="例如：Cash App"></label><div class="payment-amounts"><label>比例手续费 (%)<input id="new-collection-rate" type="number" min="0" max="100" step="0.01" value="0"></label><label>固定手续费<input id="new-collection-fixed" type="number" min="0" step="0.01" value="0"></label></div><label>新增原因<textarea id="new-collection-reason" placeholder="必填，例如：新增合作收款渠道"></textarea></label><div class="drawer-actions one"><button class="approve" data-save-new-collection-method="1">保存全局代收方式</button></div>`,
   );
-}
-async function saveNewCollectionMethod() {
-  const name = byId("new-collection-name").value.trim().replace(/\s+/g, " "),
-    rate = Number(byId("new-collection-rate").value),
-    fixed = Number(byId("new-collection-fixed").value),
-    reason = byId("new-collection-reason").value.trim();
-  if (!name) return toast("请填写代收方式名称");
-  if (name.length > 50) return toast("代收方式名称不能超过 50 个字符");
-  if (
-    Object.keys(collectionMethods).some(
-      (x) => x.toLowerCase() === name.toLowerCase(),
-    )
-  )
-    return toast("该代收方式已经存在");
-  if (
-    !Number.isFinite(rate) ||
-    rate < 0 ||
-    rate > 100 ||
-    !Number.isFinite(fixed) ||
-    fixed < 0
-  )
-    return toast("比例手续费需在 0% 至 100% 之间，固定手续费不能为负数");
-  if (!reason) return toast("请填写新增原因");
-  collectionMethods[name] = { rate, fixed };
-  db.collectionMethodConfig[name] = { rate, fixed };
-  db.customers.forEach((c) => {
-    c.allowedCollectionMethods = Object.keys(collectionMethods);
-  });
-  logAction("新增全局代收方式", name, `${rate}% + ${money(fixed)}；${reason}`);
-  const saved = await persistState();
-  if (!saved) return;
-  closeDrawer();
-  toast(`代收方式 ${name} 已全局生效`);
-  renderRole("admin", 4);
 }
 function openCodAccessEditor(id) {
   const c = db.customers.find((x) => x.id === id);
@@ -7057,7 +7015,7 @@ byId("action-drawer").addEventListener("click", (e) => {
   const price = e.target.closest("[data-save-admin-price]");
   if (price) return saveAdminPrice(price.dataset.saveAdminPrice);
   const fee = e.target.closest("[data-save-admin-fee]");
-  if (fee) return saveAdminFee(fee.dataset.saveAdminFee);
+  if (fee) return saveCollectionMethod(fee.dataset.saveAdminFee);
   const reset = e.target.closest("[data-confirm-system-reset]");
   if (reset) return resetSystemUserPassword(reset.dataset.confirmSystemReset);
 });
@@ -7070,7 +7028,7 @@ byId("workspace-content").addEventListener("click", (e) => {
 });
 byId("action-drawer").addEventListener("click", (e) => {
   if (e.target.closest("[data-save-new-collection-method]"))
-    saveNewCollectionMethod();
+    saveCollectionMethod();
 });
 byId("workspace-content").addEventListener("change", (e) => {
   if (currentRole !== "operations" || currentPage !== 3) return;
