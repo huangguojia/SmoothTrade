@@ -33,6 +33,12 @@ legacy.prepare('INSERT INTO supplier_categories VALUES(?,?)').run('Other','ext')
 legacy.exec(readFileSync('drizzle/0029_supplier_stock_ownership.sql','utf8'));
 assert.deepEqual(JSON.parse(legacy.prepare('SELECT payload FROM app_state').get().payload),{...oldStock,legacyWarehouseSupplierId:'warehouse:WH'});
 assert.deepEqual(legacy.prepare('SELECT sku,supplier_id FROM supplier_sku_bindings').all().map(x=>[x.sku,x.supplier_id]),[['OWN','warehouse:WH']]);
+legacy.prepare("INSERT INTO supplier_tasks(id,order_no,supplier_id,payload,status,tracking_no,created_at,updated_at) VALUES('old','before-upgrade','ext','{}','已发货','OLD-TRACK','2026','2026')").run();
+legacy.exec(readFileSync('drizzle/0032_supplier_inventory_mode.sql','utf8'));
+assert(legacy.prepare('SELECT inventory_mode FROM supplier_accounts').all().every(a=>a.inventory_mode==='platform'));
+legacy.prepare("UPDATE supplier_accounts SET inventory_mode='external' WHERE id='ext'").run();
+assert.deepEqual(Array.from(Object.values(legacy.prepare("SELECT shipped_inventory_mode,tracking_no FROM supplier_tasks WHERE id='old'").get())),['platform','OLD-TRACK']);
+assert.throws(()=>legacy.prepare("UPDATE supplier_accounts SET inventory_mode='unknown'").run(),/CHECK/);
 legacy.close();
 
 runLocalSite(async (origin,password,root)=>{

@@ -1499,3 +1499,15 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 已登记重付	Replacement payments recorded	Pagos de reposición registrados
 可重付余额	Available for repayment	Saldo disponible para reposición
 本次金额超过所选流水的可重付余额	Amount exceeds the available balance on the selected transfer	El importe supera el saldo disponible de la transferencia seleccionada
+库存管理方式	Inventory management method	Método de gestión de inventario
+平台管理库存	Platform-managed inventory	Inventario gestionado en la plataforma
+外部系统管理库存	Inventory managed externally	Inventario gestionado en un sistema externo
+库存管理方式无效	Invalid inventory management method	Método de gestión de inventario no válido
+调整库存管理方式	Inventory management method changed	Método de gestión de inventario actualizado
+外部系统管理库存，可下单	Externally managed inventory, orders accepted	Inventario externo, se admiten pedidos
+平台管理时，首次发货校验并扣减本方库存。使用外部系统时，供应商核实实物后登记物流，出库与库存成本由外部系统记录。	Platform-managed stock is checked and deducted on first shipment. With an external system, verify dispatch there before entering tracking. That system records stock movements and costs.	En la plataforma, las existencias se verifican y descuentan en el primer envío. Con un sistema externo, confirme allí la salida antes de registrar el seguimiento. Ese sistema registra las salidas y los costes.
+外部系统管理库存。请在外部系统核实出库后登记物流。	Inventory is managed externally. Verify dispatch in the external system before entering tracking.	El inventario se gestiona externamente. Confirme la salida en el sistema externo antes de registrar el seguimiento.
+当前库存由外部系统管理。此处仅显示平台台账记录。	Inventory is managed externally. This page shows the platform ledger.	El inventario se gestiona externamente. Aquí se muestra el registro de la plataforma.
+当前库存由外部系统管理，发货无需在此登记采购入库。	Inventory is managed externally. Purchase receipts here are optional for shipping.	El inventario se gestiona externamente. Para enviar no es necesario registrar aquí las entradas de compras.
+审核时保存分配；付款确认或获准先发货后自动放行。平台管理库存的供应商在首次发货时扣减本方库存。	Assignments are saved at review and released after payment confirmation or approval to ship first. Platform-managed inventory is deducted on first shipment.	La asignación se guarda al revisar y se libera al confirmar el pago o autorizar el envío anticipado. El inventario de plataforma se descuenta en el primer envío.
+发货数量必须为正整数	Shipment quantities must be positive whole numbers	Las cantidades enviadas deben ser números enteros positivos

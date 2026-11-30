@@ -53,6 +53,12 @@ assert.equal(browser.inventory()['加价'].available,7);
 assert.equal(browser.effectivePrice('甲','加价'),12.5);
 assert.equal(browser.effectivePrice('甲','覆盖'),9);
 assert.equal(browser.effectivePrice('甲','默认'),22);
+vm.runInContext(block('distributorSupplyLabel','distributorProductResults'),browser);
+const externalProduct={sku:'外部库存',availableQty:null,inventoryMode:'external',customerPrice:17};
+browser.db.skus.push(externalProduct);
+assert.equal(browser.effectivePrice('甲',externalProduct.sku),17);
+assert.equal(browser.distributorSupplyLabel(externalProduct,0),'外部系统管理库存，可下单');
+assert.equal(browser.distributorSupplyLabel({lowStock:2},0),'本仓无现货，可下单');
 
 vm.runInContext(block('orderFulfillmentRoute','logisticsBadge') + block('orderReviewState','openOrderReview') +
   block('operationsOrderNextStep','sortedOperationsOrders') + block('distributorOrderNextStep','distributorOrderDate'), browser);

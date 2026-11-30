@@ -1632,7 +1632,7 @@ function skuResultsPanel() {
           ...(product?skuPriceOrigins.map(([,origin])=>skuOriginAmount(product.originPrices?.[origin])):[unknown,unknown]),
           product?.supplierId === null ? '<span class="status red" title="请管理员在供应商管理中修复绑定">供应商绑定异常</span>' : esc(product?.supplierName || unknown),
           money(s.customerPrice, s.currency),
-          product ? (product.availableQty ?? "—") : unknown,
+          product?.inventoryMode === "external" ? "外部系统管理库存" : product ? (product.availableQty ?? "—") : unknown,
           `<div class="inline-actions"><button class="action-button" data-edit-sku="${esc(s.sku)}">编辑</button><button class="action-button danger" data-delete-sku="${esc(s.sku)}">删除</button></div>`,
         ];
       }),
@@ -1774,9 +1774,10 @@ async function openLegacyInventory(orderNo) {
   } catch (error) { toast(error.message); }
 }
 function supplierInventoryPage(page) {
-  if (page === 4) return opHeader("库存管理", "按 SKU 查看本供应商的库存、出库数量与货值。", "", {hideCustomer:true}) + inventoryPanel();
+  const externallyManaged = sessionUser?.inventoryMode === "external";
+  if (page === 4) return opHeader("库存管理", externallyManaged ? "当前库存由外部系统管理。此处仅显示平台台账记录。" : "按 SKU 查看本供应商的库存、出库数量与货值。", "", {hideCustomer:true}) + inventoryPanel();
   const actions = '<button class="action-button secondary" data-template="purchase">下载采购模板</button>' + importButton("purchase", "导入采购");
-  return opHeader("采购入库", "登记本供应商采购批次、成本、实收及破损数量。", actions, {hideCustomer:true}) + purchaseBatchPanel();
+  return opHeader("采购入库", externallyManaged ? "当前库存由外部系统管理，发货无需在此登记采购入库。" : "登记本供应商采购批次、成本、实收及破损数量。", actions, {hideCustomer:true}) + purchaseBatchPanel();
 }
 function orderReviewState(o) {
   return (
@@ -2374,7 +2375,7 @@ function distributorProfile() {
 }
 function priceRule(distributor, sku) {
   const s = db.skus.find((x) => x.sku === sku);
-  if (Number.isFinite(s?.availableQty))
+  if (Number.isFinite(s?.availableQty) || s?.inventoryMode === "external")
     return {price:Number(s.customerPrice), source:"我的分销价", cost:null, markup:null};
   const override = db.priceOverrides?.[distributor]?.[sku],
     markup = db.categoryMarkups?.[distributor]?.[s?.category],
@@ -2475,18 +2476,19 @@ function filteredDistributorProducts() {
       }),
     );
 }
+function distributorSupplyLabel(s,available) {
+  if (s.inventoryMode === "external") return "外部系统管理库存，可下单";
+  if (available <= 0) return "本仓无现货，可下单";
+  return available <= s.lowStock ? "库存紧张" : "可下单";
+}
 function distributorProductResults() {
   const p = distributorProfile(),
     inv = inventory(),
     products = filteredDistributorProducts(),
     rows = products.map((s) => {
       const available = inv[s.sku]?.available || 0,
-        label =
-          available <= 0
-            ? status("本仓无现货，可下单", "amber")
-            : available <= s.lowStock
-              ? status("库存紧张", "amber")
-              : status("可下单", "green");
+        supply = distributorSupplyLabel(s,available),
+        label = status(supply, supply === "本仓无现货，可下单" || supply === "库存紧张" ? "amber" : "green");
       return [
         s.sku,
         skuProductCell(s),
@@ -2553,12 +2555,7 @@ function exportDistributorPriceList() {
     ];
   filteredDistributorProducts().forEach((s) => {
     const available = inv[s.sku]?.available || 0,
-      supply =
-        available <= 0
-          ? "本仓无现货，可下单"
-          : available <= s.lowStock
-            ? "库存紧张"
-            : "可下单";
+      supply = distributorSupplyLabel(s,available);
     rows.push([
       p.id,
       p.company,

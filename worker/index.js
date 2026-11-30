@@ -218,7 +218,7 @@ async function session(req, env) {
     const {expiresAt,...user}=regular;
     return retainSession(req,env,'sessions',token,tokenHash,expiresAt,user);
   }
-  const supplier=await env.DB.prepare("SELECT a.username,a.id AS supplierId,a.supplier_type AS supplierType,s.expires_at AS expiresAt FROM supplier_sessions s JOIN supplier_accounts a ON a.id=s.supplier_id WHERE s.token_hash=? AND s.expires_at>? AND a.status='正常'").bind(tokenHash,now).first();
+  const supplier=await env.DB.prepare("SELECT a.username,a.id AS supplierId,a.supplier_type AS supplierType,a.inventory_mode AS inventoryMode,s.expires_at AS expiresAt FROM supplier_sessions s JOIN supplier_accounts a ON a.id=s.supplier_id WHERE s.token_hash=? AND s.expires_at>? AND a.status='正常'").bind(tokenHash,now).first();
   if(!supplier)return null;
   const {expiresAt,...user}=supplier;return retainSession(req,env,'supplier_sessions',token,tokenHash,expiresAt,{...user,role:'supplier'});
 }
@@ -1017,10 +1017,11 @@ function publicState(state, u) {
   return out;
 }
 // Check the effective owner inside the same statement that publishes SKUs or accepts an order.
-const missingSkuOwnerSql = `SELECT json_extract(p.value,'$.sku') AS sku FROM json_each(?) p
-  WHERE NOT EXISTS (SELECT 1 FROM supplier_accounts a WHERE a.id=COALESCE(
+const skuOwnerIdSql = `COALESCE(
     (SELECT supplier_id FROM supplier_sku_bindings WHERE sku=json_extract(p.value,'$.sku')),
-    (SELECT supplier_id FROM supplier_categories WHERE category=json_extract(p.value,'$.category'))))`;
+    (SELECT supplier_id FROM supplier_categories WHERE category=json_extract(p.value,'$.category')))`;
+const missingSkuOwnerSql = `SELECT json_extract(p.value,'$.sku') AS sku FROM json_each(?) p
+  WHERE NOT EXISTS (SELECT 1 FROM supplier_accounts a WHERE a.id=${skuOwnerIdSql})`;
 function skuOwnerGuard(products) {
   const pairs=new Map(products.map(p=>[p.sku,p.category]));
   const args=pairs.size?[JSON.stringify(Array.from(pairs,([sku,category])=>({sku,category})))]:[];
@@ -1035,9 +1036,10 @@ async function buyerCatalogState(env,state,u) {
   const view=publicState(state,u);
   if(u.role!=='distributor'||!view.skus.length)return view;
   const guard=skuOwnerGuard(view.skus);
-  const rows=(await env.DB.prepare(missingSkuOwnerSql).bind(...guard.args).all()).results;
-  const missing=new Set(rows.map(p=>p.sku));
-  view.skus=view.skus.filter(p=>!missing.has(p.sku));
+  const rows=(await env.DB.prepare(`SELECT json_extract(p.value,'$.sku') AS sku,a.inventory_mode FROM json_each(?) p
+    JOIN supplier_accounts a ON a.id=${skuOwnerIdSql}`).bind(...guard.args).all()).results;
+  const modes=new Map(rows.map(p=>[p.sku,p.inventory_mode]));
+  view.skus=view.skus.filter(p=>modes.has(p.sku)).map(p=>modes.get(p.sku)==='external'?{...p,inventoryMode:'external',availableQty:null}:p);
   return view;
 }
 async function orderResponseState(env,state,u) {
@@ -4240,7 +4242,7 @@ async function api(req, env, url, ctx) {
           role: account.role,
           distributorId: account.distributorId || null,
           supplierId: account.supplierId || null,
-          ...(account.role === "supplier" ? {supplierType: account.supplierType} : {}),
+          ...(account.role === "supplier" ? {supplierType: account.supplierType,inventoryMode: account.inventoryMode} : {}),
         },
       },
       200,

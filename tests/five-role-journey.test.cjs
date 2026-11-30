@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { signIn, proof, runLocalSite } = require('./helpers/local-site.cjs');
 
-async function trade(origin, password,supplierType) {
+async function trade(origin, password,supplierType,externalInventory=false) {
   const [admin, ops, buyer, finance] = await Promise.all(
     ['admin','operations','distributor','finance'].map(name => signIn(origin, name, password)),
   );
@@ -14,8 +14,18 @@ async function trade(origin, password,supplierType) {
     {field:'assignedCategories', before:state.assignedCategories, after:[category]},
     {field:'customers', key:customer.id, before:[customer], after:[{...customer, category, categories:[category], visibleCategories:[category]}]},
   ], auditLogs:[]});
-  const {id:supplierId} = await admin('suppliers', {name:'测试供货商', username:'sup.flow', password, supplierType,categories:[category]});
-  const supplier = await signIn(origin, 'sup.flow', password);
+  const externalOnCreate=externalInventory && supplierType==='external';
+  const {id:supplierId} = await admin('suppliers', {name:'测试供货商', username:'sup.flow', password, supplierType,...(externalOnCreate?{inventoryMode:'external'}:{}),categories:[category]});
+  let supplier = await signIn(origin, 'sup.flow', password);
+  async function inventoryMode(mode){
+    const a=(await admin('suppliers')).accounts.find(a=>a.id===supplierId);
+    await ops('suppliers/'+supplierId+'/account',{version:a.version,inventoryMode:mode},403);
+    await admin('suppliers/'+supplierId+'/account',{version:a.version,inventoryMode:'invalid'},422);
+    await admin('suppliers/'+supplierId+'/account',{version:a.version,inventoryMode:mode});
+    await admin('suppliers/'+supplierId+'/account',{version:a.version,inventoryMode:a.inventoryMode},409);
+    supplier=await signIn(origin,'sup.flow',password);
+  }
+  assert.equal((await admin('suppliers')).accounts.find(a=>a.id===supplierId).inventoryMode,externalOnCreate?'external':'platform');
   await admin('supplier-settlements/terms', {supplierId, version:0, mode:'days', days:0});
   const dispatchOrigin=supplierType==='external'?'国外发货':'国内发货';
   const otherOrigin=dispatchOrigin==='国内发货'?'国外发货':'国内发货';
@@ -30,7 +40,7 @@ async function trade(origin, password,supplierType) {
   const {state:catalog} = await buyer('state');
   const product = catalog.skus.find(s => s.sku === sku);
   assert.equal(product.customerPrice, 15);
-  assert.equal(product.availableQty, 0);
+  assert.equal(product.availableQty, externalOnCreate?null:0);
   const quoteId = randomUUID(), requestId = randomUUID();
   await buyer('quote-history', {id:quoteId, kind:'quote', payload:{
     number:'Q-FLOW', date, validUntil:date, customer:'Test Buyer', seller:'Test Seller',
@@ -85,8 +95,16 @@ async function trade(origin, password,supplierType) {
   assert(!beforeShipping.available.some(r => r.orderNo === orderNo));
   const shipping={action:'ship',version:(await tasks())[0].version,carrier:'UPS',trackingNo:'TEST-FLOW-01'};
   await ops('supplier-tasks/'+task.id+'/action',shipping,403);
-  assert.match((await supplier('supplier-tasks/'+task.id+'/action',shipping,409)).error,/可用库存/);
-  assert.deepEqual((await follow()).shortages,[{sku,required:2,available:0,missing:2}]);
+  if(!externalOnCreate){
+    assert.match((await supplier('supplier-tasks/'+task.id+'/action',{...shipping,inventoryMode:'external'},409)).error,/可用库存/);
+    assert.deepEqual((await follow()).shortages,[{sku,required:2,available:0,missing:2}]);
+    if(externalInventory)await inventoryMode('external');
+  }
+  if(externalInventory){
+    assert.deepEqual((await follow()).shortages,[]);
+    assert.equal((await follow()).inventoryMode,'external');
+    await supplier('supplier-tasks/'+task.id+'/action',{...shipping,trackingNo:''},422);
+  }
   const updateTask = async (actor, fields) => actor('supplier-tasks/'+task.id+'/action', {
     version:(await tasks())[0].version, ...fields,
   });
@@ -96,7 +114,9 @@ async function trade(origin, password,supplierType) {
   await updateTask(ops, {action:'resume',note:'已联系补货'});
   assert.equal((await follow()).progress,'备货中');
   assert.equal((await follow()).exception,'');
-  await supplier('state/changes',{changes:[{field:'purchases',key:'OPEN',before:[],after:[{poNo:'OPEN',sku,qty:5,price:3,status:'已入库',currency:'USD',date}]}],auditLogs:[]});
+  if(!externalInventory)await supplier('state/changes',{changes:[{field:'purchases',key:'OPEN',before:[],after:[{poNo:'OPEN',sku,qty:5,price:3,status:'已入库',currency:'USD',date}]}],auditLogs:[]});
+  if(externalInventory && !externalOnCreate)await supplier('state/changes',{changes:[{field:'purchases',key:'OLD-STOCK',before:[],
+    after:[{poNo:'OLD-STOCK',sku,qty:1,price:4,status:'已入库',currency:'USD',date}]}],auditLogs:[]});
   assert.deepEqual((await follow()).shortages,[]);
   await supplier('supplier-tasks/' + task.id + '/action', {action:'ship', version:(await tasks())[0].version, carrier:'UPS', trackingNo:'TEST-FLOW-01'});
   const shipped = line(await buyer('state'));
@@ -104,9 +124,18 @@ async function trade(origin, password,supplierType) {
   assert.equal(shipped.fulfillmentStatus, '已发货');
   for(const actor of [ops,supplier]){
     const row=(await actor('suppliers/catalog')).products.find(p=>p.sku===sku);
-    assert.equal(row.availableQty,3,'Both SKU lists use available stock after shipping two of five units');
+    assert.equal(row.availableQty,externalInventory?null:3);
+    assert.equal(row.inventoryMode,externalInventory?'external':'platform');
   }
   assert.equal((await follow()).progress,'已发货');
+  if(externalInventory){
+    assert.equal((await buyer('state')).state.skus.find(s=>s.sku===sku).availableQty,null);
+    await supplier('supplier-tasks/'+task.id+'/action',shipping,409);
+    await inventoryMode('platform');
+    assert.equal((await tasks())[0].inventoryMode,'external','The first shipment retains its recorded mode');
+    const row=(await supplier('suppliers/catalog')).products.find(p=>p.sku===sku);
+    assert.equal(row.availableQty,externalOnCreate?0:1,'The external dispatch leaves the platform ledger intact');
+  }
   await updateTask(ops, {action:'return',note:'物流单号需更正'});
   assert.equal((await follow()).exception,'物流异常');
   assert.equal((await follow()).trackingNo,'TEST-FLOW-01');
@@ -120,9 +149,9 @@ async function trade(origin, password,supplierType) {
   assert.deepEqual([record.receivable,record.settled,record.remaining,record.productCost,record.logistics,record.totalCost,record.profit], [35,35,0,16,3,19,16]);
 
   const {available,stockCosts} = await supplier('supplier-settlements');
-  assert.deepEqual(stockCosts,{USD:600});
+  assert.deepEqual(stockCosts,externalInventory?{}:{USD:600});
   const issued=(await supplier('state')).state.orders.filter(x=>x.taskId===task.id);
-  assert.deepEqual(issued.map(x=>[x.qty,x.costCents]),[[2,600]]);
+  assert.deepEqual(issued.map(x=>[x.qty,x.costCents]),externalInventory?[]:[[2,600]]);
   const eligible = available.find(r => r.orderNo === orderNo);
   assert.equal(eligible.amount, 1900);
   await ops('suppliers/finance/'+task.id,{action:'pay',version:eligible.billVersion,reference:'RETIRED-ORDER-PAY'},403);
@@ -274,4 +303,6 @@ async function trade(origin, password,supplierType) {
   assert.notEqual(afterPause.fulfillmentSource, 'external', 'A disabled supplier cannot be the default route');
 }
 
-Promise.all(['external','self_operated'].map(type => runLocalSite((origin,password)=>trade(origin,password,type)))).then(() => console.log('PASS five authenticated roles: quote, purchase, releases, shipping, reconciliation and split settlement')).catch(e => {console.error(e); process.exitCode=1;});
+Promise.all(['external','self_operated'].map(async type=>{
+  for(const externalInventory of [false,true])await runLocalSite((origin,password)=>trade(origin,password,type,externalInventory));
+})).then(() => console.log('PASS five authenticated roles: quote, purchase, releases, shipping, reconciliation and split settlement')).catch(e => {console.error(e); process.exitCode=1;});
