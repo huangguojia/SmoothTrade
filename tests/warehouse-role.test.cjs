@@ -117,5 +117,9 @@ runLocalSite(async (origin,password,root)=>{
   assert.deepEqual((await external('state')).state.orders,[]);
   await admin('suppliers/'+account.id+'/account',{version:account.version,status:'停用'});
   await warehouse('state',undefined,401);
+  const disabled=(await admin('suppliers')).accounts.find(a=>a.id===account.id);
+  await admin('suppliers/'+account.id+'/account',{version:disabled.version,status:'正常'});
+  const restored=await signIn(origin,account.username,password);
+  assert.equal((await restored('session')).user.supplierId,account.id);
 }).then(()=>console.log('PASS self-operated warehouse access, stock receipt, replay, audit, deactivation and session migration'))
   .catch(err=>{console.error(err);process.exitCode=1;});

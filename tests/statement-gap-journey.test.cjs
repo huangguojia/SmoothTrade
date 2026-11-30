@@ -121,6 +121,12 @@ async function checkReplacement(finance,buyer,db) {
   await request('confirm',{orderNo:'R12-V',reviewId:other.requestId});
   rows=await book();
   await checkDrawers(trace(rows,0,0),true,3.75);
+  for (const [actor,api] of [['分销商',buyer],['财务',finance]]) {
+    view.db=(await api('state')).state;
+    const balance=view.availableOrderRefund(view.db.orders.filter(o=>o.orderNo===newSource));
+    assert.equal(balance,7.25);
+    console.log('ST08',actor,newSource,balance);
+  }
   assert(rows.every(r=>!['待核对','待对账'].includes(r.state)));
   assert.deepEqual(events().slice(0,prior.length),prior);
   assert.equal(events().length-prior.length,5);

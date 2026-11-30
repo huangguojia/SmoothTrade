@@ -20,6 +20,6 @@ const fs = require('fs'), assert = require('assert/strict');
   for (const k of Object.keys(WRITE_CONTRACTS)) assert.ok(paths.has(norm(k)), `幽灵 path: ${k}`);
 
   assert.equal(actions.size, 23, 'action 数量漂移，请复核契约表');
-  assert.equal(paths.size, 13, 'path 数量漂移，请复核契约表');
+  assert.equal(paths.size, 14, 'path 数量漂移，请复核契约表');
   console.log(`PASS api contracts: ${actions.size} actions, ${paths.size} paths, no orphans`);
 })().catch(e => { console.error(e); process.exitCode = 1; });

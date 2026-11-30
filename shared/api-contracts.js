@@ -4,6 +4,7 @@ export const WRITE_CONTRACTS = {
   '/api/login':                  { method:'POST', roles:['*'], effect:'session' },
   '/api/logout':                 { method:'POST', roles:['*'], effect:'session' },
   '/api/change-password':        { method:'POST', roles:['*'], effect:'account' },
+  '/api/account/contact':        { method:'POST', roles:['distributor'], effect:'customer', versioned:true },
   '/api/customers':              { method:'POST', roles:['admin'], effect:'customer' },
   '/api/state':                  { method:'PUT',  roles:['*'], effect:'state', versioned:true },
   '/api/state/changes':          { method:'POST', roles:['*'], effect:'state', versioned:true },

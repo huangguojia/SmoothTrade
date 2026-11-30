@@ -93,6 +93,16 @@ async function run(origin, password) {
       }
     }
     await page.setViewportSize({width:1366,height:768});
+    await navigate(page,'账户资料');
+    await loc('[data-edit-contact]').click();
+    await loc('#contact-form [name=contact]').fill('buyer-uat@example.test');
+    await loc('#contact-form [name=phone]').fill('010-0101');
+    await loc('#contact-form button').click();
+    await loc('.profile-card').getByText('buyer-uat@example.test').waitFor();
+    await page.reload();
+    await navigate(page,'账户资料');
+    assert((await loc('.profile-card').innerText()).includes('010-0101'));
+    console.log('AD07 账户资料刷新后保留联系方式');
     await navigate(page, '创建与导入订单');
     const template = page.waitForEvent('download');
     await loc('[data-template="distorder"]').click();
@@ -224,6 +234,31 @@ async function run(origin, password) {
     assert(uploaded.ok(), JSON.stringify(importedExcel));
     const excelOrder = await site.read(importedExcel.orderNos[0]);
     assert.deepEqual([excelOrder.referenceNo,excelOrder.sku,excelOrder.qty], ['UI-XLSX',site.sku,2]);
+    await navigate(page,'创建与导入订单');
+    await page.evaluate(()=>{window.XLSX=undefined;});
+    const quoted=['分销商订单号,订单日期,收件人,地址-1,城市名称,省/州,邮编,国家/地区,是否代收,SKU1,数量1',
+      ['00017',site.date,'"Buyer, Inc."','"Suite 1, 10 Test St"','City','MA','02101','US','否',site.sku,1].join(',')].join('\r\n');
+    const [post]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/orders/actions/import')),
+      loc('#file-distorder').setInputFiles({name:'quoted.csv',mimeType:'text/csv',buffer:Buffer.from(quoted)})]);
+    const body=await post.json();
+    assert(post.ok(),body.error);
+    const persisted=await site.read(body.orderNos[0]);
+    assert.deepEqual([persisted.referenceNo,persisted.recipientName,persisted.address1,persisted.postalCode],
+      ['00017','Buyer, Inc.','Suite 1, 10 Test St','02101']);
+    console.log('UX05 CSV 回读',JSON.stringify([persisted.referenceNo,persisted.recipientName,persisted.address1,persisted.postalCode]));
+    for (const [name, csv, reason] of [
+      ['repeat.csv', quoted, /已存在/],
+      ['invalid.csv', quoted.replace('00017','00018').replace(site.sku+',1','MISSING-SKU,1'), /SKU 不存在/],
+    ]) {
+      await navigate(page,'创建与导入订单');
+      const [rejected]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/orders/actions/import')),
+        loc('#file-distorder').setInputFiles({name,mimeType:'text/csv',buffer:Buffer.from(csv)})]);
+      const failure=await rejected.json();
+      assert.equal(rejected.ok(),false);
+      assert.match(failure.error,reason);
+      assert.equal((await site.read(body.orderNos[0])).referenceNo,'00017');
+      console.log('OR03',name,failure.error);
+    }
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

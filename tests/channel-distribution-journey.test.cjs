@@ -15,30 +15,37 @@ async function journey(origin,password,root,onReady){
   const c=await signIn(origin,'channel.sibling',password);
   async function attach(account){
     await post(a,'propose',{account});
-    const request=(await ops('channels')).requests.find(r=>r.account===account);
+    const request=(await ops('channels')).requests.find(r=>r.account===account && r.status==='待运营审核');
     await post(a,'approve_link',{id:request.id},403);
     await post(ops,'approve_link',{id:request.id});
     const pending=await signIn(origin,account,password);
     assert.equal((await pending('state')).state.skus.length,0);
     await post(admin,'activate',{id:request.id});
   }
+  await post(a,'propose',{account:child.account});
+  const rejectedLink=(await ops('channels')).requests.find(r=>r.account===child.account);
+  await post(ops,'reject_link',{id:rejectedLink.id,reason:'补齐渠道资料'});
+  assert.equal((await a('channels')).requests.find(r=>r.id===rejectedLink.id).decision,'补齐渠道资料');
   await attach(child.account);await attach(sibling.account);
+  await post(a,'propose',{account:child.account},409);
   await post(b,'propose',{account:parent.account},403);
   assert.equal((await b('state')).state.skus.length,0);
   const price=(scope,key,add)=>post(a,'price',{childId:child.id,scope,key,add,currency:'USD'});
   for(const category of categories) await price('category',category,2);
+  await price('sku','CH-B',0);
+  assert.equal((await b('state')).state.skus.find(s=>s.sku==='CH-B').customerPrice,10);
   await price('sku','CH-B',3);
   assert.deepEqual((await b('state')).state.skus.map(s=>s.customerPrice),[12,13]);
   await price('sku','CH-B',2);
   assert.equal((await c('state')).state.skus.length,0);
   await vendors[0].api('channels',undefined,403);
   const day=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'});
-  async function purchase(ref,items,amount){
-    const requestId=randomUUID(),file=await b('order-draft-proof',proof(ref,requestId));
+  async function purchase(ref,items,amount,buyer=b){
+    const requestId=randomUUID(),file=await buyer('order-draft-proof',proof(ref,requestId));
     const input={requestId,order:{referenceNo:ref,date:day,recipientName:'Private Recipient',address1:'Secret Address',city:'City',state:'CA',postalCode:'90001',country:'US',cod:false,items},
       payment:{amount,method:'Bank Transfer',reference:ref,proof:file,proofs:[file]}};
-    const {orderNos}=await b('orders/actions/create',input);
-    const retry=await b('orders/actions/create',input);
+    const {orderNos}=await buyer('orders/actions/create',input);
+    const retry=await buyer('orders/actions/create',input);
     assert.deepEqual(retry.orderNos,orderNos);
     return orderNos[0];
   }
@@ -60,7 +67,7 @@ async function journey(origin,password,root,onReady){
   assert.equal((await ops('state')).state.channelParents[first],parent.name);
   const sample=await order(b,first);
   await b('state/changes',{changes:[{field:'orders',key:first,before:sample,after:sample}],auditLogs:[]},403);
-  async function reviewAndShip(no,ref,amount,fees,units){
+  async function reviewAndShip(no,ref,amount,fees,units,channelOrder=true){
     const path='orders/'+no+'/actions/';
     const use=vendors.filter(v=>Object.hasOwn(units,v.sku));
     await ops(path+'review_order',{approved:true,operation:fees,logistics:0,confirmPayment:false,source:'supplier',assignments:use.map(v=>({sku:v.sku,supplierId:v.id,origin:'国内发货'}))});
@@ -72,6 +79,7 @@ async function journey(origin,password,root,onReady){
       assert.equal(bill.total_cents,units[v.sku]*v.unit*100);
       await v.api('supplier-tasks/'+task.id+'/action',{action:'ship',carrier:'UPS',trackingNo:ref+v.sku,version:task.version});
       const shipped=await snap(a,no);
+      if(!channelOrder){assert.equal(shipped,undefined);continue;}
       assert.equal(shipped.available,0);
       assert.equal(shipped.fulfillmentStatus,v===use.at(-1)?'已发货':'部分发货');
     }
@@ -157,6 +165,14 @@ async function journey(origin,password,root,onReady){
       assert.equal(db.prepare('SELECT COUNT(*) AS n FROM audit_events WHERE detail=?').get(id).n,1);
     }
   } finally {db.close();}
+  const sku='CH-B';
+  const own=await purchase('PARENT-OWN',[{sku,qty:1}],10,a);
+  await reviewAndShip(own,'PARENT-OWN',10,0,{[sku]:1},false);
+  assert.equal((await order(a,own))[0].fulfillmentStatus,'已签收');
+  assert.equal((await order(a,own))[0].salePrice,10);
+  assert.deepEqual(await order(b,own),[]);
+  assert.equal(await snap(finance,own),undefined);
+  console.log('OR11 一级自购独立签收',own,'采购额', (await order(a,own))[0].salePrice);
   if(onReady) await onReady({origin,password,first,parent,child});
 }
 module.exports={journey};

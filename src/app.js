@@ -3417,7 +3417,31 @@ function statementBalanceSummaries(endpoints,rows) {
 }
 function distributorAccountPage() {
   const p = distributorProfile();
-  return `${distributorHeader("账户资料", "账户权限和专属价格由管理员维护；密码通过安全重置流程修改。")}<div class="account-grid"><section class="profile-card"><div class="profile-avatar">${p.company.slice(0, 1)}</div><h3>${esc(p.company)}</h3><p>${esc(p.id)} · ${status(p.status, "green")}</p><dl><div><dt>登录账号</dt><dd>${esc(p.account)}</dd></div><div><dt>联系邮箱</dt><dd>${esc(p.contact)}</dd></div><div><dt>联系电话</dt><dd>${esc(p.phone)}</dd></div><div><dt>默认付款方式</dt><dd>${esc(p.defaultPayment)}</dd></div><div><dt>默认发货方式</dt><dd>${esc(p.defaultShipping)}</dd></div></dl><button class="primary-button" data-reset-password="1">申请重置密码</button></section><section class="panel account-permissions"><div class="panel-head"><div><span class="eyebrow">ACCOUNT PERMISSIONS</span><h3>账户权限</h3></div></div><div class="permission-list"><div><span>可见品类</span><strong>${(p.visibleCategories || []).join(" / ")}</strong></div><div><span>允许创建订单</span>${status("是", "green")}</div><div><span>允许代收货款</span>${status(p.allowCod ? "是" : "否", p.allowCod ? "green" : "red")}</div><div><span>单笔代收额度</span><strong>${money(p.codLimit)}</strong></div><div><span>查看采购成本</span>${status("否", "red")}</div><div><span>查看公司利润</span>${status("否", "red")}</div><div><span>风险状态</span><strong>${esc(p.riskNote)}</strong></div></div></section></div>`;
+  return `${distributorHeader("账户资料", "账户权限和专属价格由管理员维护；密码通过安全重置流程修改。")}<div class="account-grid"><section class="profile-card"><div class="profile-avatar">${p.company.slice(0, 1)}</div><h3>${esc(p.company)}</h3><p>${esc(p.id)} · ${status(p.status, "green")}</p><dl><div><dt>登录账号</dt><dd>${esc(p.account)}</dd></div><div><dt>联系方式</dt><dd>${esc(p.contact)}</dd></div><div><dt>联系电话</dt><dd>${esc(p.phone)}</dd></div><div><dt>默认付款方式</dt><dd>${esc(p.defaultPayment)}</dd></div><div><dt>默认发货方式</dt><dd>${esc(p.defaultShipping)}</dd></div></dl><button class="action-button" data-edit-contact>编辑联系方式</button><button class="primary-button" data-reset-password="1">申请重置密码</button></section><section class="panel account-permissions"><div class="panel-head"><div><span class="eyebrow">ACCOUNT PERMISSIONS</span><h3>账户权限</h3></div></div><div class="permission-list"><div><span>可见品类</span><strong>${(p.visibleCategories || []).join(" / ")}</strong></div><div><span>允许创建订单</span>${status("是", "green")}</div><div><span>允许代收货款</span>${status(p.allowCod ? "是" : "否", p.allowCod ? "green" : "red")}</div><div><span>单笔代收额度</span><strong>${money(p.codLimit)}</strong></div><div><span>查看采购成本</span>${status("否", "red")}</div><div><span>查看公司利润</span>${status("否", "red")}</div><div><span>风险状态</span><strong>${esc(p.riskNote)}</strong></div></div></section></div>`;
+}
+function editDistributorContact() {
+  const original = stateSaveBase.customers.find(c => c.id === sessionUser.distributorId);
+  const expected = {contact: original.contact || '', phone: original.phone || ''};
+  showDrawer('账户资料','编辑联系方式',
+    '<form id="contact-form"><label>联系方式<input name="contact" maxlength="160" value="'+esc(expected.contact)+'"></label>'+
+    '<label>联系电话<input name="phone" maxlength="50" value="'+esc(expected.phone)+'"></label>'+
+    '<button class="approve" type="submit">保存联系方式</button></form>');
+  const form = byId('contact-form');
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const button = form.querySelector('button');
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const response = await fetch('/api/account/contact', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({contact:form.elements.contact.value, phone:form.elements.phone.value, expected})});
+      const result = await response.json();
+      if (!response.ok) throw Error(result.error);
+      await hydrateState();
+      closeDrawer(); renderRole('distributor',6); toast('联系方式已保存');
+    } catch (error) { toast(error.message); }
+    finally { button.disabled = false; }
+  });
 }
 function financeHeader(title, desc, actions = "") {
   const customers = ["ALL", ...db.customers.map((c) => c.name)],
@@ -3755,7 +3779,7 @@ function financePurchasePage() {
 function financeProfitPage() {
   const records=financialRows(financeGroups()).filter(r=>r.costRecognized);
   const rows=records.map(r=>[r.orderNo,r.distributor,money(r.receivable),money(r.remaining),r.incomplete ? "待核对" : money(r.productCost),money(r.logistics),money(r.fees),money(r.channelExpense||0),money(r.afterSaleRefund||0),r.incomplete ? "待核对" : money(r.profit),r.issues.length ? esc(r.issues.join("；")) : "已核对"]);
-  return `${financeHeader("利润报表", "仅已付款并完成结算的订单计入成本及利润；未付款订单保留应收。", "<button class='primary-button' data-export-finance='profit'>⇩ 导出利润报表</button>")}${panel("订单利润明细", `${rows.length} 个已付款订单`, table(["订单号","分销商","总应收","剩余应收","采购成本","物流成本","手续费成本","渠道净差价","已登记售后退款","预计利润","成本来源检查"],rows))}`;
+  return `${financeHeader("利润报表", "仅已付款并完成结算的订单计入成本及利润；未付款订单保留应收。", "<button class='action-button' data-finance-attribution>渠道与复购</button><button class='primary-button' data-export-finance='profit'>⇩ 导出利润报表</button>")}${panel("订单利润明细", `${rows.length} 个已付款订单`, table(["订单号","分销商","总应收","剩余应收","采购成本","物流成本","手续费成本","渠道净差价","已登记售后退款","预计利润","成本来源检查"],rows))}`;
 }
 function financeAuditPage() {
   const exceptions = financeGroups(
@@ -3812,6 +3836,41 @@ async function financeReviewRefund(orderNo) {
   if (!(await persistOrderAction(orderNo, "finance_refund"))) return;
   toast("返款记录已完成财务复核");
   renderRole("finance", currentPage);
+}
+async function openFinanceAttribution() {
+  const q=new URLSearchParams();
+  if(dateMode!=='all'){q.set('from',dateStart);q.set('to',dateEnd);}
+  if(currentCustomer!=='ALL')q.set('distributor',currentCustomer);
+  if(currentCategory!=='ALL')q.set('category',currentCategory);
+  showDrawer('利润报表','渠道与复购','<div id="channel-attribution">正在读取…</div>');
+  const host=byId('channel-attribution');
+  try {
+    const response=await fetch('/api/reports/attribution?'+q);
+    const report=await response.json();
+    if(!response.ok)throw Error(report.error);
+    if(!host.isConnected)return;
+    host.innerHTML='<label>渠道<select id="attribution-channel"><option value="">全部渠道</option>'+
+      report.buckets.map((b,i)=>'<option value="'+i+'">'+esc(b.channel)+'</option>').join('')+
+      '</select></label><p data-repeat></p><div data-attribution-rows></div><button class="action-button" data-download-attribution>导出当前结果</button><details><summary>查看原订单</summary><div data-attribution-orders></div></details>';
+    const select=host.querySelector('select'), headers=['渠道','订单数','应收 (USD)','利润 (USD)','可识别客户','复购客户'];
+    const buckets=()=>select.value===''?report.buckets:[report.buckets[Number(select.value)]];
+    const rows=()=>buckets().map(b=>[b.channel,b.orders,b.receivableCents/100,b.profitCents/100,b.identifiedClients,b.repeatClients]);
+    function render(){
+      const scope=select.value===''?report:buckets()[0];
+      const rate=scope.identifiedClients?scope.repeatClients/scope.identifiedClients:0;
+      host.querySelector('[data-repeat]').textContent='复购率 '+(rate*100).toFixed(2)+'% · '+scope.repeatClients+' / '+scope.identifiedClients+' 位可识别客户';
+      host.querySelector('[data-attribution-rows]').innerHTML=table(headers,rows().map(r=>['<span>'+esc(r[0])+'</span>',...r.slice(1)]));
+      host.querySelector('[data-attribution-orders]').innerHTML=buckets().flatMap(b=>b.orderNos)
+        .map(no=>'<button class="action-button secondary" data-order-detail="'+esc(no)+'">'+esc(no)+'</button>').join(' ');
+    }
+    select.addEventListener('change',render);
+    host.querySelector('[data-attribution-orders]').addEventListener('click',event=>{
+      const button=event.target.closest('[data-order-detail]');
+      if(button)openOrderDetail(button.dataset.orderDetail);
+    });
+    host.querySelector('[data-download-attribution]').onclick=()=>download('ProfitFlow_渠道与复购.csv',[headers,...rows()]);
+    render();
+  } catch(error){host.textContent=error.message;}
 }
 function exportFinance(type) {
   if (!["cod","purchases"].includes(type)) {
@@ -4667,21 +4726,7 @@ function matrixToRows(matrix, type) {
 async function readRows(file, type) {
   let matrix;
   if (file.name.toLowerCase().endsWith(".csv")) {
-    const text = await file.text();
-    if (window.XLSX) {
-      const wb = XLSX.read(text, { type: "string" });
-      matrix = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {
-        header: 1,
-        defval: "",
-      });
-    } else
-      matrix = text
-        .split(/\r?\n/)
-        .map((line) =>
-          line
-            .split(",")
-            .map((v) => v.trim().replace(/^"|"$/g, "").replace(/""/g, '"')),
-        );
+    matrix = skuCsvMatrix(await file.text());
   } else {
     if (!window.XLSX) throw Error("Excel 组件加载失败，请改用 CSV 模板");
     const data = await file.arrayBuffer(),
@@ -5363,6 +5408,7 @@ const templates = {
 templates.distorder = templates.order;
 function download(name, rows) {
   const safe = (v) => {
+      if (typeof v === "number" && Number.isFinite(v)) return String(v);
       const text = String(v ?? "");
       return /^[=+\-@]/.test(text) ? `'${text}` : text;
     },
@@ -5685,12 +5731,11 @@ function openDeleteSkus(codes) {
     unique.length === 1
       ? `删除 SKU · ${unique[0]}`
       : `批量删除 ${unique.length} 个 SKU`,
-    `<div class="drawer-section"><p class="drawer-help">删除只适用于尚未产生采购和订单记录的 SKU。已产生业务记录的 SKU 必须保留，以保证库存和财务账可追溯。</p>${checks.map((x) => `<div class="detail-row"><span>${esc(x.code)}</span><strong>${x.blocked ? `不可删除 · 采购 ${x.purchases} / 订单 ${x.orders}` : "可以删除"}</strong></div>`).join("")}</div>${blocked.length ? `<div class="validation-alert">${blocked.length} 个 SKU 已被业务记录引用，请取消选择后重试。</div>` : `<label>删除原因<textarea id="delete-sku-reason" placeholder="必填"></textarea><div class="drawer-actions one"><button class="reject" data-confirm-delete-skus="${esc(unique.join(","))}">确认删除</button></div>`}`,
+    `<div class="drawer-section"><p class="drawer-help">删除只适用于尚未产生采购和订单记录的 SKU。已产生业务记录的 SKU 必须保留，以保证库存和财务账可追溯。</p>${checks.map((x) => `<div class="detail-row"><span>${esc(x.code)}</span><strong>${x.blocked ? `不可删除 · 采购 ${x.purchases} / 订单 ${x.orders}` : "可以删除"}</strong></div>`).join("")}</div>${blocked.length ? `<div class="validation-alert">${blocked.length} 个 SKU 已被业务记录引用，请取消选择后重试。</div>` : `<label>删除原因<textarea id="delete-sku-reason" placeholder="必填"></textarea></label><div class="drawer-actions one"><button class="reject" data-confirm-delete-skus="${esc(JSON.stringify(unique))}">确认删除</button></div>`}`,
   );
 }
-function deleteSkus(codes) {
-  const list = codes.split(",").filter(Boolean),
-    reason = byId("delete-sku-reason")?.value.trim() || "";
+function deleteSkus(list) {
+  const reason = byId("delete-sku-reason")?.value.trim() || "";
   if (!reason) return toast("请填写删除原因");
   const blocked = list.find((code) => skuDeleteBlock(code).blocked);
   if (blocked) return toast(`SKU ${blocked} 已被业务记录引用，不能删除`);
@@ -6911,6 +6956,7 @@ byId("workspace-content").addEventListener("click", (e) => {
   const review = e.target.closest("[data-review-refund-finance]");
   if (review) return financeReviewRefund(review.dataset.reviewRefundFinance);
   const report = e.target.closest("[data-export-finance]");
+  if (e.target.closest("[data-finance-attribution]")) return openFinanceAttribution();
   if (report) return exportFinance(report.dataset.exportFinance);
 });
 byId("action-drawer").addEventListener("click",async e=>{
@@ -6953,6 +6999,7 @@ byId("workspace-content").addEventListener("change", (e) => {
   }
 });
 byId("workspace-content").addEventListener("click", async (e) => {
+  if (currentRole === "distributor" && e.target.closest("[data-edit-contact]")) return editDistributorContact();
   if (currentRole !== "admin") return;
   const add = e.target.closest("[data-new-system-user]");
   if (add) return openNewSystemUser();
@@ -7066,7 +7113,7 @@ byId("action-drawer").addEventListener("click", (e) => {
   const saveNew = e.target.closest("[data-save-new-skus]");
   if (saveNew) return saveNewSkus(saveNew.dataset.saveNewSkus);
   const remove = e.target.closest("[data-confirm-delete-skus]");
-  if (remove) return deleteSkus(remove.dataset.confirmDeleteSkus);
+  if (remove) return deleteSkus(JSON.parse(remove.dataset.confirmDeleteSkus));
 });
 byId("change-password-button").addEventListener("click", openChangePassword);
 byId("action-drawer").addEventListener("input", (e) => {

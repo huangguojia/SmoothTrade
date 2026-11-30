@@ -75,7 +75,7 @@ function attributionKey(recipient, country, postal) {
 }
 // 按 channel 聚合：订单数/应收/利润（直接读财务账本，不重算口径）/复购率。
 // allowedSkus 非空时为 operations 品类过滤：订单所有行的 SKU 都必须可见。
-function aggregateAttribution(headers, records, allowedSkus) {
+function aggregateAttribution(headers, records, allowedSkus, filters={}) {
   const profitByOrder = new Map(), recvByOrder = new Map();
   for (const r of records || []) {
     if (!r.eligible) continue;
@@ -84,17 +84,21 @@ function aggregateAttribution(headers, records, allowedSkus) {
   }
   const buckets = new Map(), clientOrders = new Map();
   for (const h of headers || []) {
+    if ((filters.from && !(h.order_date >= filters.from)) || (filters.to && !(h.order_date <= filters.to)) ||
+        (filters.distributor && h.distributor !== filters.distributor)) continue;
     let lines = [];
     try { lines = JSON.parse(h.lines_snapshot || "[]"); } catch { lines = []; }
-    if (allowedSkus && lines.length && !lines.every(l => allowedSkus.has(l.sku))) continue;
+    if (allowedSkus && (!lines.length || !lines.every(l => allowedSkus.has(l.sku)))) continue;
+    if (filters.categorySkus && !lines.some(l=>filters.categorySkus.has(l.sku))) continue;
     const ch = h.channel || ATTR_UNATTRIBUTED;
-    if (!buckets.has(ch)) buckets.set(ch, { channel: ch, orders: 0, receivableCents: 0, profitCents: 0, clients: new Set(), campaigns: new Map() });
+    if (!buckets.has(ch)) buckets.set(ch, { channel: ch, orders: 0, receivableCents: 0, profitCents: 0, orderNos: [], clients: new Map(), campaigns: new Map() });
     const b = buckets.get(ch);
     b.orders++;
+    b.orderNos.push(h.order_no);
     b.receivableCents += recvByOrder.get(h.order_no) || 0;
     b.profitCents += profitByOrder.get(h.order_no) || 0;
     if (h.end_client_key) {
-      b.clients.add(h.end_client_key);
+      b.clients.set(h.end_client_key,(b.clients.get(h.end_client_key)||0)+1);
       clientOrders.set(h.end_client_key, (clientOrders.get(h.end_client_key) || 0) + 1);
     }
     if (h.channel_campaign) b.campaigns.set(h.channel_campaign, (b.campaigns.get(h.channel_campaign) || 0) + 1);
@@ -102,9 +106,10 @@ function aggregateAttribution(headers, records, allowedSkus) {
   const totalRepeat = [...clientOrders.values()].filter(n => n > 1).length;
   const totalClients = clientOrders.size;
   const result = [...buckets.values()].map(b => ({
-    channel: b.channel, orders: b.orders,
+    channel: b.channel, orders: b.orders, orderNos: b.orderNos,
     receivableCents: b.receivableCents, profitCents: b.profitCents,
     identifiedClients: b.clients.size,
+    repeatClients: [...b.clients.values()].filter(n=>n>1).length,
     campaigns: [...b.campaigns.entries()].map(([name, count]) => ({ name, count })),
   })).sort((a, b) => b.orders - a.orders);
   return { buckets: result, repeatClients: totalRepeat, identifiedClients: totalClients, repeatRate: totalClients ? totalRepeat / totalClients : 0 };
@@ -4293,6 +4298,30 @@ async function api(req, env, url, ctx) {
   }
   const u = await session(req, env);
   if (!u) return json({ error: "登录已失效" }, 401);
+  if (url.pathname === "/api/account/contact" && req.method === "POST") {
+    if (u.role !== 'distributor') return json({error:'仅分销商可更新本人联系方式'},403);
+    const body = await req.json().catch(() => null);
+    const fields = ['contact', 'phone'];
+    if (!body?.expected || fields.some(k => typeof body[k] !== 'string' || typeof body.expected[k] !== 'string') ||
+        body.contact.length > 160 || body.phone.length > 50)
+      return json({error:'请核对联系方式与电话号码'},422);
+    const row = await env.DB.prepare('SELECT payload,version FROM business_state WHERE id=1').first();
+    const state = JSON.parse(row.payload);
+    const customer = state.customers.find(c => c.id === u.distributorId);
+    if (!customer) return json({error:'账号不存在'},404);
+    if (fields.every(k => (customer[k] || '') === body[k].trim())) return json({ok:true});
+    if (fields.some(k => (customer[k] || '') !== body.expected[k]))
+      return json({error:'联系方式已变更，请刷新核对'},409);
+    for (const k of fields) customer[k] = body[k].trim();
+    const now = new Date().toISOString(), writer = u.username + ':contact:' + crypto.randomUUID();
+    const [saved] = await env.DB.batch([
+      env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?')
+        .bind(JSON.stringify(state),now,writer,row.version),
+      env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)')
+        .bind(now,u.username,u.role,'更新联系资料',customer.id,'分销商本人更新',row.version+1,writer)
+    ]);
+    return saved.meta.changes ? json({ok:true}) : json({error:'资料已更新，请刷新核对'},409);
+  }
   if (url.pathname==='/api/channels') return channelApi(req,env,u);
   if (url.pathname==='/api/finance/statement-review' && req.method==='POST') return statementReviewApi(req,env,u);
   if (url.pathname === '/api/fx/order') return orderFxApi(req, env, u, url);
@@ -4740,10 +4769,14 @@ async function api(req, env, url, ctx) {
     const allowedSkus=u.role==="operations"
       ? new Set((state.skus||[]).filter(s=>(u.categories||state.assignedCategories||[]).includes(s.category)).map(s=>s.sku))
       : null;
-    const headers=await env.DB.prepare("SELECT order_no,channel,channel_campaign,end_client_key,lines_snapshot FROM order_headers").all();
+    const category=url.searchParams.get('category');
+    const filters={from:url.searchParams.get('from'),to:url.searchParams.get('to'),distributor:url.searchParams.get('distributor'),
+      categorySkus:category ? new Set((state.skus||[]).filter(s=>s.category===category).map(s=>s.sku)) : null};
+    await syncFinancialRecords(env,row,state);
+    const headers=await env.DB.prepare("SELECT order_no,order_date,distributor,channel,channel_campaign,end_client_key,lines_snapshot FROM order_headers").all();
     const recs=await env.DB.prepare("SELECT order_no,receivable_cents,profit_cents,eligible FROM financial_order_records").all();
     return json({sourceVersion:row?.version||0,ruleVersion:FinancialReporting.ruleVersion,
-      ...aggregateAttribution(headers.results||[],recs.results||[],allowedSkus)});
+      ...aggregateAttribution(headers.results||[],recs.results||[],allowedSkus,filters)});
   }
   if (url.pathname === "/api/state" && req.method === "GET") {
     let row = await env.DB.prepare(

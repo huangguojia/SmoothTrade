@@ -51,6 +51,13 @@ const H = (o) => ({ lines_snapshot: '[]', ...o });
   const filtered = aggregateAttribution(headers, records, new Set(['S1']));
   assert.equal(filtered.buckets.some(b => b.channel === 'tiktok'), false, '品类外订单应被过滤');
   assert.equal(filtered.buckets.find(b => b.channel === 'instagram').orders, 2);
+  const dated = headers.map((h,i)=>({...h,order_date:i<2?'2026-11-30':'2026-12-01',distributor:i===1?'Beta':'Alpha'}));
+  const scoped = aggregateAttribution(dated,records,null,{from:'2026-11-01',to:'2026-11-30',distributor:'Beta',categorySkus:new Set(['S1'])});
+  assert.deepEqual(Array.from(scoped.buckets[0].orderNos),['A2']);
+  assert.deepEqual([scoped.buckets[0].receivableCents,scoped.buckets[0].profitCents,scoped.repeatClients],[5000,1500,0]);
+  assert.equal(aggregateAttribution(dated,records,null,{categorySkus:new Set(['UNKNOWN'])}).buckets.length,0);
+  const missingItems = H({order_no:'LEGACY',distributor:'Alpha'});
+  assert.equal(aggregateAttribution([...dated,missingItems],records,new Set(['S1']),{distributor:'Alpha'}).buckets.some(b=>b.orderNos.includes('LEGACY')),false);
 
   console.log('PASS attribution normalization, aggregation, repeat rate and SKU scoping');
 })().catch(e => { console.error(e); process.exitCode = 1; });

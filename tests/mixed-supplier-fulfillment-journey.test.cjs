@@ -87,6 +87,11 @@ async function run(origin,password){
   await checkStock(0,false);
   await send(external,'EXT-PARCEL');
   await progress('待接单','已发货',true);
+  const extIssues=(await external.api('state')).state.orders.filter(o=>o.taskId===external.task);
+  const stockView=async()=>(await ops('suppliers/catalog')).products.find(p=>p.sku===platform.sku).availableQty;
+  const afterExternal=await stockView();
+  assert.equal(afterExternal,0);
+  console.log('FL01',orderNo,JSON.stringify([extIssues.reduce((n,o)=>n+o.qty,0),afterExternal]));
   for(const actor of [ops,buyer]){
     const lines=await orderLines(actor);
     assert.equal(lines.length,2);
@@ -103,14 +108,32 @@ async function run(origin,password){
     after:[{poNo:'STOCK-5',date,sku:platform.sku,qty:5,price:5,currency:'USD',status:'已入库'}]}],auditLogs:[]});
   await progress('待接单','已发货',false);
   await checkStock(5,false);
+  const beforePlatform=await stockView();
   await send(platform,'PLAT-PARCEL');
   await progress('已发货','已发货',false);
   await checkStock(2,true);
+  const ownIssues=(await platform.api('state')).state.orders.filter(o=>o.taskId===platform.task);
+  const delta=beforePlatform-await stockView();
+  assert.equal(delta,3);
+  console.log('FL02',orderNo,JSON.stringify([ownIssues.reduce((n,o)=>n+o.qty,0),delta]));
   await checkBeforeReceipt();
   for(const v of vendors){
     const o=(await orderLines(ops)).find(o=>o.sku===v.sku);
     assert.deepEqual([o.fulfillmentStatus,o.trackingNo],['已发货',v===platform?'PLAT-PARCEL':'EXT-PARCEL']);
   }
+  const platformTask=async()=>(await platform.api('supplier-tasks')).tasks.find(t=>t.id===platform.task);
+  const changeTracking='supplier-tasks/'+platform.task+'/action';
+  await platform.api(changeTracking,{action:'exception',version:(await platformTask()).version,note:'原运单有误'});
+  const correction={action:'ship',version:(await platformTask()).version,carrier:'UPS',trackingNo:'PLAT-CORRECTED'};
+  await ops(changeTracking,correction);
+  await ops(changeTracking,correction,409);
+  await checkStock(2,true);
+  for(const v of vendors){
+    const line=(await orderLines(buyer)).find(o=>o.sku===v.sku);
+    assert.equal(line.trackingNo,v===platform?'PLAT-CORRECTED':'EXT-PARCEL');
+    assert.equal((await v.api('suppliers/finance')).records[0].bill.total_cents,v.due);
+  }
+  console.log('FL04',orderNo,'买方运单 PLAT-CORRECTED / EXT-PARCEL，平台期末库存 2，两家应付保持原额');
   await ops(action+'delivery',{});
   await progress('已签收','已签收',false);
   assert((await orderLines(buyer)).every(o=>o.fulfillmentStatus==='已签收' && o.deliveredAt));

@@ -325,6 +325,13 @@ async function accept(origin,password,receiptScenario){
     check('二级提交订单',[row['系统订单号'],row['分销商订单号'],row['审核状态'],row['付款状态']],[no,'UAT-39','待运营审核','审核中']);
     await go(a,'我的订单');assert.equal(await a.locator('#dist-order-results tbody tr').filter({hasText:no}).count(),0);
     await reviewOrder(ops,no,vendors,39,'UAT-B-PAY');
+    for (const [role,page] of [['二级分销商',b],['运营',ops],['财务',finance]]) {
+      const paid=await page.evaluate(async number=>{
+        const {state}=await (await fetch('/api/state')).json();
+        return state.orders.find(o=>o.orderNo===number).paidAmount;
+      },no);
+      check(role+' 核实实付 '+no,paid,39);
+    }
     await go(b,'我的订单');assert.match(await orderRow.innerText(),/已付款/);
     const pending=[36,6,0,6,0,0,'待满足结算条件'];
     await earnings(a,'一级',no,'审核后',['待发货',...pending]);
@@ -382,6 +389,13 @@ async function accept(origin,password,receiptScenario){
     await go(finance,'利润报表');const fin=await readRow(panel(finance,'订单利润明细'),no);
     const cols=['总应收','剩余应收','采购成本','渠道净差价','已登记售后退款','预计利润'];
     check('财务最终核算',cols.map(k=>fin[k].replace('$-','-$')),['$39.00','$0.00','$23.00','$4.00','$13.00','-$1.00']);
+    const [profitFile]=await Promise.all([finance.waitForEvent('download'),finance.locator('[data-export-finance="profit"]').click()]);
+    const profitCsv=await readFile(await profitFile.path(),'utf8');
+    const [header,...csvRows]=profitCsv.split(/\r?\n/);
+    const parseFields=line=>line.slice(1,-1).split('","');
+    const profitColumn=parseFields(header).indexOf('预计利润');
+    const exported=csvRows.find(line=>parseFields(line)[0]===no);
+    check('首单财务导出数值',parseFields(exported)[profitColumn],'-1');
     const accounts={a,b,finance,ops,s1,s2};
     await acceptSupplierSettlements(accounts,no,vendors);
     const secondRound=await acceptOffset({...accounts,first:no,external:vendors[1],category:categories[1]});
