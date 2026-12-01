@@ -1236,3 +1236,27 @@ textarea,option{color:var(--ink);font-family:inherit}
 #workspace-content .admin-distributor-accounts .data-table :is(th,td):last-child {min-width:188px}
 #workspace-content .admin-distributor-accounts .data-table .inline-actions {display:grid;grid-template-columns:max-content max-content;gap:4px}
 #workspace-content .admin-distributor-accounts .data-table .action-button {white-space:nowrap}
+body.supplier-portal-mode .supplier-overview-metric strong .supplier-metric-amount {display:block;font:inherit;color:inherit}
+.supplier-overview-metric:focus-visible {outline:2px solid var(--green);outline-offset:2px}
+.supplier-metric-line {min-width:0;padding:12px 14px;border:1px solid var(--line);border-radius:var(--radius);background:#fff}
+.supplier-metric-line h4 {margin:0 0 9px;overflow-wrap:anywhere}
+.supplier-metric-line dl {display:grid;gap:7px;margin:0}
+.supplier-metric-line dl>div {display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.supplier-metric-line dt {color:var(--muted)}
+.supplier-metric-line dd {min-width:0;margin:0;text-align:right;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.supplier-metric-line button {margin-top:10px}
+.supplier-metric-detail {display:grid;gap:10px}
+.supplier-metric-detail>button {justify-self:start}
+#supplier-earnings {overflow-y:auto}
+#supplier-valued-inventory {display:flex;flex-direction:column;min-height:0}
+#supplier-valued-inventory>.panel {flex:1}
+.supplier-stock-history {padding:12px;border:1px solid var(--line);border-radius:var(--radius);background:#fff}
+.supplier-stock-history summary {cursor:pointer;color:var(--brand-strong);font-weight:600}
+.supplier-stock-history[open] {overflow:auto}
+.supplier-stock-history[open]>summary {margin-bottom:10px}
+@media(min-width:721px){#workspace-content>.supplier-stock-history[open] {flex:1 1 0;min-height:0}}
+.supplier-earnings-rows {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:10px}
+@media(max-width:799px){
+ .supplier-portal-content:has(.supplier-overview-metrics) {overflow-y:auto}
+ .supplier-portal-content:has(.supplier-overview-metrics)>.supplier-table-scroll {flex:none}
+}

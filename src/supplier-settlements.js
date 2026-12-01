@@ -34,6 +34,7 @@ function settlementTermText(r){return r.mode==='monthly'?`自然月结 · ${r.pe
 function settlementTabs(){
  const tabs=[['available','可结算订单'],['batches','结算单'],['payments',currentRole==='supplier'?'收款记录':'付款记录']];
  if(currentRole==='operations')tabs.unshift(['bills','应付货款核对']);
+ if(currentRole==='supplier'&&sessionUser?.supplierType==='self_operated')tabs.unshift(['earnings','经营收益']);
  return '<div class="settlement-tabs">'+tabs.map(([key,label])=>
    `<button data-settlement-tab="${key}" class="${key===settlementTab?'active':''}">${label}</button>`).join('')+'</div>';
 }
@@ -53,10 +54,14 @@ async function loadSettlementBills(force){
 }
 function settlementPage(){
  const owner=ensureSettlementOwner();const oldScroll=byId('settlement-content')?.querySelector('.supplier-table-scroll');if(oldScroll)settlementScroll=oldScroll.scrollTop;
- const heading=`<div class="settlement-workspace"><div class="supplier-portal-heading"><div><span class="eyebrow">SUPPLIER SETTLEMENT</span><h2>${currentRole==='supplier'?'财务中心':'供应商结算'}</h2><p>${settlementTab==='bills'?'按供应商和订单核对平台应付货款，处理货款差异和缺少计价依据的历史账单。':'签收后核对结算 · 同币种已到期订单可合并结算 · 分次付款与到账确认'}</p></div><div class="settlement-refresh"><span id="settlement-sync" role="status" aria-live="polite"></span><button class="action-button" data-settlement-refresh>刷新数据</button></div></div>`;
+ const heading=`<div class="settlement-workspace"><div class="supplier-portal-heading"><div><span class="eyebrow">SUPPLIER SETTLEMENT</span><h2>${currentRole==='supplier'?'财务中心':'供应商结算'}</h2><p>${settlementTab==='earnings'?'按签收和货款调整记录核算本方商品毛利。':settlementTab==='bills'?'按供应商和订单核对平台应付货款，处理货款差异和缺少计价依据的历史账单。':'签收后核对结算 · 同币种已到期订单可合并结算 · 分次付款与到账确认'}</p></div><div class="settlement-refresh"><span id="settlement-sync" role="status" aria-live="polite"></span><button class="action-button" data-settlement-refresh>刷新数据</button></div></div>`;
  if(settlementTab==='bills' && currentRole==='operations'){
    setTimeout(()=>loadSettlementBills(true),0);
    return heading+settlementTabs()+'<div class="settlement-content" id="settlement-bill-list"><p>正在读取供应商应付账单…</p></div></div>';
+ }
+ if(settlementTab==='earnings' && selfOperatedSupplier()){
+   setTimeout(()=>loadSupplierEarnings(),0);
+   return heading+settlementTabs()+'<div class="supplier-portal-filters"><label>核算月份<input type="month" id="supplier-earnings-month"></label></div><div id="supplier-earnings" class="settlement-content" aria-live="polite">正在读取经营数据…</div></div>';
  }
  const cached={content:{innerHTML:'',querySelector:()=>null},metrics:{innerHTML:''}};if(settlementData)renderSettlementCenter(cached);
  setTimeout(()=>{
@@ -65,23 +70,43 @@ function settlementPage(){
    const list=content.querySelector('.supplier-table-scroll');if(list)list.scrollTop=settlementScroll;
    loadSettlementCenter(true);
  },0);
- return `${heading}<div id="settlement-metrics">${cached.metrics.innerHTML}</div>${settlementTabs()}<div class="supplier-portal-filters"><label>搜索<input id="settlement-query" placeholder="订单号 / 结算单 / 供应商" value="${esc(settlementFilter.q)}"></label><label>币种<select id="settlement-currency"><option value="">全部币种</option>${['CNY','USD'].map(x=>`<option ${x===settlementFilter.currency?'selected':''}>${x}</option>`).join('')}</select></label><label>结算月份<input id="settlement-month" type="month" value="${esc(settlementFilter.month||'')}" aria-label="自然月结月份"></label><label>到期情况<select id="settlement-due"><option value="">全部</option>${['未到期','已到期','逾期'].map(x=>`<option ${x===settlementFilter.due?'selected':''}>${x}</option>`).join('')}</select></label><label>结算状态<select id="settlement-status"><option value="">全部</option>${['待审核','待付款','部分付款','待确认到账','到账异常','已结清','已撤销','已驳回'].map(x=>`<option ${x===settlementFilter.status?'selected':''}>${x}</option>`).join('')}</select></label></div><div id="settlement-content" class="settlement-content">${settlementData?cached.content.innerHTML:'<p class="drawer-help">首次加载结算记录…</p>'}</div></div>`;
+ return `${heading}<div id="settlement-metrics">${cached.metrics.innerHTML}</div>${settlementTabs()}<div class="supplier-portal-filters"><label>搜索<input id="settlement-query" placeholder="订单号 / 结算单 / 供应商" value="${esc(settlementFilter.q)}"></label><label>币种<select id="settlement-currency"><option value="">全部币种</option>${['CNY','USD'].map(x=>`<option ${x===settlementFilter.currency?'selected':''}>${x}</option>`).join('')}</select></label><label>结算月份<input id="settlement-month" type="month" value="${esc(settlementFilter.month||'')}" aria-label="自然月结月份"></label><label>到期情况<select id="settlement-due"><option value="">全部</option>${['未到期','已到期（含逾期）','已到期','逾期'].map(x=>`<option ${x===settlementFilter.due?'selected':''}>${x}</option>`).join('')}</select></label><label>结算状态<select id="settlement-status"><option value="">全部</option>${['待审核','待付款','部分付款','待确认到账','到账异常','已结清','已撤销','已驳回'].map(x=>`<option ${x===settlementFilter.status?'selected':''}>${x}</option>`).join('')}</select></label></div><div id="settlement-content" class="settlement-content">${settlementData?cached.content.innerHTML:'<p class="drawer-help">首次加载结算记录…</p>'}</div></div>`;
 }
 async function loadSettlementCenter(force=false){
  if(!sessionUser||!['supplier','operations','finance'].includes(currentRole))return;
  const owner=ensureSettlementOwner();
  if(settlementData&&byId('settlement-content'))renderSettlementCenter();
  if(settlementFlight){settlementSync(settlementData?'正在后台更新…':'首次加载中…',true);return settlementFlight;}
- if(!force&&settlementData&&Date.now()-settlementFetchedAt<30000){settlementSync();return;}
+ if(!force&&settlementData&&Date.now()-settlementFetchedAt<30000){settlementSync();return settlementData;}
  const epoch=settlementEpoch;settlementSync(settlementData?'正在后台更新…':'首次加载中…',true);
  const current=()=>epoch===settlementEpoch&&owner===settlementOwner&&owner===settlementOwnerKey();
  const flight=supplierRequest('supplier-settlements').then(data=>{
-  if(!current())return;settlementData=data;settlementFetchedAt=Date.now();settlementSelected=new Set([...settlementSelected].filter(id=>data.available.some(r=>r.taskId===id&&r.dueDate<=data.today)));renderSettlementCenter();flagUpdatedSettlementDetail();settlementSync('已更新');return data;
+  if(!current())return;settlementData=data;settlementFetchedAt=Date.now();settlementSelected=new Set([...settlementSelected].filter(id=>data.available.some(r=>r.taskId===id&&settlementOrderIsDue(r,data.today))));renderSettlementCenter();flagUpdatedSettlementDetail();settlementSync('已更新');return data;
  }).catch(e=>{if(!current())return;if([401,403].includes(e.status)){resetSettlementCache();const host=byId('settlement-content');if(host)host.textContent='登录或权限已变化，请重新登录';const metrics=byId('settlement-metrics');if(metrics)metrics.innerHTML='';settlementSync('请重新登录');return;}if(settlementData)settlementSync('更新失败，保留上次结果；请重试');else{const host=byId('settlement-content');if(host)host.textContent='加载失败：'+e.message;settlementSync('可点击刷新重试');}
  }).finally(()=>{if(settlementFlight===flight){settlementFlight=null;const button=document.querySelector('[data-settlement-refresh]');if(button){button.disabled=false;button.textContent='刷新数据';}}});
  settlementFlight=flight;return flight;
 }
 function settlementDueLabel(date){return date>settlementData.today?'未到期':date===settlementData.today?'已到期':'逾期';}
+function settlementOrderIsDue(row,today){return Boolean(row.dueDate)&&row.dueDate<=today;}
+function settlementUnbatchedReceivables(data){
+ return [...data.available,...(data.excluded||[]).filter(r=>r.confirmedReceivable===true)];
+}
+function settlementCurrencyMetrics(data,unbatched,currency){
+ const batches=data.batches.filter(b=>b.currency===currency&&!['已撤销','已驳回'].includes(b.status));
+ const amounts=[...unbatched.filter(r=>r.currency===currency).map(r=>({date:r.dueDate,amount:r.amount})),
+   ...batches.flatMap(b=>b.unpaidSchedule||[{date:b.due_date,amount:b.total_cents-b.paid_cents}])];
+ const sums={future:0,due:0,overdue:0,undated:0,receipt:0};
+ for(const r of amounts){
+   if(!r.date)sums.undated+=r.amount;
+   else sums[r.date>data.today?'future':r.date===data.today?'due':'overdue']+=r.amount;
+ }
+ sums.receipt=batches.reduce((n,b)=>n+b.paid_cents-b.confirmed_cents,0);
+ const labels=[['future','未到期'],['due','今日到期未付'],['overdue','逾期未付'],['receipt','已付待确认']];
+ if(sums.undated)labels.push(['undated','到期日待核对']);
+ return `<div class="settlement-currency-metrics"><strong>${esc(currency)}</strong>
+   ${labels.map(([k,l])=>`<span>${l}<b>${money(sums[k]/100,currency)}</b></span>`).join('')}
+   ${Object.hasOwn(data.stockCosts||{},currency)?`<span>累计发货采购成本<b>${data.stockCosts[currency]==null?'成本待补':money(data.stockCosts[currency]/100,currency)}</b></span>`:''}</div>`;
+}
 // Exact order lookups follow recorded orders or payment allocations. Notes remain searchable as free text.
 function settlementRowFilter(data){
  const {month,currency,due,status}=settlementFilter;
@@ -93,7 +118,7 @@ function settlementRowFilter(data){
    const date=row.dueDate||row.due_date;
    if(month&&row.period!==month&&!row.periods?.includes(month))return false;
    if(currency&&row.currency!==currency)return false;
-   if(due&&!(row.unpaidSchedule||[{date}]).some(s=>s.date&&settlementDueLabel(s.date)===due))return false;
+   if(due&&!(row.unpaidSchedule||[{date}]).some(s=>s.date&&(due==='已到期（含逾期）'?s.date<=data.today:settlementDueLabel(s.date)===due)))return false;
    if(settlementTab!=='available'&&status&&(status==='到账异常'?!row.issue_cents:row.status!==status))return false;
    return !query||(exactOrder?hasOrder(row):JSON.stringify(row).toLowerCase().includes(query));
  };
@@ -102,11 +127,13 @@ function settlementTable(headers,rows){return `<div class="supplier-table-scroll
 function renderSettlementCenter(target=null){
  const d=settlementData,host=target?.content||byId('settlement-content');if(!d||!host)return;const scroll=host.querySelector('.supplier-table-scroll')?.scrollTop||0;if(!target){byId('settlement-status').disabled=settlementTab==='available';document.querySelectorAll('[data-settlement-tab]').forEach(b=>b.classList.toggle('active',b.dataset.settlementTab===settlementTab));}
  const matches=settlementRowFilter(d);
- const currencies=[...new Set([...d.available.map(x=>x.currency),...d.batches.map(x=>x.currency),...Object.keys(d.stockCosts||{})])];
- (target?.metrics||byId('settlement-metrics')).innerHTML=currencies.map(currency=>{const sums={future:0,due:0,overdue:0,receipt:0};for(const r of [...d.available.filter(x=>x.currency===currency).map(x=>({date:x.dueDate,amount:x.amount})),...d.batches.filter(b=>b.currency===currency&&!['已撤销','已驳回'].includes(b.status)).flatMap(b=>b.unpaidSchedule||[{date:b.due_date,amount:b.total_cents-b.paid_cents}])]){sums[r.date>d.today?'future':r.date===d.today?'due':'overdue']+=r.amount;}sums.receipt=d.batches.filter(b=>b.currency===currency).reduce((n,b)=>n+b.paid_cents-b.confirmed_cents,0);return `<div class="settlement-currency-metrics"><strong>${currency}</strong>${[['future','未到期'],['due','今日到期未付'],['overdue','逾期未付'],['receipt','已付待确认']].map(([k,l])=>`<span>${l}<b>${money(sums[k]/100,currency)}</b></span>`).join('')}${d.stockCosts?.[currency]!=null?`<span>累计发货采购成本<b>${money(d.stockCosts[currency]/100,currency)}</b></span>`:''}</div>`;}).join('')||'<p class="drawer-help">暂无结算金额；金额按币种分别汇总。</p>';
+ const unbatched=settlementUnbatchedReceivables(d);
+ const currencies=[...new Set([...unbatched.map(x=>x.currency),...d.batches.map(x=>x.currency),...Object.keys(d.stockCosts||{})])];
+ const summary=currencies.map(currency=>settlementCurrencyMetrics(d,unbatched,currency)).join('');
+ (target?.metrics||byId('settlement-metrics')).innerHTML=summary||'<p class="drawer-help">暂无结算金额；金额按币种分别汇总。</p>';
  if(settlementTab==='available'){
   const rows=d.available.filter(matches),selected=d.available.filter(r=>settlementSelected.has(r.taskId));
-  host.innerHTML=`<div class="settlement-selection"><span>已选 ${selected.length} 笔 ${selected.length?' · '+money(selected.reduce((n,r)=>n+r.amount,0)/100,selected[0].currency):''}</span>${currentRole==='supplier'?'<button class="action-button" data-settlement-preview>生成并提交结算单</button><button class="action-button secondary" data-settlement-all title="选择当前筛选结果中已到期的同币种订单">全选</button><button class="action-button secondary" data-settlement-clear>清空选择</button>':''}</div>${settlementTable(['选择','订单号','供应商','订单 / 签收日期','账期 / 到期日','应结金额','到期状态'],rows.map(r=>`<tr><td>${currentRole==='supplier'?`<input type="checkbox" data-settlement-select="${esc(r.taskId)}" ${settlementSelected.has(r.taskId)?'checked':''} ${r.dueDate>d.today?'disabled title="尚未到付款日"':''} aria-label="选择订单 ${esc(r.orderNo)}">`:'—'}</td><td>${esc(r.orderNo)}</td><td>${esc(r.supplierName)}</td><td>${esc(r.orderDate||'—')}<small>签收 ${r.deliveredDate}</small></td><td>${esc(settlementTermText(r))}<small>${r.dueDate}</small></td><td>${money(r.amount/100,r.currency)}</td><td>${status(settlementDueLabel(r.dueDate),r.dueDate<d.today?'red':'blue')}</td></tr>`))}<details class="settlement-excluded"><summary>暂不可结算订单（${d.excluded.length}）</summary>${d.excluded.map(r=>`<p>${esc(r.orderNo)} · ${esc(r.reason)}</p>`).join('')||'<p>无</p>'}</details>`;
+  host.innerHTML=`<div class="settlement-selection"><span>已选 ${selected.length} 笔 ${selected.length?' · '+money(selected.reduce((n,r)=>n+r.amount,0)/100,selected[0].currency):''}</span>${currentRole==='supplier'?'<button class="action-button" data-settlement-preview>生成并提交结算单</button><button class="action-button secondary" data-settlement-all title="选择当前筛选结果中已到期的同币种订单">全选</button><button class="action-button secondary" data-settlement-clear>清空选择</button>':''}</div>${settlementTable(['选择','订单号','供应商','订单 / 签收日期','账期 / 到期日','应结金额','到期状态'],rows.map(r=>`<tr><td>${currentRole==='supplier'?`<input type="checkbox" data-settlement-select="${esc(r.taskId)}" ${settlementSelected.has(r.taskId)?'checked':''} ${!settlementOrderIsDue(r,d.today)?'disabled title="尚未到付款日"':''} aria-label="选择订单 ${esc(r.orderNo)}">`:'—'}</td><td>${esc(r.orderNo)}</td><td>${esc(r.supplierName)}</td><td>${esc(r.orderDate||'—')}<small>签收 ${r.deliveredDate}</small></td><td>${esc(settlementTermText(r))}<small>${r.dueDate}</small></td><td>${money(r.amount/100,r.currency)}</td><td>${status(settlementDueLabel(r.dueDate),r.dueDate<d.today?'red':'blue')}</td></tr>`))}<details class="settlement-excluded"><summary>暂不可结算订单（${d.excluded.length}）</summary>${d.excluded.map(r=>`<p>${esc(r.orderNo)} · ${esc(r.reason)}</p>`).join('')||'<p>无</p>'}</details>`;
  }else if(settlementTab==='batches')host.innerHTML=settlementTable(['结算单','供应商','到期日','总金额','已付 / 剩余 / 到账','状态','操作'],d.batches.filter(matches).map(b=>`<tr><td class="settlement-id">${esc(b.id)}<small>${esc(b.created_at.slice(0,10))}</small></td><td>${esc(b.supplierName)}</td><td>${esc(settlementDueRange(b))}<small>${b.mixedTerms?'合并账期 · 逐单保留到期日':b.period?esc(b.period)+' 自然月':''}</small></td><td>${money(b.total_cents/100,b.currency)}</td><td>${money(b.paid_cents/100,b.currency)}<small>剩余 ${money(settlementRemaining(b)/100,b.currency)}</small><small>已确认到账 ${money((b.confirmed_cents||0)/100,b.currency)}</small></td><td>${status(b.status,settlementTone(b.status))}${settlementIssueBadge(b)}${b.blockedReason?`<small class="negative">${esc(b.blockedReason)}</small>`:''}</td><td><button class="action-button" data-settlement-open="${esc(b.id)}">查看 / 处理</button></td></tr>`));
  else{
   const batchesById=new Map(d.batches.map(b=>[b.id,b]));
@@ -249,7 +276,7 @@ function printSettlement(){const d=settlementDetail,w=window.open('','_blank');i
 function selectAllSettlementOrders(){
  if(currentRole!=='supplier'||settlementTab!=='available'||!settlementData)return;
  const matches=settlementRowFilter(settlementData);
- const rows=settlementData.available.filter(r=>matches(r)&&r.dueDate<=settlementData.today),first=settlementData.available.find(r=>settlementSelected.has(r.taskId));
+ const rows=settlementData.available.filter(r=>matches(r)&&settlementOrderIsDue(r,settlementData.today)),first=settlementData.available.find(r=>settlementSelected.has(r.taskId));
  if(!rows.length)return toast('当前筛选结果中没有已到期的可结算订单');
  const currencies=new Set(rows.map(r=>r.currency));
  if(!first&&currencies.size>1)return toast('当前结果包含多个币种，请先筛选币种后全选');
@@ -260,14 +287,15 @@ function selectAllSettlementOrders(){
  else if(rows.some(r=>r.currency!==currency))toast('已全选当前筛选结果中的 '+currency+' 订单，其他币种请分别结算');
 }
 document.addEventListener('input',e=>{if(e.target.id==='settlement-query'){settlementFilter.q=e.target.value;renderSettlementCenter();}});
-document.addEventListener('change',e=>{if(e.target.dataset.settlementSelect){const id=e.target.dataset.settlementSelect,r=settlementData.available.find(r=>r.taskId===id),first=settlementData.available.find(r=>settlementSelected.has(r.taskId));if(e.target.checked){if(r.dueDate>settlementData.today){e.target.checked=false;return toast('该订单尚未到付款日：'+r.dueDate);}if(first&&first.currency!==r.currency){e.target.checked=false;return toast('不同币种请分别生成结算单');}if(settlementSelected.size>=100){e.target.checked=false;return toast('单批最多100个订单');}settlementSelected.add(id);}else settlementSelected.delete(id);renderSettlementCenter();}if(e.target.dataset.termMode){const card=e.target.closest('.settlement-term-card');card.querySelector('[data-term-days-field]').hidden=e.target.value==='monthly';card.querySelector('[data-term-monthly-field]').hidden=e.target.value!=='monthly';}const map={'settlement-month':'month','settlement-currency':'currency','settlement-due':'due','settlement-status':'status'};if(map[e.target.id]){settlementFilter[map[e.target.id]]=e.target.value;renderSettlementCenter();}});
+document.addEventListener('change',e=>{if(e.target.dataset.settlementSelect){const id=e.target.dataset.settlementSelect,r=settlementData.available.find(r=>r.taskId===id),first=settlementData.available.find(r=>settlementSelected.has(r.taskId));if(e.target.checked){if(!settlementOrderIsDue(r,settlementData.today)){e.target.checked=false;return toast('该订单尚未到付款日：'+r.dueDate);}if(first&&first.currency!==r.currency){e.target.checked=false;return toast('不同币种请分别生成结算单');}if(settlementSelected.size>=100){e.target.checked=false;return toast('单批最多100个订单');}settlementSelected.add(id);}else settlementSelected.delete(id);renderSettlementCenter();}if(e.target.dataset.termMode){const card=e.target.closest('.settlement-term-card');card.querySelector('[data-term-days-field]').hidden=e.target.value==='monthly';card.querySelector('[data-term-monthly-field]').hidden=e.target.value!=='monthly';}const map={'settlement-month':'month','settlement-currency':'currency','settlement-due':'due','settlement-status':'status'};if(map[e.target.id]){settlementFilter[map[e.target.id]]=e.target.value;renderSettlementCenter();}});
 document.addEventListener('click',async e=>{
  const b=e.target.closest('button');if(!b)return;
- if(b.hasAttribute('data-settlement-refresh'))return byId('settlement-bill-list')?loadSettlementBills(true):loadSettlementCenter(true);
+ if(b.hasAttribute('data-settlement-refresh'))return byId('supplier-earnings')?loadSupplierEarnings():byId('settlement-bill-list')?loadSettlementBills(true):loadSettlementCenter(true);
  if(b.dataset.settlementTab){
   const next=b.dataset.settlementTab;
   if(next==='bills' && currentRole!=='operations')return;
-  if(next==='bills'||settlementTab==='bills'){
+  if(next==='earnings'&&!selfOperatedSupplier())return;
+  if(next==='bills'||settlementTab==='bills'||next==='earnings'||settlementTab==='earnings'){
     if(next===settlementTab)return;
     settlementTab=next;return renderRole(currentRole,currentPage);
   }
@@ -282,7 +310,7 @@ document.addEventListener('click',async e=>{
    const data=await loadSettlementCenter(true);
    if(!data||previous!==settlementDetail||b.isConnected===false)return;
    const ids=new Set(previous.items.map(i=>i.task_id));
-   const rows=data.available.filter(r=>ids.has(r.taskId)&&r.dueDate<=data.today);
+   const rows=data.available.filter(r=>ids.has(r.taskId)&&settlementOrderIsDue(r,data.today));
    if(rows.length!==ids.size||!rows.length)return toast('原单有订单已不可结算，请在可结算订单中重新选择');
    previewSettlement(rows);
   }finally{b.disabled=false;}
@@ -319,7 +347,10 @@ document.addEventListener('click',async e=>{
    body.proofs=await uploadSettlementProofs(batch.id);
   }
   if(['confirm','issue'].includes(action)){const payment=d.payments.find(p=>p.id===b.dataset.payment);body.paymentId=payment.id;body.paymentVersion=payment.version;if(action==='issue')body.receivedAmount=document.querySelector(`[data-received-amount="${CSS.escape(payment.id)}"]`).value;body.note=document.querySelector(`[data-receipt-note="${CSS.escape(payment.id)}"]`)?.value||'';}
-  await supplierRequest(`supplier-settlements/${encodeURIComponent(batch.id)}/action`,body);toast('已保存');if(['pay','review_receipt'].includes(action)&&settlementProofState)settlementProofState.busy=false;await loadSettlementCenter(true);await openSettlement(batch.id);
+  await supplierRequest(`supplier-settlements/${encodeURIComponent(batch.id)}/action`,body);toast('已保存');if(['pay','review_receipt'].includes(action)&&settlementProofState)settlementProofState.busy=false;
+  await loadSettlementCenter(true);
+  if(currentRole==='supplier'&&byId('supplier-content')&&currentPage===0)await loadSupplierWorkspace(false);
+  await openSettlement(batch.id);
  }catch(e){toast(e.message);if(e.status===409)await loadSettlementCenter(true);}finally{if(['pay','review_receipt'].includes(action)&&settlementProofState){settlementProofState.busy=false;renderSettlementProofs();}b.disabled=byId('settlement-updated-notice')?.hidden===false;}}
 });
 

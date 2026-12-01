@@ -93,15 +93,35 @@ assert.equal(db.prepare("SELECT settlement_mode FROM supplier_bills WHERE task_i
 seed('MONTH-START',{date:'2026-01-01'});seed('MONTH-END',{date:'2026-01-31'});seed('OPEN-MONTH',{date:'2026-11-01'});seed('NEXT-PERIOD',{date:'2026-02-01'});
 r=await call('');let monthly=r.data.available.filter(x=>['MONTH-START','MONTH-END'].includes(x.taskId));assert.equal(monthly.length,2);for(const m of monthly){assert.equal(m.dueDate,'2026-02-28');assert.equal(m.period,'2026-01');assert.equal(m.periodStart,'2026-01-01');assert.equal(m.periodEnd,'2026-01-31');}
 assert(r.data.excluded.find(x=>x.taskId==='OPEN-MONTH').reason.includes('自然月尚未结束'));
+const confirmed=r.data.excluded.find(x=>x.taskId==='OPEN-MONTH');
+assert.deepEqual([confirmed.confirmedReceivable,confirmed.amount,confirmed.currency,confirmed.period,confirmed.dueDate],
+ [true,3000,'CNY','2026-11','2026-12-31']);
+assert(!r.data.available.some(x=>x.taskId==='OPEN-MONTH'));
+assert(!r.data.excluded.some(x=>x.taskId==='OLD' || x.taskId==='O1'));
+for(const id of ['MONTH-CHANGE','MONTH-CANCEL','MONTH-UNPRICED','MONTH-WRONG-SNAPSHOT'])seed(id,{date:'2026-11-05'});
+seed('MONTH-FUTURE',{date:'2026-11-12'});
+state.orders.find(o=>o.orderNo==='MONTH-CANCEL').cancellationStatus='待退款';
+db.prepare('UPDATE app_state SET payload=?,version=version+1').run(JSON.stringify(state));
+db.exec("UPDATE supplier_bills SET proposed='{}' WHERE task_id='MONTH-CHANGE'");
+db.exec("UPDATE supplier_bills SET total_cents=0 WHERE task_id='MONTH-UNPRICED'");
+db.exec("UPDATE supplier_bills SET task_snapshot='old' WHERE task_id='MONTH-WRONG-SNAPSHOT'");
+assert.deepEqual((await call('')).data.excluded.filter(x=>x.confirmedReceivable).map(x=>x.taskId),['OPEN-MONTH']);
 assert.equal((await create(['OPEN-MONTH'])).status,409);for(const ids of [['MONTH-END','DAILY-SAME-DUE'],['MONTH-END','NEXT-PERIOD']]){const mixed=await create(ids);assert.equal(mixed.status,201);const detail=(await call('/'+mixed.data.id)).data;assert(detail.batch.mixedTerms);assert.equal(detail.items.length,2);assert.equal(detail.items[0].amount_cents+detail.items[1].amount_cents,detail.batch.total_cents);await action(mixed.data.id,'withdraw',supplier,{note:'测试重选'});}
 assert.equal(c.settlementSchedule('2028-01-31',{settlement_mode:'monthly',settlement_payment_day:31}).dueDate,'2028-02-29');assert.equal(c.settlementSchedule('2026-12-31',{settlement_mode:'monthly',settlement_payment_day:10}).dueDate,'2027-01-10');
-c.settlementToday=()=> '2026-11-30';assert.equal((await create(['OPEN-MONTH'])).status,409);c.settlementToday=()=> '2026-12-01';assert((await call('')).data.available.some(x=>x.taskId==='OPEN-MONTH'));
+c.settlementToday=()=> '2026-11-30';assert.equal((await create(['OPEN-MONTH'])).status,409);
+assert((await call('')).data.excluded.find(x=>x.taskId==='OPEN-MONTH').confirmedReceivable);
+c.settlementToday=()=> '2026-12-01';const afterClose=(await call('')).data;
+assert(afterClose.available.some(x=>x.taskId==='OPEN-MONTH'));
+assert(!afterClose.excluded.some(x=>x.taskId==='OPEN-MONTH'));
 r=await create(['MONTH-START','MONTH-END']);assert.equal(r.status,201,JSON.stringify(r));const monthId=r.data.id;let md=(await call('/'+monthId)).data;assert.equal(md.batch.period,'2026-01');assert.equal(md.items[0].snapshot.mode,'monthly');assert.equal(md.items[0].snapshot.paymentDay,31);
 termsVersion=db.prepare("SELECT version FROM supplier_settlement_terms WHERE supplier_id='S'").get().version;await call('/terms',admin,{supplierId:'S',mode:'monthly',paymentDay:10,days:0,version:termsVersion});assert.equal((await call('/'+monthId)).data.batch.due_date,'2026-02-28');assert.equal(db.prepare("SELECT settlement_payment_day n FROM supplier_bills WHERE task_id='OPEN-MONTH'").get().n,31);seed('NEW-TERMS',{date:'2026-10-15'});assert.equal((await call('')).data.available.find(x=>x.taskId==='NEW-TERMS').dueDate,'2026-11-10');
 // Monthly ownership uses actual order date, even when signing is in a later month.
 c.settlementToday=()=> '2026-11-09';
 seed('ORDER-OCT-SIGNED-NOV',{date:'2026-11-09',orderDate:'2026-10-01'});seed('ORDER-NOV',{date:'2026-11-09',orderDate:'2026-11-01'});seed('MISSING-ORDER-DATE',{date:'2026-11-09',orderDate:''});seed('UNSIGNED-OCT',{date:'2026-11-09',orderDate:'2026-10-01',signed:false});
 let check=(await call('')).data;let oct=check.available.find(x=>x.taskId==='ORDER-OCT-SIGNED-NOV');assert.equal(oct.period,'2026-10');assert.equal(oct.dueDate,'2026-11-10');assert.equal(oct.basis,'order_date');assert.equal(oct.orderDate,'2026-10-01');assert.equal(oct.deliveredDate,'2026-11-09');assert(check.excluded.find(x=>x.taskId==='ORDER-NOV').reason.includes('尚未结束'));assert(check.excluded.find(x=>x.taskId==='MISSING-ORDER-DATE').reason.includes('订单日期'));assert(check.excluded.find(x=>x.taskId==='UNSIGNED-OCT').reason.includes('尚未完成签收'));
+assert(check.excluded.find(x=>x.taskId==='ORDER-NOV').confirmedReceivable);
+assert(!check.excluded.find(x=>x.taskId==='MISSING-ORDER-DATE').confirmedReceivable);
+assert(!check.excluded.find(x=>x.taskId==='UNSIGNED-OCT').confirmedReceivable);
 assert.equal((await create(['ORDER-OCT-SIGNED-NOV'])).status,409);c.settlementToday=()=> '2026-11-10';r=await create(['ORDER-OCT-SIGNED-NOV']);assert.equal(r.status,201);let locked=(await call('/'+r.data.id)).data;assert.equal(locked.items[0].snapshot.basis,'order_date');assert.equal(locked.items[0].snapshot.orderDate,'2026-10-01');
 // Existing batches use their recorded period, without recomputation from new source dates.
 state.orders.find(x=>x.orderNo==='MONTH-START').date='2026-12-15';db.prepare('UPDATE app_state SET payload=?,version=version+1').run(JSON.stringify(state));locked=(await call('/'+monthId)).data;assert.equal(locked.batch.due_date,'2026-02-28');assert.equal(locked.batch.period,'2026-01');assert.equal(locked.batch.blockedReason,'');

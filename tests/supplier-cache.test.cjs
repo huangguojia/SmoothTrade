@@ -28,3 +28,42 @@ console.log('PASS operations preload, synchronous cached shell, shared task requ
 })().catch(e=>{console.error(e);process.exitCode=1});
 
 assert.equal(c.supplierTaskStage({status:'已发货'}),'已发货（待揽收核验）');assert.equal(c.supplierTaskStage({status:'待运营核实'}),'已发货（待揽收核验）');assert.equal(c.supplierTaskStage({status:'已发货',delivered:true}),'已签收');
+
+// Reporting follows signed and confirmed goods even before they can be submitted for payment.
+const cashContext=vm.createContext({document:{addEventListener(){}},window:{addEventListener(){}},
+  currentRole:'supplier',currentPage:0,esc:String,money:n=>n.toFixed(2),showDrawer:(_tag,_title,html)=>cashContext.drawer=html});
+vm.runInContext(fs.readFileSync('src/suppliers.js','utf8'),cashContext);
+vm.runInContext(fs.readFileSync('src/supplier-settlements.js','utf8'),cashContext);
+const cashData={today:'2026-11-18',available:[
+  {taskId:'due',orderNo:'TODAY',currency:'USD',amount:100,dueDate:'2026-11-18'},
+  {taskId:'net',orderNo:'NET-30',currency:'USD',amount:200,dueDate:'2026-12-01'}],
+  excluded:[
+    {taskId:'monthly',orderNo:'MONTH',currency:'USD',amount:300,dueDate:'2026-12-05',
+      confirmedReceivable:true,reason:'自然月尚未结束'},
+    {taskId:'unsigned',orderNo:'NOT-SIGNED',currency:'USD',amount:99999,reason:'尚未完成签收'}],
+  batches:[],payments:[]};
+cashContext.example=cashData;
+vm.runInContext('settlementData=example',cashContext);
+const overviewRows=()=>cashContext.supplierOverviewRows([]);
+assert.deepEqual(Array.from(overviewRows().claimable,r=>r.orderNo),['TODAY']);
+vm.runInContext("settlementFilter.due='已到期（含逾期）'",cashContext);
+assert.deepEqual(cashData.available.filter(cashContext.settlementRowFilter(cashData)).map(r=>r.orderNo),['TODAY']);
+assert.equal(overviewRows().receivable.reduce((n,r)=>n+r.unpaid+r.inTransit,0),600);
+cashContext.openSupplierMetric('receivable');
+assert.match(cashContext.drawer,/MONTH/);
+assert.match(cashContext.drawer,/自然月尚未结束/);
+assert.match(cashContext.drawer,/2026-12-05/);
+assert.doesNotMatch(cashContext.drawer,/NOT-SIGNED/);
+assert.match(cashContext.settlementCurrencyMetrics(cashData,cashContext.settlementUnbatchedReceivables(cashData),'USD'),/未到期<b>5\.00/);
+cashData.today='2026-12-05';
+cashData.available.push({...cashData.excluded.shift(),confirmedReceivable:undefined,reason:undefined});
+assert.deepEqual(Array.from(overviewRows().claimable,r=>r.orderNo),['TODAY','NET-30','MONTH']);
+assert.deepEqual(cashData.available.filter(cashContext.settlementRowFilter(cashData)).map(r=>r.orderNo),['TODAY','NET-30','MONTH']);
+cashData.available.pop();
+cashData.batches.push({id:'DEC-BATCH',orderNos:['MONTH'],currency:'USD',status:'部分付款',
+  total_cents:300,paid_cents:150,confirmed_cents:100});
+const finalRows=overviewRows().receivable.filter(r=>r.orderNo==='MONTH');
+assert.equal(finalRows.length,1);
+assert.equal(finalRows[0].unpaid,150);
+assert.equal(finalRows[0].inTransit,50);
+console.log('PASS supplier overview includes confirmed monthly balances before submission and tracks them once across settlement');

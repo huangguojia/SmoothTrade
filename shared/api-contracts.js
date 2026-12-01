@@ -11,6 +11,7 @@ export const WRITE_CONTRACTS = {
   '/api/session':                { method:'GET',  roles:['*'], effect:'read' },
   '/api/finance/records':        { method:'GET',  roles:['admin','finance'], effect:'read' },
   '/api/reports/attribution':    { method:'GET',  roles:['admin','finance','operations'], effect:'read' },
+  '/api/reports/company-goods-margin': { method:'GET', roles:['finance'], effect:'read' },
   '/api/payment-proofs/*':       { method:'GET',  roles:['*'], effect:'read' },
   '/api/supplier-settlements/*': { method:'*', roles:['admin','finance','supplier'], effect:'settlement' },
   '/api/suppliers/*':            { method:'*', roles:['admin','operations','supplier'], effect:'supplier' },

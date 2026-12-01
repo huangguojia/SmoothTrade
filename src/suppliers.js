@@ -21,16 +21,24 @@ let supplierResourceOwner='',supplierResourceEpoch=0,supplierResources={},suppli
 function resetSupplierResources(){supplierResourceOwner='';supplierResourceEpoch++;supplierResources={};supplierMountedHosts=new WeakSet();supplierLoadSequence++;}
 function ensureSupplierResourceOwner(){const owner=`${sessionUser?.username||''}:${currentRole}:${sessionUser?.supplierId||''}`;if(owner!==supplierResourceOwner){resetSupplierResources();supplierResourceOwner=owner;supplierCache={accounts:[],tasks:[]};supplierProducts=[];supplierFinanceRecords=[];supplierOperationsSearch='';supplierOperationsScroll=0;fulfillmentFilters=defaultFulfillmentFilters();Object.assign(supplierFinanceFilter,{query:'',status:currentRole==='operations'?'待运营处理':'',from:'',to:''});}return owner;}
 function invalidateSupplierResources(){if(typeof invalidateSettlementCache==='function')invalidateSettlementCache();for(const r of Object.values(supplierResources)){r.at=0;r.flight=null;r.revision++;}}
-function supplierPageResources(){return currentRole==='admin'?['accounts']:currentRole==='operations'?['tasks']:currentPage===0?['tasks','products','finance']:currentPage===1?['products']:currentPage===3?['finance']:['tasks','finance'];}
+function selfOperatedSupplier(){return currentRole==='supplier'&&sessionUser?.supplierType==='self_operated';}
+function supplierPageResources(){
+ if(currentRole==='admin')return ['accounts'];
+ if(currentRole==='operations')return ['tasks'];
+ if(currentPage===0)return selfOperatedSupplier()?['tasks','finance','settlements','performance']:['tasks','finance','settlements'];
+ return currentPage===1?['products']:currentPage===3?['finance']:['tasks','finance'];
+}
 function supplierLoadingPlaceholder(){ensureSupplierResourceOwner();return supplierPageResources().every(k=>supplierResources[k]?.ready)?(currentRole==='operations'?supplierOperationsContent(supplierOperationsSearch.toLowerCase()):''):'<p>正在读取供应商数据…</p>';}
 async function fetchSupplierResource(key,force=false){
  ensureSupplierResourceOwner();const r=supplierResources[key]||(supplierResources[key]={ready:false,at:0,revision:0,flight:null});
  if(r.flight)return r.flight;if(!force&&r.ready&&Date.now()-r.at<30000)return;
  const epoch=supplierResourceEpoch,revision=r.revision,owner=supplierResourceOwner;
- const paths={tasks:currentRole==='operations'?'supplier-tasks?view=fulfillment':'supplier-tasks',products:'suppliers/catalog',finance:'suppliers/finance',accounts:'suppliers'};
- const flight=supplierRequest(paths[key]).then(d=>{
+ const paths={tasks:currentRole==='operations'?'supplier-tasks?view=fulfillment':'supplier-tasks',products:'suppliers/catalog',finance:'suppliers/finance',accounts:'suppliers',performance:'suppliers/performance'};
+ const request=key==='settlements'?loadSettlementCenter(force):supplierRequest(paths[key]);
+ const flight=request.then(d=>{
  if(epoch!==supplierResourceEpoch||revision!==r.revision||owner!==`${sessionUser?.username||''}:${currentRole}:${sessionUser?.supplierId||''}`)return;
- if(key==='tasks'){supplierCache.tasks=d.tasks;supplierCache.fulfillment=d.fulfillment||[];supplierCarriers=d.carriers||supplierCarriers;}else if(key==='products'){supplierProducts=d.products;supplierCache.productCategories=d.categories||[];}else if(key==='finance')supplierFinanceRecords=d.records;else {supplierCache.accounts=d.accounts;supplierCache.legacyOwner=d.legacyWarehouseSupplierId;}
+ if(!d)throw Error('结算记录未能读取，请刷新重试');
+ if(key==='tasks'){supplierCache.tasks=d.tasks;supplierCache.fulfillment=d.fulfillment||[];supplierCarriers=d.carriers||supplierCarriers;}else if(key==='products'){supplierProducts=d.products;supplierCache.productCategories=d.categories||[];}else if(key==='finance')supplierFinanceRecords=d.records;else if(key==='performance')supplierCache.performance=d;else if(key==='accounts'){supplierCache.accounts=d.accounts;supplierCache.legacyOwner=d.legacyWarehouseSupplierId;}
  r.ready=true;r.at=Date.now();
  }).finally(()=>{if(r.flight===flight)r.flight=null;});r.flight=flight;return flight;
 }
@@ -225,7 +233,7 @@ function supplierProgressAction(stage,kind){
  return stage==='待核对'?'核对货款':stage==='差异处理中'?'查看差异':stage==='待结'?'查看账单':stage==='已付款'?'查看付款':'查看货款';
 }
 function supplierPortalPage(page){if(page===3)return settlementPage();const titles=['工作概览','商品与 SKU','订单管理'];setTimeout(()=>loadSupplierWorkspace(false),0);const f=page===1?supplierPortalFilters.products:supplierPortalFilters.orders;
- return `<div class="supplier-portal"><div class="supplier-portal-heading"><div><span class="eyebrow">SUPPLIER WORKSPACE</span><h2>${titles[page]}</h2><p>${page===0?'查看待办与履约进度，已取消订单不计入统计。':page===1?'提交新品或商品资料变更，在申请记录中查看运营审核结果。':'按最新订单日期排序，直接上传物流、核对货款；两项操作无需等待彼此。'}</p></div><div class="sku-workspace-actions">${page===1?`<button class="primary-button" data-sku-propose>提交新品</button>${skuBatchTools('supplier-sku')}<button class="action-button" data-sku-review-list>申请记录</button>`:''}<button class="action-button secondary" data-supplier-refresh>刷新数据</button></div></div>${page?`<div class="supplier-portal-filters"><label>搜索<input id="supplier-search" type="search" value="${esc(f.query)}" placeholder="${page===1?'SKU / 商品名称':'订单号 / SKU / 收件人 / 物流单号'}"></label>${page===1?`<label>商品品类<select id="supplier-product-category"><option value="">全部品类</option></select></label><label>商品分类<select id="supplier-product-class"><option value="">全部分类</option></select></label>`:`<label>订单状态<select id="supplier-order-status"><option value="">全部状态</option>${['待上传物流','已发货（待揽收核验）','已签收','异常','暂停处理','已停止'].map(s=>`<option ${f.status===s?'selected':''}>${s}</option>`).join('')}</select></label><label>货款状态<select id="supplier-order-bill-status"><option value="">全部货款状态</option>${['待核对','待运营复核','差异处理中','待结','结算中','已付款','待运营补齐'].map(x=>`<option ${f.billStatus===x?'selected':''}>${x}</option>`).join('')}</select></label><label>订单日期从<input id="supplier-order-from" type="date" value="${esc(f.from)}"></label><label>至<input id="supplier-order-to" type="date" value="${esc(f.to)}"></label>`}<button class="action-button" data-supplier-filter-reset>重置</button></div>`:''}<div id="supplier-content" class="supplier-portal-content">${supplierLoadingPlaceholder()}</div></div>`;
+ return `<div class="supplier-portal"><div class="supplier-portal-heading"><div><span class="eyebrow">SUPPLIER WORKSPACE</span><h2>${titles[page]}</h2><p>${page===0?[supplierTypeLabel(sessionUser),supplierInventoryModeLabel(sessionUser.inventoryMode)].join(' · '):page===1?'提交新品或商品资料变更，在申请记录中查看运营审核结果。':'按最新订单日期排序，直接上传物流、核对货款；两项操作无需等待彼此。'}</p></div><div class="sku-workspace-actions">${page===1?`<button class="primary-button" data-sku-propose>提交新品</button>${skuBatchTools('supplier-sku')}<button class="action-button" data-sku-review-list>申请记录</button>`:''}<button class="action-button secondary" data-supplier-refresh>刷新数据</button></div></div>${page?`<div class="supplier-portal-filters"><label>搜索<input id="supplier-search" type="search" value="${esc(f.query)}" placeholder="${page===1?'SKU / 商品名称':'订单号 / SKU / 收件人 / 物流单号'}"></label>${page===1?`<label>商品品类<select id="supplier-product-category"><option value="">全部品类</option></select></label><label>商品分类<select id="supplier-product-class"><option value="">全部分类</option></select></label>`:`<label>订单状态<select id="supplier-order-status"><option value="">全部状态</option>${['待上传物流','已发货（待揽收核验）','已签收','异常','暂停处理','已停止'].map(s=>`<option ${f.status===s?'selected':''}>${s}</option>`).join('')}</select></label><label>货款状态<select id="supplier-order-bill-status"><option value="">全部货款状态</option>${['待核对','待运营复核','差异处理中','待结','结算中','已付款','待运营补齐'].map(x=>`<option ${f.billStatus===x?'selected':''}>${x}</option>`).join('')}</select></label><label>订单日期从<input id="supplier-order-from" type="date" value="${esc(f.from)}"></label><label>至<input id="supplier-order-to" type="date" value="${esc(f.to)}"></label>`}<button class="action-button" data-supplier-filter-reset>重置</button></div>`:''}<div id="supplier-content" class="supplier-portal-content">${supplierLoadingPlaceholder()}</div></div>`;
 }
 function supplierProductOptions(){const category=byId('supplier-product-category'),classification=byId('supplier-product-class');if(!category||!classification)return;const f=supplierPortalFilters.products,categories=[...new Set(supplierProducts.map(s=>s.category))].sort((a,b)=>a.localeCompare(b));if(!categories.includes(f.category))f.category='';category.innerHTML='<option value="">全部品类</option>'+categories.map(c=>`<option ${c===f.category?'selected':''}>${esc(c)}</option>`).join('');const labels=f.category?[...new Set(supplierProducts.filter(s=>s.category===f.category).flatMap(s=>s.classifications||[]))].sort():[];if(!labels.includes(f.classification))f.classification='';classification.innerHTML=`<option value="">${labels.length?'全部分类':''}</option>`+labels.map(c=>`<option ${c===f.classification?'selected':''}>${esc(c)}</option>`).join('');classification.disabled=!labels.length;}
 function supplierProductImage(p){return '/api/sku-images/'+encodeURIComponent(p.sku)+'?view=thumb&v='+encodeURIComponent(p.imageUpdatedAt||'')+'&u='+encodeURIComponent(sessionUser.username);}
@@ -246,14 +254,184 @@ function supplierBillBadge(r,own=currentRole==='supplier'){
  return status(label,tone);
 }
 function supplierOrderBillStatus(t){return supplierBillBadge(supplierFinanceRecords.find(r=>r.taskId===t.id),true);}
+const supplierMetricNames={
+ inventory:'库存货值',margin:'本月商品毛利',receivable:'待收货款',shortage:'缺货 SKU',
+ shipping:'待发货',exceptions:'异常订单',claimable:'待提交结算',receipts:'待确认到账'
+};
+function supplierMoney(cents,currency,unknown='成本待补'){
+ return cents==null?unknown:currency?`${esc(currency)} ${money(cents/100,currency)}`:'币种待补';
+}
+function supplierMetricAmounts(rows,field,empty,missing=()=> '成本待补'){
+ if(!rows.length)return empty;
+ return rows.map(row=>{
+   const value=row[field]==null?(row.currency?esc(row.currency)+' · '+missing(row):'币种待补'):supplierMoney(row[field],row.currency);
+   return `<span class="supplier-metric-amount">${value}</span>`;
+ }).join('');
+}
+async function loadSupplierStockPanel(){
+ const host=byId('supplier-valued-inventory');
+ if(!host||currentRole!=='supplier')return;
+ const owner=ensureSupplierResourceOwner();
+ try{
+   await fetchSupplierResource('performance',true);
+   if(host===byId('supplier-valued-inventory')&&owner===supplierResourceOwner)
+     host.innerHTML=inventoryPanel(null,new Map(supplierCache.performance.stockRows.map(r=>[r.sku,r])));
+ }catch(e){
+   if(host===byId('supplier-valued-inventory'))host.innerHTML=`<p class="drawer-help">${esc(e.message)}</p><button class="action-button" data-reload-supplier-stock>重新读取库存</button>`;
+ }
+}
+function supplierCashRows(data){
+ const available=settlementUnbatchedReceivables(data).map(r=>({orderNo:r.orderNo,taskId:r.taskId,currency:r.currency,
+   label:r.confirmedReceivable?'已确认 · 待开放结算':settlementOrderIsDue(r,data.today)?'可提交结算':'已确认 · 未到付款日',
+   reason:r.reason,dueDate:r.dueDate,unpaid:r.amount,inTransit:0}));
+ const batches=data.batches.filter(b=>!['已驳回','已撤销','已结清'].includes(b.status)).map(b=>({
+   batchId:b.id,orderNo:(b.orderNos||[]).join(' / '),currency:b.currency,label:b.status,
+   unpaid:settlementRemaining(b),inTransit:b.paid_cents-b.confirmed_cents}));
+ return [...available,...batches].filter(row=>row.unpaid+row.inTransit>0);
+}
+function supplierOverviewRows(tasks){
+ const data=settlementData;
+ return {
+   shipping:tasks.filter(t=>supplierTaskStage(t)==='待上传物流'),
+   exceptions:tasks.filter(t=>supplierTaskStage(t)==='异常'),
+   claimable:data.available.filter(r=>settlementOrderIsDue(r,data.today)),
+   receipts:data.payments.filter(p=>p.outstanding_cents>0),
+   receivable:supplierCashRows(data)
+ };
+}
+function supplierOverview(tasks){
+ const active=tasks.filter(t=>!t.cancelled&&!t.voided&&t.status!=='已撤回');
+ const rows=supplierOverviewRows(active),p=supplierCache.performance;
+ let cards;
+ if(selfOperatedSupplier()){
+   const totals=new Map();
+   for(const r of rows.receivable)totals.set(r.currency,(totals.get(r.currency)||0)+r.unpaid+r.inTransit);
+   const external=p.inventoryMode==='external';
+   cards=[
+     ['inventory',external?'外部系统管理':supplierMetricAmounts(p.stockTotals,'valueCents','暂无在库货品'),'查看在库 SKU'],
+     ['margin',supplierMetricAmounts(p.profitTotals,'profitCents','暂无经营记录',r=>supplierGroupPending(r,p.profitRows)),p.month+' · 按订单行查看'],
+     ['receivable',supplierMetricAmounts([...totals].map(([currency,amount])=>({currency,amount})),'amount','暂无待收货款'),'查看货款与到账'],
+     ['shortage',external?'外部系统管理':p.shortageRows.length,external?'已申报缺货 '+rows.exceptions.filter(t=>t.issueKind==='申报缺货').length+' 单':'查看库存缺口']
+   ];
+ }else{
+   cards=[['shipping',rows.shipping.length,'查看待发任务'],['exceptions',rows.exceptions.length,'查看异常任务'],
+     ['claimable',rows.claimable.length,'查看已到期订单'],['receipts',rows.receipts.length,'查看付款流水']];
+ }
+ return `<div class="supplier-overview-metrics">${cards.map(([key,value,detail])=>
+   `<button class="supplier-overview-metric" data-supplier-metric="${key}"><span>${supplierMetricNames[key]}</span><strong>${value}</strong><small>${esc(detail)} →</small></button>`).join('')}</div>
+   <div class="supplier-recent-heading"><h3>最近订单</h3><button class="action-button" data-supplier-all-orders>查看全部</button></div>${supplierPortalOrders(active.slice(0,8))}`;
+}
+function supplierMetricLine(title,values,actions=''){
+ return `<article class="supplier-metric-line"><h4>${esc(title)}</h4><dl>${values.map(([label,value])=>`<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>${actions}</article>`;
+}
+function supplierTaskLink(id){
+ return `<button class="action-button secondary" data-supplier-task="${esc(id)}">订单明细</button>`;
+}
+function supplierEarningKind(kind){
+ return kind==='sale'?'签收供货':kind==='refund'?'供货冲减':'供货调整';
+}
+function supplierMissingMargin(row){
+ if(row.revenueCents==null)return '货款待核定';
+ return row.costCurrency&&row.costCurrency!==row.currency?'币种待核对':'成本待补';
+}
+function supplierGroupPending(total,rows){
+ return supplierMissingMargin(rows.find(r=>r.currency===total.currency&&r.profitCents==null)||total);
+}
+function supplierProfitLines(rows){
+ return rows.map(r=>supplierMetricLine(r.orderNo+' · '+r.sku,[
+   ['核算日期',esc(r.date)],['业务类型',supplierEarningKind(r.kind)],['数量',esc(r.qty)],
+   ['供货收入',supplierMoney(r.revenueCents,r.currency,'货款待核定')],
+   ['出库成本',supplierMoney(r.costCents,r.costCurrency||r.currency)],
+   ['商品毛利',supplierMoney(r.profitCents,r.currency,supplierMissingMargin(r))]
+ ],supplierTaskLink(r.taskId)));
+}
+function openSupplierMetric(key){
+ if(currentRole!=='supplier'||currentPage!==0||!settlementData)return;
+ const p=supplierCache.performance,rows=supplierOverviewRows(supplierCache.tasks);
+ let detail=[],note='',action='';
+ switch(key){
+ case 'inventory':
+   if(!selfOperatedSupplier()||!p)return;
+   note=p.inventoryMode==='external'?'外部系统库存未同步，数量和货值待取得外部记录。':'按本方在库商品成本计价，已预留的商品仍计入货值。';
+   detail=p.stockRows.map(r=>supplierMetricLine(r.sku,[
+     ['产品名称',esc(r.name||'—')],['在库量',r.onHand==null?'外部系统管理':esc(r.onHand)],
+     ['可用量',r.available==null?'外部系统管理':esc(r.available)],['库存货值',supplierMoney(r.stockValueCents,r.currency,p.inventoryMode==='external'?'外部系统管理':'成本待补')]
+   ]));break;
+ case 'margin':
+   if(!selfOperatedSupplier()||!p)return;
+   note=p.month+' · 供货收入减去对应出库成本，按币种独立核算。';
+   detail=supplierProfitLines(p.profitRows);
+   action='<button class="action-button" data-supplier-finance-tab="earnings">查看经营收益</button>';break;
+ case 'shortage':
+   if(!selfOperatedSupplier()||!p)return;
+   note=p.inventoryMode==='external'?'外部系统库存未同步，无法计算实际缺口。':'按本方待履约需求与可用库存计算。';
+   if(p.inventoryMode==='external'){
+     detail=rows.exceptions.filter(t=>t.issueKind==='申报缺货').map(t=>supplierMetricLine(t.order_no,[
+       ['异常类型','申报缺货'],['申报说明',esc(t.note||'—')]],supplierTaskLink(t.id)));
+   }else detail=p.shortageRows.map(r=>supplierMetricLine(r.sku,[['产品名称',esc(r.name||'—')],['需求量',esc(r.required)],
+     ['可用量',esc(r.available)],['缺货数量',esc(r.shortage)]]));break;
+ case 'receivable':
+   note='汇总已签收并确认的货款，包含未到结算日和已付待确认的金额。';
+   detail=rows.receivable.map(r=>supplierMetricLine(r.orderNo,[['结算状态',esc(r.label)],...(r.reason?[['结算说明',esc(r.reason)]]:[]),
+     ...(r.dueDate?[['到期日',esc(r.dueDate)]]:[]),
+     ['待平台付款',supplierMoney(r.unpaid,r.currency)],['已付待确认',supplierMoney(r.inTransit,r.currency)]],
+     r.batchId?`<button class="action-button secondary" data-settlement-open="${esc(r.batchId)}">${esc(r.batchId)}</button>`:supplierTaskLink(r.taskId)));break;
+ case 'shipping': case 'exceptions':
+   detail=rows[key].map(t=>supplierMetricLine(t.order_no,[['订单日期',esc(t.orderDate||t.created_at.slice(0,10))],
+     ['SKU / 数量',t.payload.items.map(i=>esc(i.sku)+' × '+esc(i.qty)).join(' / ')],
+     ['发货状态',esc(supplierTaskStage(t))],...(t.issueKind?[['异常类型',esc(t.issueKind)]]:[]),...(t.note?[['备注',esc(t.note)]]:[])],supplierTaskLink(t.id)));break;
+ case 'claimable':
+   detail=rows.claimable.map(r=>supplierMetricLine(r.orderNo,[['到期日',esc(r.dueDate)],['应结金额',supplierMoney(r.amount,r.currency)]],supplierTaskLink(r.taskId)));
+   action='<button class="action-button" data-supplier-finance-tab="available">前往可结算订单</button>';break;
+ case 'receipts': {
+   const batches=new Map(settlementData.batches.map(b=>[b.id,b]));
+   detail=rows.receipts.map(r=>supplierMetricLine(r.reference||r.id,[['订单号',esc(r.orderNos.join(' / '))],
+     ['结算单',esc(r.batch_id)],['待确认金额',supplierMoney(r.outstanding_cents,batches.get(r.batch_id).currency)]],
+     `<button class="action-button secondary" data-settlement-open="${esc(r.batch_id)}" data-focus-payment="${esc(r.id)}">查看 / 确认到账</button>`));break;
+ }
+ default:return;
+ }
+ const emptyText=key==='shortage'&&p.inventoryMode==='external'?'暂无已申报缺货的订单。':'暂无对应记录。';
+ showDrawer('SUPPLIER WORKSPACE',supplierMetricNames[key],`<div class="supplier-metric-detail" data-supplier-metric-detail="${key}">${note?`<p class="drawer-help">${esc(note)}</p>`:''}${action}${detail.join('')||'<p class="drawer-help">'+emptyText+'</p>'}</div>`);
+}
+async function loadSupplierEarnings(){
+ const host=byId('supplier-earnings'),input=byId('supplier-earnings-month');
+ if(!host||!input||!selfOperatedSupplier())return;
+ const owner=ensureSupplierResourceOwner(),month=input.value;
+ const path='suppliers/performance'+(month?'?month='+encodeURIComponent(month):'');
+ const revision=String(Number(host.dataset.revision||0)+1);
+ host.dataset.revision=revision;
+ host.textContent='正在读取经营数据…';
+ const current=()=>host===byId('supplier-earnings')&&owner===supplierResourceOwner&&host.dataset.revision===revision;
+ try{
+   const p=await supplierRequest(path);
+   if(!current())return;
+   input.value=p.month;
+   const summaries=p.profitTotals.map(r=>`<div class="settlement-currency-metrics"><strong>${esc(r.currency||'币种待补')}</strong>
+     <span>供货收入<b>${supplierMoney(r.revenueCents,r.currency,'货款待核定')}</b></span><span>出库成本<b>${supplierMoney(r.costCents,r.currency)}</b></span>
+     <span>商品毛利<b>${supplierMoney(r.profitCents,r.currency,supplierGroupPending(r,p.profitRows))}</b></span>${r.pending?`<span>待补记录<b>${esc(r.pending)}</b></span>`:''}</div>`).join('');
+   host.innerHTML=summaries+(p.profitRows.length?`<div class="supplier-earnings-rows">${supplierProfitLines(p.profitRows).join('')}</div>`:supplierEmptyState('本月暂无经营记录','签收供货和已核准的货款调整将列在这里。'));
+ }catch(e){if(current())host.textContent=e.message+'，请刷新数据重试。';}
+}
+document.addEventListener('change',e=>{if(e.target.id==='supplier-earnings-month')loadSupplierEarnings();});
+document.addEventListener('click',e=>{
+ const button=e.target.closest('button');if(!button||currentRole!=='supplier')return;
+ if(button.hasAttribute('data-reload-supplier-stock'))return loadSupplierStockPanel();
+ if(button.dataset.supplierMetric)return openSupplierMetric(button.dataset.supplierMetric);
+ if(button.hasAttribute('data-supplier-all-orders')){
+   Object.assign(supplierPortalFilters.orders,{query:'',status:'',billStatus:'',from:'',to:''});return renderRole('supplier',2);
+ }
+ if(button.dataset.supplierFinanceTab){
+   ensureSettlementOwner();settlementTab=button.dataset.supplierFinanceTab;
+   settlementFilter={q:'',currency:'',due:settlementTab==='available'?'已到期（含逾期）':'',status:'',month:''};closeDrawer();renderRole('supplier',3);
+ }
+});
 function supplierPortalOrders(rows){
  const bills=new Map(supplierFinanceRecords.map(r=>[r.taskId,r]));
  return `<div class="supplier-table-scroll"><table class="supplier-table supplier-orders-table"><colgroup>${[3,14,10,16,8,10,9,9,11,10].map(w=>`<col style="width:${w}%">`).join('')}</colgroup><thead><tr>${['序号','订单号 / 日期','收件人','SKU / 数量','发货地点','账单金额','发货状态','货款状态','物流','操作'].map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.length?rows.map((t,i)=>{const stage=supplierTaskStage(t),items=t.payload.items,r=bills.get(t.id),bill=r?.bill;return `<tr><td>${i+1}</td><td><strong>${esc(t.order_no)}</strong><small>${esc(t.orderDate||t.created_at.slice(0,10))}</small></td><td>${esc(t.payload.recipientName)}<small>${esc(t.payload.city)}</small></td><td>${items.slice(0,2).map(x=>`<strong>${esc(x.sku)} × ${x.qty}</strong>`).join('<br>')}<small>${items.length} 款 · 共 ${items.reduce((n,x)=>n+Number(x.qty),0)} 件</small></td><td>${esc(bill?.origin||'待运营补齐')}</td><td>${bill?`<strong>${money(bill.total_cents/100,bill.currency)}</strong><small>${esc(bill.currency)}${r.stale?' · 待重算':''}</small>`:'—'}</td><td>${status(stage,supplierTaskTone(stage))}</td><td>${supplierBillBadge(r,true)}</td><td>${esc(t.carrier||'—')}<small>${esc(t.tracking_no||'')}</small></td><td><div class="supplier-order-actions"><button class="action-button supplier-process-action supplier-action-${supplierOrderActionTone(t,r)}" data-supplier-task="${esc(t.id)}">${supplierOrderEntryLabel(t,r)}</button></div></td></tr>`;}).join(''):'<tr><td colspan="10" class="supplier-empty">'+supplierEmptyState('暂无匹配订单','调整上方筛选条件后重试。')+'</td></tr>'}</tbody></table></div><div class="supplier-list-footer">共 ${rows.length} 个订单 · 蓝：待上传 · 橙：待核对 · 紫：审核中 · 绿：已发货/待结 · 青：已签收/付款 · 红：异常</div>`;
 }
 function renderSupplierPortal(){if(currentPage===3)return renderSupplierFinance();const host=byId('supplier-content');if(!host)return;const tasks=supplierCache.tasks.slice().sort((a,b)=>String(b.orderDate||b.created_at).localeCompare(String(a.orderDate||a.created_at))||b.created_at.localeCompare(a.created_at));
- if(currentPage===0){const active=tasks.filter(t=>!t.cancelled&&!t.voided&&t.status!=='已撤回'),counts=s=>active.filter(t=>supplierTaskStage(t)===s).length;
- const cards=[['商品 SKU',supplierProducts.length,'products'],['订单总数',active.length,''],['待核对货款',supplierFinanceRecords.filter(r=>supplierBillStage(r)==='待核对').length,'bills'],['待上传物流',counts('待上传物流'),'待上传物流'],['已发货',counts('已发货（待揽收核验）'),'已发货（待揽收核验）'],['已签收',counts('已签收'),'已签收'],['异常订单',counts('异常'),'异常']];
- host.innerHTML=`<div class="supplier-overview-metrics">${cards.map(([label,n,filter])=>`<button class="supplier-overview-metric" data-supplier-overview-filter="${esc(filter)}"><span>${label}</span><strong>${n}</strong><small>点击查看明细 →</small></button>`).join('')}</div><div class="supplier-recent-heading"><h3>最近订单</h3><button class="action-button" data-page="2">查看全部</button></div>${supplierPortalOrders(active.slice(0,8))}`;return;}
+ if(currentPage===0){host.innerHTML=supplierOverview(tasks);return;}
  if(currentPage===1){const f=supplierPortalFilters.products,q=f.query.trim().toLowerCase(),rows=supplierProducts.filter(p=>(!f.category||p.category===f.category)&&(!f.classification||(p.classifications||[]).includes(f.classification))&&`${p.sku} ${p.name}`.toLowerCase().includes(q)).sort((a,b)=>a.sku.localeCompare(b.sku,undefined,{numeric:true}));
  host.innerHTML=`<div class="supplier-table-scroll"><table class="supplier-table supplier-products-table"><colgroup>${[3,5,9,13,7,7,8,5,7,9,9,5,13].map(w=>`<col style="width:${w}%">`).join('')}</colgroup><thead><tr>${['序号','产品图片','SKU','产品名称','品类','规格类型','分类','币种','供货价','国内供货价','国外供货价','库存','操作'].map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.length?rows.map((p,i)=>`<tr><td>${i+1}</td><td>${p.hasImage?`<img src="${esc(supplierProductImage(p))}" width="44" height="44" loading="lazy" decoding="async" alt="${esc(p.sku)}">`:'—'}</td><td><strong>${esc(p.sku)}</strong></td><td>${esc(p.name)}</td><td>${esc(p.category)}</td><td>${esc(p.specType||'—')}</td><td>${supplierClassificationTags(p.classifications)}</td><td>${esc(p.currency)}</td><td>${p.supplyPrice==null?'—':money(p.supplyPrice,p.currency)}</td>${skuPriceOrigins.map(([,origin])=>`<td>${skuOriginAmount(p.originPrices?.[origin])}</td>`).join('')}<td>${p.inventoryMode==='external'?'外部系统管理库存':esc(p.availableQty??0)}</td><td><button class="action-button" data-supplier-product="${esc(p.sku)}">详情</button> <button class="action-button secondary" data-sku-propose="${esc(p.sku)}">申请修改</button></td></tr>`).join(''):'<tr><td colspan="13" class="supplier-empty">'+supplierEmptyState('暂无匹配商品','请联系管理员核对 SKU 与品类的绑定关系。')+'</td></tr>'}</tbody></table></div><div class="supplier-list-footer">共 ${rows.length} 个 SKU</div>`;return;}
  const f=supplierPortalFilters.orders,q=f.query.trim().toLowerCase();if(f.from&&f.to&&f.from>f.to){host.innerHTML='<p class="history-warning">开始日期不能晚于结束日期。</p>';return;}
@@ -270,7 +448,6 @@ function renderSupplierBindings(){const host=byId('supplier-binding-rows');if(!h
 document.addEventListener('input',e=>{if(e.target.id==='supplier-binding-search')renderSupplierBindings();});
 document.addEventListener('change',e=>{if(currentRole!=='supplier')return;const p=supplierPortalFilters.products,o=supplierPortalFilters.orders;if(e.target.id==='supplier-product-category'){p.category=e.target.value;p.classification='';supplierProductOptions();}else if(e.target.id==='supplier-product-class')p.classification=e.target.value;else if(e.target.id==='supplier-order-status')o.status=e.target.value;else if(e.target.id==='supplier-order-bill-status')o.billStatus=e.target.value;else if(e.target.id==='supplier-order-from')o.from=e.target.value;else if(e.target.id==='supplier-order-to')o.to=e.target.value;else return;renderSupplierPortal();});
 document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.supplierProduct)return supplierProductDetail(b.dataset.supplierProduct);if(b.hasAttribute('data-supplier-bindings'))return openSupplierSkuBindings();
- if(b.hasAttribute('data-supplier-overview-filter')){const filter=b.dataset.supplierOverviewFilter;Object.assign(supplierPortalFilters.orders,{query:'',status:['products','bills'].includes(filter)?'':filter,billStatus:'',from:'',to:''});if(filter==='bills')supplierPortalFilters.orders.billStatus='待核对';return renderRole('supplier',filter==='products'?1:2);}
  if(b.hasAttribute('data-supplier-filter-reset')){Object.assign(supplierPortalFilters.products,{query:'',category:'',classification:''});Object.assign(supplierPortalFilters.orders,{query:'',status:'',billStatus:'',from:'',to:''});return renderRole('supplier',currentPage);}
  if(b.dataset.supplierBindingSave){const code=b.dataset.supplierBindingSave,p=supplierSkuBindingRows.find(x=>x.sku===code),select=[...document.querySelectorAll('[data-binding-sku]')].find(x=>x.dataset.bindingSku===code);b.disabled=true;try{await supplierRequest('suppliers/sku-binding',{sku:code,supplierId:select.value,version:p.bindingVersion});supplierSkuBindingRows=(await supplierRequest('suppliers/catalog')).products;supplierCache.accounts=(await supplierRequest('suppliers')).accounts;renderSupplierBindings();toast('SKU 绑定已更新');}catch(e){toast(e.message);}finally{b.disabled=false;}}
 });
@@ -314,7 +491,7 @@ document.addEventListener('click',async e=>{const button=e.target.closest('butto
 let supplierFocusRefreshing=false;
 window.addEventListener('focus',async()=>{
  if(supplierFocusRefreshing||document.hidden||byId('action-drawer')?.classList.contains('show')||document.activeElement?.matches('input,textarea,select'))return;
- const role=currentRole,page=currentPage;if(byId('settlement-bill-list'))return loadSettlementBills(false);if(byId('settlement-content')){await loadSettlementCenter(false);return;}if(!sessionUser||!(role==='supplier'||(role==='operations'&&[6,9].includes(page))))return;
+ const role=currentRole,page=currentPage;if(byId('supplier-earnings'))return loadSupplierEarnings();if(byId('settlement-bill-list'))return loadSettlementBills(false);if(byId('settlement-content')){await loadSettlementCenter(false);return;}if(!sessionUser||!(role==='supplier'||(role==='operations'&&[6,9].includes(page))))return;
  supplierFocusRefreshing=true;const scroll=[...document.querySelectorAll('.supplier-table-scroll,.operations-order-scroll')].map(el=>({selector:el.classList.contains('supplier-table-scroll')?'.supplier-table-scroll':'.operations-order-scroll',top:el.scrollTop}));
  try{if(byId('supplier-content'))await loadSupplierWorkspace();else{await hydrateState();if(currentRole===role&&currentPage===page&&!byId('action-drawer')?.classList.contains('show'))renderRole(role,page);}for(const s of scroll){const el=document.querySelector(s.selector);if(el)el.scrollTop=s.top;}}catch(e){}finally{supplierFocusRefreshing=false;}
 });
@@ -448,7 +625,8 @@ async function submitSupplierPanel(action){
   else{panel.r=r;byId('unified-goods').innerHTML=supplierPanelGoods(panel.t,r);byId('unified-bill').innerHTML=supplierPanelBill(r);}
   byId('unified-summary').innerHTML=supplierPanelSummary(panel.t,panel.r);scroll.scrollTop=top;
   panel.historyLoaded=false;if(byId('unified-history').open)loadSupplierPanelHistory();
-  renderSupplierRows();
+  if(currentRole==='supplier'&&currentPage===0)await loadSupplierWorkspace(false);
+  else renderSupplierRows();
   toast(shipment?(action==='exception'?'物流异常已提交，等待运营处理':'物流信息已同步，无需二次核实'):'货款记录已提交');
   if(shipment&&supplierBillStage(panel.r)==='待核对')byId('unified-summary').insertAdjacentHTML('beforeend','<button class="action-button" data-unified-next-bill>还有货款待核对 →</button>');
  }catch(e){toast(saved?'已保存，但最新状态读取失败。请关闭后重新打开订单核实，勿重复提交。':e.message);if(saved){panel.refreshRequired=true;target.insertAdjacentHTML('afterbegin','<p class="history-warning">本次操作已保存，请重新打开订单获取最新状态。</p>');}}

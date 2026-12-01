@@ -23,10 +23,33 @@ async function supplierStockState(env,state,user){
  ).bind(user.supplierId).all()]);
  return supplierStockView(state,user.supplierId,[...catalog,...(tasks.results||[]).map(item=>({...item,supplierId:user.supplierId}))]);
 }
+// A legacy receipt with missing prices, or with mixed currencies in a landed-cost
+// batch, cannot prove the unit cost of the stock it contributed.
+function incompleteStockCosts(view){
+ const currencies=new Map(view.skus.map(s=>[s.sku,s.currency])),batches=new Map(),unknown=new Set();
+ for(const [index,p] of view.purchases.entries()){
+  if(p.status!=='已入库')continue;
+  const key=p.poNo||p.batch||index;
+  if(!batches.has(key))batches.set(key,[]);
+  batches.get(key).push(p);
+ }
+ const amount=v=>v!==null && v!==undefined && v!=='' && Number.isFinite(Number(v)) && Number(v)>=0;
+ for(const lines of batches.values()){
+  const currenciesUsed=new Set(lines.map(p=>p.currency||currencies.get(p.sku)));
+  const incomplete=currenciesUsed.size!==1 || lines.some(p=>!amount(p.price) ||
+    !currencies.get(p.sku) || (p.currency && p.currency!==currencies.get(p.sku)) ||
+    [p.domesticFreight,p.internationalFreight,p.tax,p.otherCost].some(v=>v!=null && !amount(v)));
+  if(incomplete)for(const p of lines)unknown.add(p.sku);
+ }
+ for(const issue of view.orders)if(issue.taskId && (!Number.isSafeInteger(issue.costCents) ||
+   issue.costCents<0 || issue.currency!==currencies.get(issue.sku)))unknown.add(issue.sku);
+ return unknown;
+}
 function recordSupplierStockIssue(state,task,items,stamp){
  const book=supplierStockBook(state,task.supplier_id);
  if(book.issues.some(issue=>issue.taskId===task.id))return '';
- const inventory=serverInventory(supplierStockView(state,task.supplier_id,[]));
+ const view=supplierStockView(state,task.supplier_id,[]), inventory=serverInventory(view);
+ const unknown=incompleteStockCosts(view);
  const quantities=new Map();
  for(const item of items)quantities.set(item.sku,(quantities.get(item.sku)||0)+Number(item.qty));
  for(const [sku,qty] of quantities){
@@ -36,7 +59,7 @@ function recordSupplierStockIssue(state,task,items,stamp){
  for(const [sku,qty] of quantities){
   const currency=state.skus.find(s=>s.sku===sku)?.currency||'USD';
   book.issues.push({taskId:task.id,orderNo:task.order_no,sku,qty,date:stamp.slice(0,10),fulfillmentStatus:'已发货',
-    currency,costCents:Math.round(inventory[sku].avg*qty*100)});
+    currency,costCents:unknown.has(sku)?null:Math.round(inventory[sku].avg*qty*100)});
  }
  return '';
 }
@@ -131,6 +154,7 @@ async function suppliersApi(req,env,u,url){
  if(path.startsWith('/api/supplier-tasks')){await releaseSupplierTasks(env);await syncSupplierLogistics(env);}
  const row=await env.DB.prepare('SELECT payload,version FROM business_state WHERE id=1').first(),state=row?JSON.parse(row.payload):{};
  if(!row)return json({error:'系统尚未初始化'},409);
+ if(path==='/api/suppliers/performance')return supplierPerformanceApi(req,env,u,url,state);
  const orderLines=new Map();for(const x of state.orders||[]){if(!orderLines.has(x.orderNo))orderLines.set(x.orderNo,[]);orderLines.get(x.orderNo).push(x);}
  const linesFor=no=>orderLines.get(no)||[];
  if(/^\/api\/suppliers\/[^/]+\/legacy-stock$/.test(path)&&method==='POST'){
@@ -212,13 +236,14 @@ async function suppliersApi(req,env,u,url){
   const tasks=(await env.DB.prepare(u.role==='supplier'?"SELECT t.*,a.name AS supplier_name,CASE WHEN length(t.tracking_no)>0 THEN t.shipped_inventory_mode ELSE a.inventory_mode END AS inventoryMode FROM supplier_tasks t JOIN supplier_accounts a ON a.id=t.supplier_id WHERE supplier_id=? AND t.status NOT IN ('待放行','已撤回') ORDER BY t.created_at DESC":'SELECT t.*,a.name AS supplier_name,CASE WHEN length(t.tracking_no)>0 THEN t.shipped_inventory_mode ELSE a.inventory_mode END AS inventoryMode FROM supplier_tasks t JOIN supplier_accounts a ON a.id=t.supplier_id ORDER BY t.created_at DESC').bind(...(u.role==='supplier'?[u.supplierId]:[])).all()).results||[];
   const visible=tasks.filter(t=>u.role==='supplier'||supplierScope(u,state,linesFor(t.order_no))).map(t=>({...t,payload:JSON.parse(t.payload),blocked:supplierBlocked(linesFor(t.order_no)),cancelled:linesFor(t.order_no).some(x=>['待运营审核','待退款','已取消','已退款'].includes(x.cancellationStatus)||x.fulfillmentStatus==='已取消'),orderDate:linesFor(t.order_no)[0]?.date||t.created_at.slice(0,10),delivered:linesFor(t.order_no).length>0&&linesFor(t.order_no).every(x=>x.fulfillmentStatus==='已签收'),voided:linesFor(t.order_no).some(x=>isVoidedOrder(x)),events:[]}));
   const result={tasks:visible,carriers:['USPS','UPS','FedEx','DHL','Other']};
+  const exceptions=visible.filter(t=>t.status==='异常').map(t=>t.id);
+  if(exceptions.length && (u.role==='supplier' || (u.role==='operations' && url.searchParams.get('view')==='fulfillment'))){
+   const reports=await env.DB.prepare("SELECT t.id,(SELECT CASE WHEN json_valid(e.detail) THEN json_extract(e.detail,'$.issueKind') END FROM supplier_events e WHERE e.object_id=t.id AND e.action IN ('exception','return') ORDER BY e.created_at DESC,e.rowid DESC LIMIT 1) AS kind FROM supplier_tasks t WHERE t.id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(exceptions)).all();
+   const kinds=new Map(reports.results.map(r=>[r.id,r.kind]));
+   for(const t of visible)if(t.status==='异常')t.issueKind=kinds.get(t.id);
+  }
   if(u.role==='operations' && url.searchParams.get('view')==='fulfillment'){
    const legacy=state.legacyWarehouseSupplierId?await env.DB.prepare('SELECT name FROM supplier_accounts WHERE id=?').bind(state.legacyWarehouseSupplierId).first():null;
-   if(visible.some(t=>t.status==='异常')){
-    const reports=(await env.DB.prepare("SELECT t.id,(SELECT CASE WHEN json_valid(e.detail) THEN json_extract(e.detail,'$.issueKind') END FROM supplier_events e WHERE e.object_id=t.id AND e.action IN ('exception','return') ORDER BY e.created_at DESC,e.rowid DESC LIMIT 1) AS kind FROM supplier_tasks t WHERE t.status='异常'").all()).results||[];
-    const kinds=new Map(reports.map(r=>[r.id,r.kind]));
-    for(const t of visible)if(t.status==='异常')t.issueKind=kinds.get(t.id);
-   }
    result.fulfillment=operationsFulfillmentRows(state,u,orderLines,visible,legacy?.name);
   }
   return json(result);

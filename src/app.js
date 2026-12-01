@@ -1483,7 +1483,7 @@ function operationsHome() {
       (s) => (inv[s.sku]?.available || 0) <= Number(s.lowStock || 0),
     ).length,
     f = financeStats();
-  return `${opHeader("运营数据中心", `当前统计周期：${periodLabel()}。${currentCustomer === "ALL" ? "全部分销商" : currentCustomer}。`, importButton("sku", "导入 SKU") + importButton("order", "导入订单"))}<div class="scope-note"><strong data-i18n-raw>${esc(sessionUser.username)}</strong><span>可管理品类</span>${db.assignedCategories.map((c) => status(c, "green")).join("")}<small>品类范围由管理员账号分配</small></div>${operationsWorkQueue()}<div class="metric-grid finance-metrics operations-finance-summary">${collectionTotalMetric(f.orders, f.codCollected)}${metric("订单总应收", money(f.receivable), `剩余应收 ${money(f.remaining)}`, "$")}${metric("已结算金额", money(f.received), "已确认资金＋余额抵扣；不含授信", "✓", "up")}${metric("商品与物流成本", f.incomplete ? "待核对" : money(f.totalCost), `仅计已付款 · 商品 ${money(f.cost)} · 物流 ${money(f.shipping)} · 手续费 ${money(f.fees)}`, "−")}${metric("预计公司利润", f.incomplete ? "待核对" : money(f.profit), financeProfitBreakdown(f), "↗", f.profit >= 0 ? "up" : "warn")}</div><div class="metric-grid settlement-metrics operations-refund-summary">${distributorRefundMetric(f.orders)}${metric("待返代收货款", money(f.pendingRefund), "公司暂时代管负债", "↩", f.pendingRefund ? "warn" : "up")}${metric("已返待确认", money(f.sentUnconfirmed), "等待分销商确认到账", "…")}${metric("异常订单", f.exceptions, "付款或返款异常", "!", f.exceptions ? "warn" : "up")}${metric("已付款待发货", f.orders.filter((g) => g[0].paymentStatus === "已付款" && !["已发货", "已签收"].includes(g[0].fulfillmentStatus)).length, "需要仓库履约", "⇢")}</div><div class="metric-grid">${metric("分销商账号", db.customers.length, "运营可创建和查看", "♙")}${metric("本仓可用库存", stock, `已锁定 ${locked} 件 · 待锁库需求 ${pending} 件`, "▦")}${metric("库存货值", value, "共享库存 · 现存数量 × 到岸均价", "$")}${metric("低库存 SKU", low, "按本仓可用量与补货阈值统计", "!", low ? "warn" : "up")}</div>`;
+  return `${opHeader("运营数据中心", `当前统计周期：${periodLabel()}。${currentCustomer === "ALL" ? "全部分销商" : currentCustomer}。`, importButton("sku", "导入 SKU") + importButton("order", "导入订单"))}<div class="scope-note"><strong data-i18n-raw>${esc(sessionUser.username)}</strong><span>可管理品类</span>${db.assignedCategories.map((c) => status(c, "green")).join("")}<small>品类范围由管理员账号分配</small></div>${operationsWorkQueue()}<div class="metric-grid finance-metrics operations-finance-summary">${collectionTotalMetric(f.orders, f.codCollected)}${metric("订单总应收", money(f.receivable), `剩余应收 ${money(f.remaining)}`, "$")}${metric("已结算金额", money(f.received), "已确认资金＋余额抵扣；不含授信", "✓", "up")}${metric("商品与物流成本", f.incomplete ? "待核对" : money(f.totalCost), `仅计已付款 · 商品 ${money(f.cost)} · 物流 ${money(f.shipping)} · 手续费 ${money(f.fees)}`, "−")}${metric("平台预计利润", f.incomplete ? "待核对" : money(f.profit), financeProfitBreakdown(f), "↗", f.profit >= 0 ? "up" : "warn")}</div><div class="metric-grid settlement-metrics operations-refund-summary">${distributorRefundMetric(f.orders)}${metric("待返代收货款", money(f.pendingRefund), "公司暂时代管负债", "↩", f.pendingRefund ? "warn" : "up")}${metric("已返待确认", money(f.sentUnconfirmed), "等待分销商确认到账", "…")}${metric("异常订单", f.exceptions, "付款或返款异常", "!", f.exceptions ? "warn" : "up")}${metric("已付款待发货", f.orders.filter((g) => g[0].paymentStatus === "已付款" && !["已发货", "已签收"].includes(g[0].fulfillmentStatus)).length, "需要仓库履约", "⇢")}</div><div class="metric-grid">${metric("分销商账号", db.customers.length, "运营可创建和查看", "♙")}${metric("本仓可用库存", stock, `已锁定 ${locked} 件 · 待锁库需求 ${pending} 件`, "▦")}${metric("库存货值", value, "共享库存 · 现存数量 × 到岸均价", "$")}${metric("低库存 SKU", low, "按本仓可用量与补货阈值统计", "!", low ? "warn" : "up")}</div>`;
 }
 function customerPage() {
   const rows = db.customers
@@ -1729,14 +1729,14 @@ function purchaseBatchPanel() {
     ),
   );
 }
-function inventoryPanel(codes) {
+function inventoryPanel(codes, observedStock, historical=false) {
   const inv = inventory(),
     products = codes ? db.skus.filter(s=>db.assignedCategories.includes(s.category) && codes.has(s.sku)) : managedSkus(),
-    rows = products.map((s) => {
-      const x = inv[s.sku] || {},
+    rows = products.filter(s=>!historical||inv[s.sku]?.inQty||inv[s.sku]?.outQty||inv[s.sku]?.locked).map((s) => {
+      const x = inv[s.sku] || {}, observed=observedStock?.get(s.sku),available=observed?.available??x.available??0,
         shortage = Math.max(
           x.shortage || 0,
-          Number(s.lowStock || 0) - Number(x.available || 0),
+          Number(s.lowStock || 0) - available,
         );
       return [
         s.sku,
@@ -1747,18 +1747,18 @@ function inventoryPanel(codes) {
         x.inQty || 0,
         x.outQty || 0,
         x.locked || 0,
-        x.stock || 0,
-        x.available || 0,
-        shortage,
-        money(x.avg, s.currency),
-        money((x.stock || 0) * (x.avg || 0), s.currency),
-        (x.available || 0) <= s.lowStock
+        observed?.onHand??x.stock??0,
+        available,
+        ...(historical?[]:[shortage,
+        observedStock?(observed?.unitCost==null?'成本待补':money(observed.unitCost,s.currency)):money(x.avg, s.currency),
+        observedStock?(observed?.stockValueCents==null?'成本待补':money(observed.stockValueCents/100,s.currency)):money((x.stock || 0) * (x.avg || 0), s.currency),
+        available <= s.lowStock
           ? status("缺货/低库存", "red")
-          : status("正常", "green"),
+          : status("正常", "green")]),
       ];
     });
   return panel(
-    "库存管理",
+    historical?'历史平台台账':'库存管理',
     `${periodLabel()}只影响期间入库/出库；库存结余按全部历史记录计算`,
     table(
       [
@@ -1770,12 +1770,12 @@ function inventoryPanel(codes) {
         "累计入库",
         "累计出库",
         "已锁定",
-        "当前现存",
-        "当前可用",
-        "建议补货",
+        historical?'台账结余':'当前现存',
+        historical?'台账可用':'当前可用',
+        ...(historical?[]:["建议补货",
         "移动平均成本",
         "库存货值",
-        "状态",
+        "状态"]),
       ],
       rows,
     ),
@@ -1793,7 +1793,12 @@ async function openLegacyInventory(orderNo) {
 }
 function supplierInventoryPage(page) {
   const externallyManaged = sessionUser?.inventoryMode === "external";
-  if (page === 4) return opHeader("库存管理", externallyManaged ? "当前库存由外部系统管理。此处仅显示平台台账记录。" : "按 SKU 查看本供应商的库存、出库数量与货值。", "", {hideCustomer:true}) + inventoryPanel();
+  if(page===4){
+    const heading=opHeader('库存管理',externallyManaged?'当前库存由外部系统管理，平台尚未同步实物数量和库存货值。':'按 SKU 查看本供应商的库存、出库数量与货值。','',{hideCustomer:true});
+    if(externallyManaged)return heading+'<details class="supplier-stock-history"><summary>历史平台台账</summary>'+inventoryPanel(null,null,true)+'</details>';
+    setTimeout(loadSupplierStockPanel,0);
+    return heading+'<div id="supplier-valued-inventory" aria-live="polite">正在读取库存台账…</div>';
+  }
   const actions = '<button class="action-button secondary" data-template="purchase">下载采购模板</button>' + importButton("purchase", "导入采购");
   return opHeader("采购入库", externallyManaged ? "当前库存由外部系统管理，发货无需在此登记采购入库。" : "登记本供应商采购批次、成本、实收及破损数量。", actions, {hideCustomer:true}) + purchaseBatchPanel();
 }
@@ -3473,7 +3478,7 @@ function financeHome() {
     reviews=new Set(statement.flatMap(r=>r.state==='待对账' ? (r.reviews || []).filter(e=>!e.confirmation && !e.reversal).map(e=>e.id) : [])),
     unreconciled = f.unreconciled+reviews.size,
     refundReview = f.groups.filter(g => canFinanceReviewRefund(g[0])).length;
-  return `${financeHeader("财务控制中心", `${periodLabel()} · 财务负责复核、对账和报表，不替代运营付款审核。`, `<button class="primary-button" data-export-finance="summary">⇩ 导出财务明细</button>`)}${financeFxPanel()}<div class="finance-principle"><strong>资金口径</strong><span>代收货款不计入公司营业收入</span><span>应返分销商金额计入代收负债</span><span>成本＝采购价＋物流＋手续费；取消订单不计入</span></div><div class="metric-grid finance-metrics">${metric("订单总应收", money(f.revenue), `剩余应收 ${money(f.remaining)}`, "$")}${metric("商品与物流成本", f.incomplete ? "待核对" : money(f.totalCost), `采购 ${money(f.productCost)} · 物流 ${money(f.shippingCost)} · 手续费 ${money(f.fees)}`, "−")}${metric("预计公司利润", f.incomplete ? "待核对" : money(f.profit), financeProfitBreakdown(f), "↗", f.profit >= 0 ? "up" : "warn")}${collectionTotalMetric(f.groups, f.codCollected)}</div><div class="metric-grid">${metric("待返代收负债", money(f.refundLiability), "尚未由分销商确认", "↩", "warn")}${metric("待完成对账", unreconciled, "运营已确认、财务未对账", "✓", unreconciled ? "warn" : "up")}${metric("待复核返款", refundReview, "运营已返款、等待财务复核", "…", refundReview ? "warn" : "up")}${metric("异常事项", exceptions, "付款、返款及往来账差异", "!", exceptions ? "warn" : "up")}</div><div class="content-grid">${financeReceiptPanel(true,pending)}${panel("财务待办", "所有金额状态保留独立审计轨迹", `<div class="quick-grid"><button data-page="1"><strong>收款对账</strong><span>${unreconciled} 笔待财务确认</span></button><button data-page="2"><strong>代收资金</strong><span>查看代收资产与负债</span></button><button data-page="3"><strong>返款复核</strong><span>${refundReview} 笔待复核</span></button><button data-page="6"><strong>异常与审计</strong><span>${exceptions} 个异常事项</span></button></div>`)}</div>`;
+  return `${financeHeader("财务控制中心", `${periodLabel()} · 财务负责复核、对账和报表，不替代运营付款审核。`, `<button class="primary-button" data-export-finance="summary">⇩ 导出财务明细</button>`)}${financeFxPanel()}<div class="finance-principle"><strong>资金口径</strong><span>代收货款不计入公司营业收入</span><span>应返分销商金额计入代收负债</span><span>成本＝采购价＋物流＋手续费；取消订单不计入</span></div><div class="metric-grid finance-metrics">${metric("订单总应收", money(f.revenue), `剩余应收 ${money(f.remaining)}`, "$")}${metric("商品与物流成本", f.incomplete ? "待核对" : money(f.totalCost), `采购 ${money(f.productCost)} · 物流 ${money(f.shippingCost)} · 手续费 ${money(f.fees)}`, "−")}${metric("平台预计利润", f.incomplete ? "待核对" : money(f.profit), financeProfitBreakdown(f), "↗", f.profit >= 0 ? "up" : "warn")}${collectionTotalMetric(f.groups, f.codCollected)}</div><div class="metric-grid">${metric("待返代收负债", money(f.refundLiability), "尚未由分销商确认", "↩", "warn")}${metric("待完成对账", unreconciled, "运营已确认、财务未对账", "✓", unreconciled ? "warn" : "up")}${metric("待复核返款", refundReview, "运营已返款、等待财务复核", "…", refundReview ? "warn" : "up")}${metric("异常事项", exceptions, "付款、返款及往来账差异", "!", exceptions ? "warn" : "up")}</div><div class="content-grid">${financeReceiptPanel(true,pending)}${panel("财务待办", "所有金额状态保留独立审计轨迹", `<div class="quick-grid"><button data-page="1"><strong>收款对账</strong><span>${unreconciled} 笔待财务确认</span></button><button data-page="2"><strong>代收资金</strong><span>查看代收资产与负债</span></button><button data-page="3"><strong>返款复核</strong><span>${refundReview} 笔待复核</span></button><button data-page="6"><strong>异常与审计</strong><span>${exceptions} 个异常事项</span></button></div>`)}</div>`;
 }
 function financeReceiptPanel(compact = false,pending=new Map()) {
   const groups = financeGroups(o => o.paymentStatus === "已付款" || o.guaranteeStatus === "已担保" || o.paymentReview === "cod_verified");
@@ -3780,7 +3785,7 @@ function financePurchasePage() {
 function financeProfitPage() {
   const records=financialRows(financeGroups()).filter(r=>r.costRecognized);
   const rows=records.map(r=>[r.orderNo,r.distributor,money(r.receivable),money(r.remaining),r.incomplete ? "待核对" : money(r.productCost),money(r.logistics),money(r.fees),money(r.channelExpense||0),money(r.afterSaleRefund||0),r.incomplete ? "待核对" : money(r.profit),r.issues.length ? esc(r.issues.join("；")) : "已核对"]);
-  return `${financeHeader("利润报表", "仅已付款并完成结算的订单计入成本及利润；未付款订单保留应收。", "<button class='action-button' data-finance-attribution>渠道与复购</button><button class='primary-button' data-export-finance='profit'>⇩ 导出利润报表</button>")}${panel("订单利润明细", `${rows.length} 个已付款订单`, table(["订单号","分销商","总应收","剩余应收","采购成本","物流成本","手续费成本","渠道净差价","已登记售后退款","预计利润","成本来源检查"],rows))}`;
+  return `${financeHeader("利润报表", "平台订单利润按锁定供货价计采购成本。财务可在「公司商品毛利」查看合并后的商品成本。", "<button class='action-button' data-company-goods-margin>公司商品毛利</button><button class='action-button' data-finance-attribution>渠道与复购</button><button class='primary-button' data-export-finance='profit'>⇩ 导出利润报表</button>")}${panel("订单利润明细", `${rows.length} 个已付款订单`, table(["订单号","分销商","总应收","剩余应收","采购成本","物流成本","手续费成本","渠道净差价","已登记售后退款","预计利润","成本来源检查"],rows))}`;
 }
 function financeAuditPage() {
   const exceptions = financeGroups(
@@ -3837,6 +3842,37 @@ async function financeReviewRefund(orderNo) {
   if (!(await persistOrderAction(orderNo, "finance_refund"))) return;
   toast("返款记录已完成财务复核");
   renderRole("finance", currentPage);
+}
+async function openCompanyGoodsMargin() {
+  const q = new URLSearchParams();
+  if (dateMode !== 'all') {q.set('from',dateStart); q.set('to',dateEnd);}
+  if (currentCustomer !== 'ALL') q.set('distributor',currentCustomer);
+  if (currentCategory !== 'ALL') q.set('category',currentCategory);
+  showDrawer('利润报表','公司商品毛利','<div data-company-margin-report>正在读取…</div>');
+  const host = document.querySelector('[data-company-margin-report]');
+  try {
+    const res = await fetch('/api/reports/company-goods-margin?' + q);
+    const report = await res.json();
+    if (!res.ok) throw Error(report.error);
+    if (!host.isConnected) return;
+    if (!report.rows.length) {
+      host.innerHTML = emptyState('当前范围暂无商品核算记录','供应商履约订单签收后纳入核算。');
+      return;
+    }
+    const fields = {salesCents:'对外商品收入',refundCents:'对客商品退款',selfCostCents:'自营出库成本',
+      externalCostCents:'外部供货成本',marginCents:'公司商品毛利',internalCents:'已抵消的内部供货额'};
+    const details = values => Object.entries(fields).map(([key,label]) => '<div class="detail-row"><span>'+label+
+      '</span><strong data-margin-field="'+key+'">'+(values[key]===null?'待核对':money(values[key]/100,'USD'))+'</strong></div>').join('');
+    host.innerHTML = '<p class="drawer-help">按签收和调整日期汇总，单位为美元。公司商品毛利扣除商品退款、自营出库成本及外部供货成本，运费与手续费单独核算。</p>'+
+      '<section class="drawer-section" data-margin-totals>'+details(report.totals)+'</section>'+
+      report.rows.map(r => '<details class="drawer-section" data-company-margin-row><summary>'+
+        esc(r.date || '日期待核对')+' · '+esc(r.orderNo)+' · '+esc(r.sku)+' · '+esc(r.kind)+'</summary><p>'+
+        esc(r.supplierName)+'</p>'+details(r)+'<button class="action-button secondary" data-order-detail="'+esc(r.orderNo)+'">查看原订单</button></details>').join('');
+    host.addEventListener('click',event=>{
+      const original=event.target.closest('[data-order-detail]');
+      if(original)openOrderDetail(original.dataset.orderDetail);
+    });
+  } catch(error) {host.textContent=error.message;}
 }
 async function openFinanceAttribution() {
   const q=new URLSearchParams();
@@ -4547,7 +4583,7 @@ function renderRole(role, page = 0) {
   if ((role==='operations' || role==='admin') && page===1) byId('workspace-content').insertAdjacentHTML('beforeend',channelPage());
   if (byId('channel-panel')) {loadChannelPanel(role==='distributor' && page===11 ? channelSelectedOrder : '');channelSelectedOrder='';}
   if(role==='operations'&&page!==9)setTimeout(prefetchSupplierOperations,0);
-  if(['supplier','operations','finance'].includes(role)&&!byId('settlement-content')&&!byId('settlement-bill-list'))setTimeout(prefetchSettlements,0);
+  if(['supplier','operations','finance'].includes(role)&&!byId('settlement-content')&&!byId('settlement-bill-list')&&!byId('supplier-earnings')&&!(role==='supplier'&&page===0))setTimeout(prefetchSettlements,0);
   if (
     role !== "distributor" &&
     ((role === "operations" && page === 1) ||
@@ -7018,6 +7054,7 @@ byId("workspace-content").addEventListener("click", (e) => {
   const review = e.target.closest("[data-review-refund-finance]");
   if (review) return financeReviewRefund(review.dataset.reviewRefundFinance);
   const report = e.target.closest("[data-export-finance]");
+  if (e.target.closest("[data-company-goods-margin]")) return openCompanyGoodsMargin();
   if (e.target.closest("[data-finance-attribution]")) return openFinanceAttribution();
   if (report) return exportFinance(report.dataset.exportFinance);
 });

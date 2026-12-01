@@ -12,8 +12,7 @@ function settlementOrderSchedule(lines,bill){
  return {...settlementSchedule(bill.settlement_mode==='monthly'?orderDate:signed,bill),orderDate,basis:bill.settlement_mode==='monthly'?'order_date':'signed_date'};
 }
 function settlementScope(u,state,t){const lines=(state.orders||[]).filter(x=>x.orderNo===t.order_no);return u.role==='supplier'?t.supplier_id===u.supplierId:u.role==='finance'||u.role==='admin'||supplierScope(u,state,lines);}
-function settlementEligible(state,t,b,locked=false){
- const lines=(state.orders||[]).filter(x=>x.orderNo===t.order_no);
+function settlementBillProblem(lines,t,b,locked){
  if(!lines.length||lines.some(x=>isVoidedOrder(x)||['待运营审核','待退款','已取消','已退款'].includes(x.cancellationStatus)))return '订单已停止或存在取消申请';
  if(!['已发货','已核实','待运营核实'].includes(t.status)||lines.some(x=>x.fulfillmentStatus!=='已签收'))return '尚未完成签收';
  if(!b)return '缺少货款依据，请运营补齐';
@@ -25,10 +24,19 @@ function settlementEligible(state,t,b,locked=false){
  if(lines.some(x=>!settlementDay(x.deliveredAt)))return '缺少签收日期，请运营核实历史记录';
  if(locked)return '';
  if(b.settlement_mode==='monthly'&&(lines.some(x=>!settlementDay(x.date))||new Set(lines.map(x=>settlementDay(x.date))).size!==1))return '订单日期缺失、无效或明细日期不一致，请运营核实';
- const schedule=settlementOrderSchedule(lines,b);
- if(schedule.mode==='monthly'&&settlementToday()<=schedule.periodEnd)return schedule.period+' 自然月尚未结束，次月开放结算';
  return '';
 }
+function settlementReadiness(state,t,b,locked=false){
+ const lines=(state.orders||[]).filter(x=>x.orderNo===t.order_no);
+ const reason=settlementBillProblem(lines,t,b,locked);
+ if(reason || locked || b.settlement_mode!=='monthly')return {reason};
+ const schedule=settlementOrderSchedule(lines,b),today=settlementToday();
+ if(today>schedule.periodEnd)return {reason:''};
+ const recognized=schedule.orderDate<=today && lines.every(l=>settlementDay(l.deliveredAt)<=today);
+ return {reason:schedule.period+' 自然月尚未结束，次月开放结算',confirmedReceivable:recognized,
+  dueDate:schedule.dueDate,period:schedule.period};
+}
+function settlementEligible(state,t,b,locked=false){return settlementReadiness(state,t,b,locked).reason;}
 function settlementEvent(env,u,id,action,detail,stamp,guard,args,eventId=crypto.randomUUID()){return env.DB.prepare('INSERT INTO supplier_settlement_events(id,object_id,action,username,role,detail,created_at) SELECT ?,?,?,?,?,?,? WHERE '+guard).bind(eventId,id,action,u.username,u.role,JSON.stringify(detail),stamp,...args);}
 function settlementFundsStatus(total,paid,received){
  if(received===total)return '已结清';
@@ -142,8 +150,8 @@ async function supplierSettlementsApi(req,env,u,url){
  if(path===root&&req.method==='GET'){
   const available=[],excluded=[];
   for(const t of visible){if(['待放行','已撤回'].includes(t.status))continue;const b=billMap.get(t.id),active=allItems.find(i=>i.task_id===t.id&&i.active);if(active||paidBeforeSettlements.has(t.id))continue;
-   const reason=settlementEligible(state,t,b),base={taskId:t.id,orderNo:t.order_no,supplierId:t.supplier_id,supplierName:accounts.find(a=>a.id===t.supplier_id)?.name||'',currency:b?.currency||'',amount:b?.total_cents||0};
-   if(reason){excluded.push({...base,reason});continue;}
+   const readiness=settlementReadiness(state,t,b),base={taskId:t.id,orderNo:t.order_no,supplierId:t.supplier_id,supplierName:accounts.find(a=>a.id===t.supplier_id)?.name||'',currency:b?.currency||'',amount:b?.total_cents||0};
+   if(readiness.reason){excluded.push({...base,...readiness});continue;}
    const date=(state.orders||[]).filter(x=>x.orderNo===t.order_no).map(x=>settlementDay(x.deliveredAt)).sort().at(-1);
    available.push({...base,billVersion:b.version,deliveredDate:date,days:b.settlement_days||0,...settlementOrderSchedule((state.orders||[]).filter(x=>x.orderNo===t.order_no),b),items:JSON.parse(b.items),shipping:b.shipping_cents,other:b.other_cents});
   }
@@ -157,7 +165,8 @@ async function supplierSettlementsApi(req,env,u,url){
     .map(({order_nos,...payment})=>({...payment,orderNos:JSON.parse(order_nos)}));
   const stockCosts={};
   if(u.role==='supplier')for(const issue of state.supplierStockBooks?.[u.supplierId]?.issues||[]){
-   stockCosts[issue.currency]=(stockCosts[issue.currency]||0)+issue.costCents;
+   if(!Number.isSafeInteger(issue.costCents) || issue.costCents<0)stockCosts[issue.currency]=null;
+   else if(stockCosts[issue.currency]!==null)stockCosts[issue.currency]=(stockCosts[issue.currency]||0)+issue.costCents;
   }
   return json({available,excluded,stockCosts,batches:ownBatches.map(present),payments,legacyPayments:legacy.filter(p=>taskMap.has(p.task_id)).map(p=>({...p,orderNo:taskMap.get(p.task_id).order_no,supplierName:accounts.find(a=>a.id===taskMap.get(p.task_id).supplier_id)?.name||''})),terms:accounts.filter(a=>u.role!=='supplier'||a.id===u.supplierId).map(a=>({...a,...(terms.find(t=>t.supplier_id===a.id)||{days:0,version:0,mode:'days',payment_day:1})})),today:settlementToday()});
  }

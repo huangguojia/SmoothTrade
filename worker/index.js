@@ -4962,6 +4962,7 @@ async function api(req, env, url, ctx) {
     await audit(env, u, "修改登录密码", u.username, "用户主动修改密码");
     return json({ ok: true, version: row.version + 1 });
   }
+  if (url.pathname === "/api/reports/company-goods-margin") return companyGoodsMarginReport(req,env,u,url);
   if (url.pathname === "/api/finance/records" && req.method === "GET") {
     if (!["admin","finance","operations"].includes(u.role)) return json({error:"无财务报表访问权限"},403);
     const row=await env.DB.prepare("SELECT payload,version FROM business_state WHERE id=1").first();

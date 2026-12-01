@@ -300,6 +300,19 @@ Sites 后端与 Cloudflare D1 持久化；关键业务变更由服务端校验�
 库存	Stock	Inventario
 可用库存	Available stock	Stock disponible
 库存货值	Inventory value	Valor del inventario
+公司商品毛利	Consolidated merchandise gross profit	Margen bruto consolidado de mercancías
+平台预计利润	Estimated platform profit	Beneficio estimado de la plataforma
+平台订单利润按锁定供货价计采购成本。财务可在「公司商品毛利」查看合并后的商品成本。	Platform order profit uses the locked supply price. Use Consolidated merchandise gross profit to review consolidated goods costs.	El beneficio de los pedidos de la plataforma usa el precio de suministro fijado. Consulte el coste consolidado en Margen bruto consolidado de mercancías.
+对外商品收入	External sales of merchandise	Ingresos por ventas a terceros
+对客商品退款	Merchandise refunds to customers	Reembolsos de mercancías a clientes
+自营出库成本	In-house cost of goods issued	Coste de salida del inventario propio
+外部供货成本	External procurement cost	Coste de compras a proveedores externos
+已抵消的内部供货额	Internal transfers eliminated	Importe de suministros internos eliminado
+当前范围暂无商品核算记录	No merchandise entries in this period	No hay movimientos de mercancías en este período
+供应商履约订单签收后纳入核算。	Supplier-fulfilled orders are included when delivery is confirmed.	Los pedidos servidos por proveedores se incluyen al confirmar la entrega.
+按签收和调整日期汇总，单位为美元。公司商品毛利扣除商品退款、自营出库成本及外部供货成本，运费与手续费单独核算。	Amounts in USD by delivery or adjustment date. Merchandise gross profit deducts customer refunds, in-house inventory costs and external procurement costs. Freight and fees are tracked separately.	Importes en USD por fecha de entrega o ajuste. El margen bruto de mercancías descuenta los reembolsos, el coste del inventario propio y las compras externas. El transporte y las comisiones se registran por separado.
+供货核价调整	Supply price adjustment	Ajuste del precio de suministro
+日期待核对	Date to verify	Fecha pendiente de verificación
 安全库存	Safety stock	Stock de seguridad
 完整到岸成本	Total landed cost	Costo total en destino
 移动平均成本	Moving average cost	Costo medio móvil
@@ -1541,3 +1554,79 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 待审定	Pending order review	Pendiente de revisión del pedido
 汇率待更新	Awaiting exchange rate	Tipo de cambio pendiente
 订单审核通过后可提交付款或代收资料，核款进度可在此查询。	After order approval, submit payment or collection details and track payment review here.	Tras la aprobación del pedido, envíe los datos del pago o del cobro y consulte aquí su revisión.
+本月商品毛利	Merchandise margin this month	Margen de mercancía del mes
+待收货款	Outstanding receivables	Cobros pendientes
+缺货 SKU	SKUs with shortages	SKU con existencias insuficientes
+待提交结算	Ready to submit for settlement	Listos para liquidar
+外部系统管理	Managed externally	Gestión externa
+成本待补	Cost pending	Coste pendiente
+币种待补	Currency pending	Moneda pendiente
+币种待核对	Check currencies	Verificar las monedas
+货款待核定	Goods amount pending	Importe de mercancía pendiente
+暂无在库货品	No stock on hand	Sin existencias
+查看在库 SKU	View on-hand SKUs	Ver SKU en existencia
+暂无经营记录	No trading entries	Sin registros de actividad
+按订单行查看	View order lines	Ver líneas de pedido
+暂无待收货款	No outstanding receivables	Sin cobros pendientes
+查看货款与到账	View receivables and receipts	Ver importes y cobros
+查看库存缺口	View shortages	Ver faltantes
+已申报缺货	Reported shortages	Faltantes comunicados
+查看待发任务	View shipments to prepare	Ver envíos pendientes
+查看异常任务	View exceptions	Ver incidencias
+查看已到期订单	View due orders	Ver pedidos vencidos
+查看付款流水	View payment entries	Ver movimientos de pago
+核算日期	Recognition date	Fecha de reconocimiento
+业务类型	Entry type	Tipo de movimiento
+供货收入	Merchandise revenue	Ingresos por mercancía
+出库成本	Cost of goods issued	Coste de salida
+商品毛利	Merchandise margin	Margen de mercancía
+签收供货	Signed delivery	Entrega recibida
+供货冲减	Merchandise credit	Abono de mercancía
+供货调整	Merchandise adjustment	Ajuste de mercancía
+外部系统库存未同步，数量和货值待取得外部记录。	External inventory is not synced. Quantity and value require external records.	El inventario externo no está sincronizado. La cantidad y el valor requieren registros externos.
+按本方在库商品成本计价，已预留的商品仍计入货值。	Valued at this supplier’s cost. Reserved goods are included in stock value.	Valorado al coste del proveedor. Las unidades reservadas se incluyen en el valor.
+在库量	On hand	Existencias físicas
+可用量	Available	Disponible
+供货收入减去对应出库成本，按币种独立核算。	Merchandise revenue less the corresponding cost, calculated separately for each currency.	Ingresos por mercancía menos el coste de salida correspondiente, por moneda.
+查看经营收益	View trading results	Ver resultados de actividad
+外部系统库存未同步，无法计算实际缺口。	External stock is not synced, so the quantity short cannot be calculated.	Las existencias externas no están sincronizadas y no se puede calcular el faltante.
+按本方待履约需求与可用库存计算。	Calculated from this supplier’s open demand and available stock.	Calculado a partir de la demanda pendiente y las existencias disponibles del proveedor.
+需求量	Required quantity	Cantidad necesaria
+缺货数量	Quantity short	Cantidad faltante
+暂无已申报缺货的订单。	No orders have a reported shortage.	Ningún pedido tiene un faltante comunicado.
+暂无对应记录。	No matching records.	No hay registros correspondientes.
+汇总已签收并确认的货款，包含未到结算日和已付待确认的金额。	Includes signed and confirmed merchandise balances, including amounts not yet due and payments awaiting receipt confirmation.	Incluye saldos por mercancía recibida y confirmada, los importes aún no vencidos y los pagos pendientes de confirmar.
+待平台付款	Awaiting platform payment	Pendiente de pago por la plataforma
+前往可结算订单	Go to eligible orders	Ir a pedidos liquidables
+待确认金额	Amount awaiting confirmation	Importe pendiente de confirmación
+经营收益	Trading results	Resultados de actividad
+按签收和货款调整记录核算本方商品毛利。	This supplier’s merchandise margin from signed deliveries and approved adjustments.	Margen de este proveedor según entregas recibidas y ajustes aprobados.
+核算月份	Reporting month	Mes de cómputo
+正在读取经营数据…	Loading trading results…	Cargando resultados de actividad…
+本月暂无经营记录	No trading entries this month	Sin movimientos en este mes
+签收供货和已核准的货款调整将列在这里。	Signed deliveries and approved merchandise adjustments appear here.	Aquí se muestran las entregas recibidas y los ajustes aprobados.
+待补记录	Incomplete entries	Registros pendientes
+台账结余	Historical stock balance	Saldo del registro histórico
+台账可用	Historical available stock	Disponible en el registro histórico
+历史平台台账	Historical platform inventory	Historial de inventario de la plataforma
+当前库存由外部系统管理，平台尚未同步实物数量和库存货值。	Inventory is managed externally. On-hand quantities and stock value have not been synced.	El inventario se gestiona externamente y no se han sincronizado las existencias ni su valor.
+正在读取库存台账…	Loading inventory records…	Cargando registros de inventario…
+重新读取库存	Reload inventory	Volver a cargar inventario
+结算记录未能读取，请刷新重试	Could not load settlements. Refresh to retry.	No se pudieron cargar las liquidaciones. Actualice para reintentar.
+待确认到账	Awaiting receipt confirmation	Pendiente de confirmar recepción
+已付待确认	Paid, awaiting confirmation	Pagado, pendiente de confirmar
+可结算订单	Eligible orders	Pedidos liquidables
+申报说明	Report details	Detalle de incidencia
+发货状态	Shipment status	Estado del envío
+到期日	Due date	Fecha de vencimiento
+应结金额	Settlement amount	Importe a liquidar
+已到期	Due	Vencido
+查看 / 确认到账	View / confirm receipt	Ver / confirmar recepción
+最近订单	Recent orders	Pedidos recientes
+结算单	Settlement	Liquidación
+已确认 · 待开放结算	Confirmed · settlement period not open	Confirmado · período de liquidación pendiente
+已确认 · 未到付款日	Confirmed · payment not yet due	Confirmado · pago no vencido
+可提交结算	Ready to submit	Listo para presentar
+结算说明	Settlement details	Detalle de liquidación
+到期日待核对	Due date to verify	Fecha de vencimiento por verificar
+已到期（含逾期）	Due today or overdue	Vencidos hoy o anteriormente
