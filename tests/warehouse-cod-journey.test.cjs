@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const {randomUUID} = require('node:crypto');
 const {join} = require('node:path');
 const {DatabaseSync} = require('node:sqlite');
-const {signIn,proof,runLocalSite,createWarehouse} = require('./helpers/local-site.cjs');
+const {signIn,proof,runLocalSite,createWarehouse,setupCategoryAccess}=require('./helpers/local-site.cjs');
 
 async function verifyArchivedRefunds(root,finance,buyer,source,target) {
   const db=new DatabaseSync(join(root,'db','profitflow.db'));
@@ -104,12 +104,8 @@ async function run(origin,password,root) {
   const {state} = await admin('state'), customer=state.customers[0];
   const categories=['仓库','直发'], sku='WH', other='DIRECT', date=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'});
   const address={recipientName:'Test Buyer',address1:'3 Test St',city:'Test Town',state:'CA',postalCode:'90001',country:'US'};
-  await admin('state/changes',{changes:[
-    {field:'categories',before:state.categories,after:categories},
-    {field:'assignedCategories',before:state.assignedCategories,after:categories},
-    {field:'collectionMethodConfig',before:state.collectionMethodConfig,after:{PayPal:{rate:5,fixed:1}}},
-    {field:'customers',key:customer.id,before:[customer],after:[{...customer,visibleCategories:categories}]},
-  ],auditLogs:[]});
+  await setupCategoryAccess(admin,state,categories,customer);
+  await admin('state/changes',{changes:[{field:'collectionMethodConfig',before:state.collectionMethodConfig,after:{PayPal:{rate:5,fixed:1}}}],auditLogs:[]});
   const expected=Object.fromEntries(['allowCod','codLimit','codOutstandingLimit','codShortfallCreditLimit','riskLevel','codEffectiveDate','codApprovalReason'].map(k=>[k,customer[k]??null]));
   await admin('customers/'+customer.id+'/cod-settings',{expected,reason:'验收担保与取消',settings:{...expected,allowCod:true,codLimit:1000,codOutstandingLimit:2000,codShortfallCreditLimit:1000,riskLevel:'正常',codEffectiveDate:date,allowedCollectionMethods:['PayPal']}});
   await admin('suppliers',{name:'Test Supplier',username:'sup.warehouse',password,categories:['直发']});

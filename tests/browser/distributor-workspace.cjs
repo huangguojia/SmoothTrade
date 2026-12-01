@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const {chromium} = require('playwright');
-const {runLocalSite} = require('../helpers/local-site.cjs');
+const {runLocalSite,signIn} = require('../helpers/local-site.cjs');
 const {setupCodSite} = require('../helpers/cod-site.cjs');
 
 async function navigate(page, title) {
@@ -259,6 +259,28 @@ async function run(origin, password) {
       assert.equal((await site.read(body.orderNos[0])).referenceNo,'00017');
       console.log('OR03',name,failure.error);
     }
+    const admin=await signIn(origin,'admin',password);
+    const {customer}=await site.ops('customers',{account:'buyer.profile',name:'资料授权验收',password});
+    const profile=await browser.newPage({locale:'zh-CN'});
+    assert((await profile.request.post(origin+'/api/login',{data:{username:customer.account,password}})).ok());
+    await profile.goto(origin);
+    async function checkPurchaseAccess(expectedSummary,expectedOrder) {
+      await profile.reload();
+      await navigate(profile,'账户资料');
+      const permission=label=>profile.locator('.permission-list > div').filter({has:profile.getByText(label,{exact:true})});
+      assert((await permission('采购授权').innerText()).includes(expectedSummary));
+      assert.equal((await permission('允许创建订单').locator('span').last().innerText()).trim(),expectedOrder);
+    }
+    await checkPurchaseAccess('未授权采购','否');
+    const {id:emptySupplier}=await admin('suppliers',{name:'待上架供应商',username:'sup.pendingcatalog',password,categories:['COD']});
+    const path='customers/'+customer.id+'/purchase-scope';
+    const empty={visibleCategories:[],supplierScope:[]};
+    const selected={visibleCategories:['COD'],supplierScope:[{category:'COD',supplierIds:[emptySupplier]}]};
+    await admin(path,{...selected,expected:empty});
+    await checkPurchaseAccess('COD · 指定 1 家','否');
+    await admin(path,{visibleCategories:['COD'],supplierScope:[],expected:selected});
+    await checkPurchaseAccess('COD · 全部供应商','是');
+    await profile.close();
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

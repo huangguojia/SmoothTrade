@@ -4,10 +4,13 @@ const {DatabaseSync} = require('node:sqlite');
 const {chromium} = require('playwright');
 const {runLocalSite} = require('../helpers/local-site.cjs');
 const {seedCases} = require('../statement-reversal-journey.test.cjs');
-const {go} = require('./workspace-helpers.cjs');
+const {go,write} = require('./workspace-helpers.cjs');
 
 function seedFullCatalog(db,state) {
   state.categories=Array.from({length:18},(_,i)=>'测试品类 '+(i+1));
+  state.assignedCategories=[state.categories[0]];
+  state.systemUsers.find(user=>user.role==='运营').categories=[state.categories[0]];
+  state.customers[0].visibleCategories=[state.categories[1]];
   seedCases(db,state);
 }
 async function run(origin,password,root,seed=seedFullCatalog) {
@@ -17,6 +20,9 @@ async function run(origin,password,root,seed=seedFullCatalog) {
     const raw=()=>JSON.parse(db.prepare('SELECT payload FROM business_state WHERE id=1').get().payload);
     seed(db,raw());
     const before=raw().orders;
+    const customerAccess=()=>raw().customers.map(({id,visibleCategories,supplierScope})=>({id,visibleCategories,supplierScope}));
+    const operatorAccess=()=>raw().systemUsers.filter(u=>u.role==='运营').map(({id,categories})=>({id,categories}));
+    const initialCustomers=customerAccess(),initialOperators=operatorAccess(),initialAssigned=raw().assignedCategories;
     const p=await browser.newPage();
     p.setDefaultTimeout(7000);
     assert((await p.request.post(origin+'/api/login',{data:{username:'admin',password}})).ok());
@@ -29,17 +35,20 @@ async function run(origin,password,root,seed=seedFullCatalog) {
       await row.waitFor();
       assert.equal(await row.count(),1);
       await p.locator('#action-drawer.show').waitFor({state:'hidden'});
-      assert(await p.locator('[data-admin-operation-category="'+name+'"]').isChecked());
-      const permissions=p.locator('[data-category-name="'+name+'"]');
-      assert.equal(await permissions.count(),raw().customers.length);
-      assert.equal(await permissions.evaluateAll(items=>items.every(input=>input.checked)),true);
+      assert.equal(await p.locator('[data-admin-operation-category="'+name+'"]').isChecked(),false);
+      assert(!raw().assignedCategories.includes(name));
+      assert(operatorAccess().every(u=>!u.categories?.includes(name)));
+      assert.deepEqual(customerAccess(),initialCustomers,'新增品类不应修改任何分销商的原授权');
+      assert.equal(await p.locator('[data-admin-distributor-category]').count(),0);
       assert.equal(reloads,0,'保存品类须在同页更新');
     }
     await p.locator('[data-new-category]').click();
     await p.locator('#new-category-name').fill('园艺用品');
     await p.locator('#new-category-reason').fill('直接保存');
-    await p.locator('[data-save-category]').click();
+    await write(p,p.locator('[data-save-category]'),'/state/changes');
     await expectCategory('园艺用品');
+    assert.deepEqual(operatorAccess(),initialOperators);
+    assert.deepEqual(raw().assignedCategories,initialAssigned);
     await p.locator('[data-new-category]').click();
     await p.locator('#new-category-name').fill('户外用品');
     await p.locator('#new-category-reason').fill('新增货盘测试');
@@ -52,8 +61,8 @@ async function run(origin,password,root,seed=seedFullCatalog) {
     const result=await reply.json();
     assert(reply.ok(),JSON.stringify(result.errors||result.error));
     await expectCategory('户外用品');
-    assert.equal(raw().auditLogs.filter(log=>log.action==='新增并授权品类' && log.orderNo==='户外用品').length,1);
-    const part=p.locator('[data-admin-distributor-category][data-category-name="户外用品"]').first();
+    assert.equal(raw().auditLogs.filter(log=>log.action==='新增品类' && log.orderNo==='户外用品').length,1);
+    const part=p.locator('[data-admin-operation-category="户外用品"]');
     // Submit while the permission change is still being saved. The queued write also needs to update this page.
     let resumeGrant;
     const pauseGrant=new Promise(resolve=>{resumeGrant=resolve;});
@@ -62,7 +71,7 @@ async function run(origin,password,root,seed=seedFullCatalog) {
     try {
       const [request]=await Promise.all([
         p.waitForRequest(r=>r.url().endsWith('/api/state/changes')),
-        part.uncheck(),
+        part.check(),
       ]);
       grantSaved=request.response();
       await p.locator('[data-new-category]').click();
@@ -74,7 +83,8 @@ async function run(origin,password,root,seed=seedFullCatalog) {
     assert(toggle.ok(),JSON.stringify(await toggle.json()));
     await expectCategory('旅行用品');
     await go(p,'品类权限');
-    assert.equal(await part.isChecked(),false);
+    assert(await part.isChecked());
+    assert.deepEqual(raw().assignedCategories,[...initialAssigned,'户外用品']);
     assert.deepEqual(raw().orders,before);
   } finally {await browser.close();db.close();}
 }

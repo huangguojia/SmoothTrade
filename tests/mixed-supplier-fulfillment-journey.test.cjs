@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const {randomUUID} = require('node:crypto');
-const {signIn, proof, runLocalSite} = require('./helpers/local-site.cjs');
+const {signIn, proof, runLocalSite, setupCategoryAccess} = require('./helpers/local-site.cjs');
 
 async function run(origin,password){
   const [admin,ops,buyer,finance]=await Promise.all(['admin','operations','distributor','finance'].map(u=>signIn(origin,u,password)));
@@ -9,8 +9,7 @@ async function run(origin,password){
   const external={name:'外部库存商',username:'sup.split.external',mode:'external',category:'乙类',sku:'EXT-B',qty:2,unit:11,freight:3,sale:20,origin:'国外发货',due:2500};
   const vendors=[platform,external],categories=vendors.map(v=>v.category);
   const {state}=await admin('state'),customer=state.customers[0];
-  await admin('state/changes',{changes:[...['categories','assignedCategories'].map(field=>({field,before:state[field],after:categories})),
-    {field:'customers',key:customer.id,before:[customer],after:[{...customer,category:categories[0],categories,visibleCategories:categories}]}],auditLogs:[]});
+  await setupCategoryAccess(admin,state,categories,customer);
   for(const v of vendors){
     const account=await admin('suppliers',{name:v.name,username:v.username,password,inventoryMode:v.mode,categories:[v.category]});
     v.id=account.id;

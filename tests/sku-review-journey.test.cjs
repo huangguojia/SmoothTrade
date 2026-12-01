@@ -1,10 +1,10 @@
 const assert=require('node:assert/strict');
-const {runLocalSite,signIn}=require('./helpers/local-site.cjs');
+const {runLocalSite,signIn,setupCategoryAccess}=require('./helpers/local-site.cjs');
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jvV0AAAAASUVORK5CYII=','base64');
 async function run(origin,password){
   const ops=await signIn(origin,'operations',password),admin=await signIn(origin,'admin',password);
   const initial=(await admin('state')).state;
-  await admin('state/changes',{changes:['categories','assignedCategories'].map(field=>({field,before:initial[field],after:['纸品','图书']})),auditLogs:[]});
+  await setupCategoryAccess(admin,initial,['纸品','图书']);
   const {id:owner}=await admin('suppliers',{name:'纸品自营',username:'sup.paper',supplierType:'self_operated',password});
   const {id:otherOwner}=await admin('suppliers',{name:'外部供货',username:'sup.books',categories:['纸品'],password});
   const supplier=await signIn(origin,'sup.paper',password),other=await signIn(origin,'sup.books',password);

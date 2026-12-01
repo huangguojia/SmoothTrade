@@ -1222,3 +1222,17 @@ textarea,option{color:var(--ink);font-family:inherit}
 .customer-category-grant fieldset {margin:8px 0 0;padding:8px 0 0;border:0}
 .customer-category-grant fieldset[hidden] {display:none}
 .customer-category-grant legend,.customer-category-grant small {color:var(--muted);font-size:var(--fs-1)}
+.purchase-access-list article {grid-template-columns:minmax(120px,1fr) minmax(160px,2fr) auto}
+.purchase-access-list article>div {min-width:0;overflow-wrap:anywhere}
+.purchase-access-list .purchase-access-summary {font-size:var(--fs-1);color:var(--muted)}
+.purchase-access-list article>button {justify-self:start}
+@media(max-width:720px){.purchase-access-list article {grid-template-columns:1fr;gap:8px}}
+@media(min-width:721px){
+  #workspace-content:has(.admin-distributor-accounts) {display:block;overflow-y:auto}
+  #workspace-content:has(.admin-distributor-accounts)>.panel {margin-top:8px}
+  #workspace-content:has(.admin-distributor-accounts)>.panel>.scroll {flex:none;max-height:60vh;overflow:auto}
+}
+#workspace-content .admin-distributor-accounts .data-table {min-width:980px}
+#workspace-content .admin-distributor-accounts .data-table :is(th,td):last-child {min-width:188px}
+#workspace-content .admin-distributor-accounts .data-table .inline-actions {display:grid;grid-template-columns:max-content max-content;gap:4px}
+#workspace-content .admin-distributor-accounts .data-table .action-button {white-space:nowrap}

@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const path = require('node:path');
 const {DatabaseSync} = require('node:sqlite');
-const {createWarehouse,runLocalSite,signIn} = require('./helpers/local-site.cjs');
+const {createWarehouse,runLocalSite,signIn,setupCategoryAccess}=require('./helpers/local-site.cjs');
 
 const legacy = new DatabaseSync(':memory:');
 legacy.exec(readFileSync('drizzle/0000_profitflow_core.sql','utf8'));
@@ -49,7 +49,7 @@ legacy.close();
 runLocalSite(async (origin,password,root)=>{
   const admin=await signIn(origin,'admin',password), ops=await signIn(origin,'operations',password);
   const initial=(await admin('state')).state;
-  await admin('state/changes',{changes:['categories','assignedCategories'].map(field=>({field,before:initial[field],after:['Company']})),auditLogs:[]});
+  await setupCategoryAccess(admin,initial,['Company']);
   const dbFile=path.join(root,'db','profitflow.db');
   const db=new DatabaseSync(dbFile);
   let previous;

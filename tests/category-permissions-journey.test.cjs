@@ -17,33 +17,47 @@ async function run(origin, password, root) {
     const customer = before.customers[0];
     const staff = before.systemUsers.find(u => u.role === '运营');
     const change = (field, old, after, key) => ({field, before:old, after, ...(key ? {key} : {})});
-    const patch = {changes:[
-      change('categories', before.categories, [...before.categories,name]),
-      change('assignedCategories', before.assignedCategories, [...before.assignedCategories,name]),
-      change('systemUsers', [staff], [{...staff,categories:[...(staff.categories || []),name]}], staff.id || staff.username),
-      change('customers', [customer], [{...customer,visibleCategories:[...(customer.visibleCategories || []),name]}], customer.id),
-    ], auditLogs:[{action:'新增并授权品类',orderNo:name,detail:'上新授权'}]};
-    await admin('state/changes',patch);
+    const catalogChange=change('categories',before.categories,[...before.categories,name]);
+    const operatorChanges=[
+      change('assignedCategories',before.assignedCategories,[...before.assignedCategories,name]),
+      change('systemUsers',[staff],[{...staff,categories:[...(staff.categories||[]),name]}],staff.id || staff.username)
+    ];
+    const oldGrant=change('customers',[customer],[{...customer,visibleCategories:[...(customer.visibleCategories||[]),name]}],customer.id);
+    const legacy={changes:[catalogChange,...operatorChanges,oldGrant],
+      auditLogs:[{action:'新增并授权品类',orderNo:name,detail:'旧开户流程'}]};
+    await admin('state/changes',legacy,409);
+    await admin('state/changes',{changes:[catalogChange,...operatorChanges],auditLogs:[]},422);
+    assert.deepEqual((await admin('state')).state.categories,before.categories);
+    const log={action:'新增品类',orderNo:name,detail:'新建测试目录'};
+    const patch={changes:[catalogChange],auditLogs:[log]};
+    const defaults={...customer,defaultPayment:customer.defaultPayment||'PayPal',
+      defaultShipping:customer.defaultShipping||'Company Direct',riskNote:customer.riskNote||'—'};
+    await admin('state/changes',{...patch,changes:[...patch.changes,change('customers',[customer],[defaults],customer.id)]});
     const saved=(await admin('state')).state;
     assert(saved.categories.includes(name));
-    assert(saved.assignedCategories.includes(name));
-    assert(saved.systemUsers.find(u=>u.username===staff.username).categories.includes(name));
-    const granted=saved.customers.find(c=>c.id===customer.id);
-    assert(granted.visibleCategories.includes(name));
-    assert.equal(saved.auditLogs.filter(l=>l.action==='新增并授权品类' && l.orderNo===name).length,1);
-    const audit=saved.auditLogs.find(l=>l.action==='新增并授权品类');
-    assert.equal(audit.user,'admin');
-    assert(audit.time);
+    assert.deepEqual(saved.assignedCategories,before.assignedCategories);
+    assert.deepEqual(saved.systemUsers,before.systemUsers);
+    assert.deepEqual(saved.customers,before.customers);
+    const audits=saved.auditLogs.filter(l=>l.action===log.action && l.orderNo===name);
+    assert.equal(audits.length,1);
+    assert.equal(audits[0].user,'admin');
+    assert(audits[0].time);
     await admin('state/changes',patch,409);
-    await admin('state/changes',{changes:[change('categories',saved.categories,[...saved.categories,name])],
-      auditLogs:patch.auditLogs},422);
-    await admin('state/changes',{changes:[change('customers',[granted],[{...granted,codLimit:123456,visibleCategories:[]}],customer.id)],
-      auditLogs:patch.auditLogs},422);
+    await admin('state/changes',{changes:[change('categories',saved.categories,[...saved.categories,name])],auditLogs:[log]},422);
+    await admin('state/changes',{changes:[change('customers',[customer],[{...customer,codLimit:123456}],customer.id)],auditLogs:[log]},422);
+    await admin('state/changes',{changes:[oldGrant],auditLogs:[log]},422);
+    await admin('state/changes',{changes:[oldGrant],auditLogs:[]},403);
+    const opsLog={action:'修改运营品类权限',orderNo:staff.username,detail:'明确授予新类'};
     await admin('state/changes',{changes:[change('assignedCategories',saved.assignedCategories,[...saved.assignedCategories,'未建品类'])],
-      auditLogs:patch.auditLogs},422);
-    await admin('state/changes',{changes:[change('customers',[granted],[{...granted,visibleCategories:[]}],customer.id)],
-      auditLogs:[{action:'修改分销商品类权限',orderNo:customer.name,detail:'移除 '+name}]});
-    assert(!(await admin('state')).state.customers.find(c=>c.id===customer.id).visibleCategories.includes(name));
+      auditLogs:[opsLog]},422);
+    await admin('state/changes',{changes:operatorChanges,auditLogs:[opsLog]});
+    const allowed=(await admin('state')).state;
+    assert(allowed.assignedCategories.includes(name));
+    assert(allowed.systemUsers.find(u=>u.username===staff.username).categories.includes(name));
+    assert.deepEqual(allowed.customers,before.customers);
+    await admin('customers/'+customer.id+'/purchase-scope',{visibleCategories:[name],supplierScope:[],
+      expected:{visibleCategories:customer.visibleCategories||[],supplierScope:customer.supplierScope||[]}});
+    assert.deepEqual((await admin('state')).state.customers.find(c=>c.id===customer.id).visibleCategories,[name]);
     assert.deepEqual(history(),beforeOrders,'品类与授权不可写回历史订单或改变其版本');
     const buyer=await signIn(origin,'distributor',password);
     await buyer('state/changes',patch,403);
@@ -52,7 +66,7 @@ async function run(origin, password, root) {
     const current=(await admin('state')).state;
     const line=current.orders.find(o=>o.orderNo==='R9-S1');
     const invalid=await admin('state/changes',{changes:[change('orders',[line],[{...line,city:'已编辑'}],line.orderNo)],
-      auditLogs:[{action:'新增并授权品类',orderNo:name,detail:'不能绕过订单校验'}]},422);
+      auditLogs:[{action:'新增品类',orderNo:name,detail:'不能绕过订单校验'}]},422);
     assert(invalid.errors.some(e=>e.includes('R9-S1') && e.includes('缺少必要信息')));
     assert.deepEqual(history(),beforeOrders);
   } finally { db.close(); }

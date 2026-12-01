@@ -1,11 +1,10 @@
-const {signIn}=require('./local-site.cjs');
+const {signIn,setupCategoryAccess,grantCustomerCategories}=require('./local-site.cjs');
 
 // Seed account and catalog master data only. The caller drives every channel/order transaction.
 async function channelSite(origin,password,admin,ops,platformStock=false){
   const categories=['国内货盘','外部货盘'];
   const {state}=await admin('state'),parent=state.customers[0],parentId=parent.id;
-  await admin('state/changes',{changes:[...['categories','assignedCategories'].map(field=>({field,before:state[field],after:categories})),
-    {field:'customers',key:parentId,before:[parent],after:[{...parent,category:categories[0],categories,visibleCategories:categories}]}],auditLogs:[]});
+  await setupCategoryAccess(admin,state,categories,parent);
   const vendors=[];
   for(const [i,category] of categories.entries()){
     const sku=['CH-A','CH-B'][i],username='sup.channel.'+i,unit=8-i;
@@ -17,6 +16,7 @@ async function channelSite(origin,password,admin,ops,platformStock=false){
     vendors.push({id,sku,api,unit,username});
   }
   const {customer:child}=await admin('customers',{account:'channel.child',name:'二级甲',password,contact:'乙'});
+  await grantCustomerCategories(admin,child,categories);
   return {categories,parent,parentId,vendors,child};
 }
 module.exports={channelSite};

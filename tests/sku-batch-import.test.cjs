@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm');
-const {signIn,runLocalSite}=require('./helpers/local-site.cjs');
+const {signIn,runLocalSite,setupCategoryAccess}=require('./helpers/local-site.cjs');
 const read=p=>fs.readFileSync(p,'utf8'),app=read('src/app.js');
 function client(){
   let workbook,filename,drawer,downloaded;
@@ -27,7 +27,7 @@ async function run(origin,password){
   const {ctx,host}=client();
   const admin=await signIn(origin,'admin',password),ops=await signIn(origin,'operations',password);
   const initial=(await admin('state')).state;
-  await admin('state/changes',{changes:['categories','assignedCategories'].map(field=>({field,before:initial[field],after:['卡片']})),auditLogs:[]});
+  await setupCategoryAccess(admin,initial,['卡片']);
   await admin('suppliers',{name:'外部货盘',username:'sup.test',password,categories:['卡片']});
   const supplier=await signIn(origin,'sup.test',password);
   const o=client(),opsHeaders=['SKU','产品名称','品类','币种','采购价','默认分销价','低库存预警阈值','产品图片','规格类型','分类','国内采购价','国内价格币种','国外采购价','国外价格币种'];

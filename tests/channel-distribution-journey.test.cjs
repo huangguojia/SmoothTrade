@@ -2,7 +2,7 @@ const assert=require('node:assert/strict');
 const {randomUUID}=require('node:crypto');
 const {DatabaseSync}=require('node:sqlite');
 const {join}=require('node:path');
-const {runLocalSite,signIn,proof}=require('./helpers/local-site.cjs');
+const {runLocalSite,signIn,proof,grantCustomerCategories}=require('./helpers/local-site.cjs');
 
 const {channelSite}=require('./helpers/channel-site.cjs');
 
@@ -12,6 +12,7 @@ async function journey(origin,password,root,onReady){
   const {categories,parent,parentId,vendors,child}=await channelSite(origin,password,admin,ops);
   const b=await signIn(origin,'channel.child',password);
   const {customer:sibling}=await admin('customers',{account:'channel.sibling',name:'二级乙',password});
+  await grantCustomerCategories(admin,sibling,categories);
   const c=await signIn(origin,'channel.sibling',password);
   async function attach(account){
     await post(a,'propose',{account});

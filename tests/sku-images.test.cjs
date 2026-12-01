@@ -1,7 +1,12 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const {DatabaseSync}=require('node:sqlite');
+const owners=new DatabaseSync(':memory:');
+for(const migration of ['0011_supplier_direct.sql','0012_supplier_sku_bindings.sql'])owners.exec(fs.readFileSync('drizzle/'+migration,'utf8'));
+require('./helpers/sku-owner.cjs')(owners,'A');
 const ctx=vm.createContext({console,Date,crypto:require('crypto').webcrypto,Response,Request,Headers,URL,Uint8Array,structuredClone});vm.runInContext(fs.readFileSync('worker/index.js','utf8').split('export default {')[0].replace('__HTML__','""').replace('__CSS__','""').replace('__APP__','""'),ctx);
-let state={skus:[{sku:'SKU1',category:'A'}],customers:[{id:'CUS1',visibleCategories:['A']}],assignedCategories:['A'],orders:[],purchases:[]},version=1,stored=new Map(),audits=[];
-const env={FILES:{async put(k,b,o){stored.set(k,{body:b,size:b.length,httpMetadata:o.httpMetadata})},async get(k){return stored.get(k)},async delete(k){stored.delete(k)}},DB:{prepare(sql){return {sql,bind(...p){this.p=p;return this},async first(){return {payload:JSON.stringify(state),version}}}},async batch(stmts){assert.equal(stmts[0].p[3],version);state=JSON.parse(stmts[0].p[0]);version++;audits.push(stmts[1]);return [{meta:{changes:1}}]}}};
+vm.runInContext(fs.readFileSync('worker/channel-distribution.js','utf8'),ctx);
+let state={skus:[{sku:'SKU1',category:'A'}],customers:[{id:'CUS1',name:'Child',visibleCategories:['A']}],assignedCategories:['A'],orders:[],purchases:[]},version=1,stored=new Map(),audits=[];
+const env={FILES:{async put(k,b,o){stored.set(k,{body:b,size:b.length,httpMetadata:o.httpMetadata})},async get(k){return stored.get(k)},async delete(k){stored.delete(k)}},DB:{prepare(sql){return {sql,bind(...p){this.p=p;return this},async first(){return sql.includes('FROM business_state')?{payload:JSON.stringify(state),version}:owners.prepare(sql).get(...this.p)}}},async batch(stmts){assert.equal(stmts[0].p[3],version);state=JSON.parse(stmts[0].p[0]);version++;audits.push(stmts[1]);return [{meta:{changes:1}}]}}};
 const ops={role:'operations',username:'ops',categories:['A']},dist={role:'distributor',distributorId:'CUS1'};
 function upload(expected='',remove=false){const f=new FormData();f.set('expectedKey',expected);if(remove)f.set('remove','1');else f.set('image',new Blob([new Uint8Array([137,80,78,71,13,10,26,10])],{type:'image/png'}),'product.png');return new Request('https://test/api/sku-images/SKU1',{method:'POST',body:f});}
 (async()=>{
@@ -13,9 +18,27 @@ assert.equal((await ctx.skuImageApi(new Request('https://test'),env,{role:'distr
 assert.equal((await ctx.skuImageApi(upload('old'),env,ops,'SKU1')).status,409);
 const opt=new FormData();opt.set('expectedKey',key);opt.set('optimize','1');for(const v of ['thumb','preview'])opt.set(v,new Blob([new Uint8Array([137,80,78,71,13,10,26,10])],{type:'image/png'}),v+'.png');
 const optimized=await ctx.skuImageApi(new Request('https://test',{method:'POST',body:opt}),env,ops,'SKU1');assert.equal(optimized.status,200);assert.equal(state.skus[0].imageKey,key);
-const thumb=await ctx.skuImageApi(new Request('https://test?view=thumb'),env,dist,'SKU1');assert.equal(thumb.headers.get('cache-control'),'private,max-age=86400');
+const thumb=await ctx.skuImageApi(new Request('https://test?view=thumb'),env,dist,'SKU1');assert.equal(thumb.headers.get('cache-control'),'private,no-cache');
 const unchanged=await ctx.skuImageApi(new Request('https://test?view=thumb',{headers:{'if-none-match':thumb.headers.get('etag')}}),env,dist,'SKU1');assert.equal(unchanged.status,304);
 assert.equal((await ctx.skuImageApi(new Request('https://test?view=thumb'),env,{role:'distributor',distributorId:'OTHER'},'SKU1')).status,403);
+const buyerImage=async(view,etag='')=>(await ctx.skuImageApi(new Request('https://test?view='+view,{headers:{'if-none-match':etag}}),env,dist,'SKU1')).status;
+owners.exec("UPDATE supplier_accounts SET status='停用'");
+for(const view of ['original','thumb','preview'])assert.equal(await buyerImage(view,thumb.headers.get('etag')),403);
+owners.exec("UPDATE supplier_accounts SET status='正常'");
+assert.equal(await buyerImage('thumb',thumb.headers.get('etag')),304);
+const child=state.customers[0];
+child.supplierScope=[{category:'A',supplierIds:['different-owner']}];
+assert.equal(await buyerImage('preview'),403);
+child.supplierScope[0].supplierIds=['catalog-owner'];
+assert.equal(await buyerImage('preview'),200);
+state.customers.push({id:'PARENT',name:'Parent',status:'正常',visibleCategories:['A']});
+state.channelProgram={requests:[],links:[{parentId:'PARENT',childId:child.id}],rules:[]};
+assert.equal(await buyerImage('original'),403);
+state.channelProgram.rules.push({parentId:'PARENT',childId:child.id,scope:'category',key:'A',currency:'USD',add:2});
+assert.equal(await buyerImage('original'),200);
+state.customers[1].supplierScope=[{category:'A',supplierIds:['different-owner']}];
+assert.equal(await buyerImage('original'),403);
+delete state.channelProgram;
 r=await ctx.skuImageApi(upload(key,true),env,ops,'SKU1');assert.equal(r.status,200);assert.equal(state.skus[0].imageKey,'');assert.equal((await ctx.skuImageApi(new Request('https://test'),env,dist,'SKU1')).status,404);
 console.log('PASS image upload, authorized view, category restrictions, stale update conflict, removal, audit and file signatures');
 })().catch(e=>{console.error(e);process.exitCode=1});

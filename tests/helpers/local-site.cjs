@@ -88,4 +88,20 @@ async function createWarehouse(origin, admin, password, categories=[]) {
   await admin('suppliers/'+id+'/legacy-stock',{});
   return signIn(origin,username,password);
 }
-module.exports = {signIn,proof,runLocalSite,createWarehouse};
+async function grantCustomerCategories(admin,customer,visibleCategories,supplierScope=[]) {
+  const expected={visibleCategories:customer.visibleCategories || [],supplierScope:customer.supplierScope || []};
+  return admin('customers/'+customer.id+'/purchase-scope',{expected,visibleCategories,supplierScope});
+}
+
+async function setupCategoryAccess(admin,state,categories,customer) {
+  const additions=categories.filter(name=>!state.categories.includes(name));
+  if(additions.length)await admin('state/changes',{
+    changes:[{field:'categories',before:state.categories,after:[...state.categories,...additions]}],
+    auditLogs:additions.map(name=>({action:'新增品类',orderNo:name,detail:'测试货盘目录'}))
+  });
+  await admin('state/changes',{changes:[{field:'assignedCategories',before:state.assignedCategories,after:categories}],
+    auditLogs:[{action:'修改运营品类权限',orderNo:'operations',detail:'测试运营范围'}]});
+  if(customer)await grantCustomerCategories(admin,customer,categories);
+}
+
+module.exports = {signIn,proof,runLocalSite,createWarehouse,setupCategoryAccess,grantCustomerCategories};

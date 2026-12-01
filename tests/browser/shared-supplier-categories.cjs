@@ -7,10 +7,10 @@ async function run(origin,password) {
   const admin = await signIn(origin,'admin',password);
   const category = '充电配件';
   const before = (await admin('state')).state;
-  const adminOnly='管理员品类';
-  await admin('state/changes',{changes:['categories','assignedCategories'].map(field=>({
-    field,before:before[field],after:field==='categories'?[category,adminOnly]:[category],
-  })),auditLogs:[]});
+  const secondCategory='保护配件',adminOnly='管理员品类';
+  for(const [field,after] of [['categories',[category,secondCategory,adminOnly]],['assignedCategories',[category,secondCategory]]]){
+    await admin('state/changes',{changes:[{field,before:before[field],after}],auditLogs:[]});
+  }
   const browser = await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined});
   try {
     const page = await browser.newPage();
@@ -26,16 +26,17 @@ async function run(origin,password) {
       await drawer.locator('#sup-username').fill(account);
       await drawer.locator('#sup-password').fill(password);
       await drawer.getByRole('checkbox',{name:new RegExp(category)}).check();
+      if(account==='sup.charger')await drawer.getByRole('checkbox',{name:new RegExp(secondCategory)}).check();
       await write(page,drawer.locator('[data-supplier-create]'),'/suppliers');
       await page.locator('.supplier-card').filter({hasText:name}).waitFor();
     }
     const cards = page.locator('.supplier-card').filter({hasText:category});
     assert.equal(await cards.count(),2);
     const accounts = (await admin('suppliers')).accounts;
-    assert.deepEqual(accounts.find(a=>a.username==='sup.charger').defaultCategories,[category]);
+    assert.deepEqual(accounts.find(a=>a.username==='sup.charger').defaultCategories.sort(),[category,secondCategory].sort());
     assert.deepEqual(accounts.find(a=>a.username==='sup.cable').defaultCategories,[]);
     const ops = await signIn(origin,'operations',password);
-    await ops('skus/import',{rows:['HEAD','CABLE'].map(sku=>({sku,name:sku,category,currency:'USD',channel1:4,customerPrice:10,expected:null}))});
+    await ops('skus/import',{rows:['HEAD','CABLE','CASE'].map(sku=>({sku,name:sku,category:sku==='CASE'?secondCategory:category,currency:'USD',channel1:4,customerPrice:10,expected:null}))});
     const cable = accounts.find(a=>a.username==='sup.cable');
     await admin('suppliers/sku-binding',{sku:'CABLE',supplierId:cable.id,version:0});
     await go(page,'账号与角色');
@@ -43,15 +44,26 @@ async function run(origin,password) {
     await page.locator('#new-customer-name').fill('线材采购商');
     await page.locator('#new-customer-account').fill('cable.buyer');
     await page.locator('#new-customer-password').fill(password);
+    assert.equal(await page.locator('#customer-supplier-scope').count(),0);
+    const {customer:adminCustomer}=await write(page,page.locator('[data-save-customer]'),'/customers');
+    const permissionsNav=page.locator('#role-nav [aria-current="page"][title="品类权限"]');
     const grantRow=page.locator('[data-grant-category="'+category+'"]');
-    await grantRow.locator('select').selectOption('selected');
+    const customerRow=id=>page.locator('[data-grant-customer="'+id+'"]');
+    await permissionsNav.waitFor();
+    await page.locator('#drawer-title').filter({hasText:'cable.buyer'}).waitFor();
+    await grantRow.locator('select').waitFor();
+    assert.equal(await grantRow.locator('select').inputValue(),'none');
     assert.equal(await page.locator('[data-grant-category="'+adminOnly+'"] select').inputValue(),'none');
-    await page.locator('[data-save-customer]').click();
-    await grantRow.getByRole('checkbox',{name:/外部线材/}).check();
-    await write(page,page.locator('[data-save-customer]'),'/customers');
-    await page.locator('#workspace-content').getByText('cable.buyer',{exact:true}).waitFor();
     const buyer = await signIn(origin,'cable.buyer',password);
-    assert.deepEqual((await buyer('state')).state.skus.map(s=>s.sku),['CABLE']);
+    assert.deepEqual((await buyer('state')).state.skus,[],'管理员刚开户时也应等待授权');
+    await grantRow.locator('select').selectOption('selected');
+    await page.locator('[data-save-grant]').click();
+    await page.locator('#toast').filter({hasText:'至少选择一家供应商'}).waitFor();
+    await grantRow.getByRole('checkbox',{name:/外部线材/}).check();
+    await page.locator('[data-grant-category="'+secondCategory+'"] select').selectOption('all');
+    await write(page,page.locator('[data-save-grant]'),'/customers/'+adminCustomer.id+'/purchase-scope');
+    await customerRow(adminCustomer.id).getByText(/指定 1 家/).waitFor();
+    assert.deepEqual((await buyer('state')).state.skus.map(s=>s.sku).sort(),['CABLE','CASE']);
     const operations=await browser.newPage();
     assert((await operations.request.post(origin+'/api/login',{data:{username:'operations',password}})).ok());
     await operations.goto(origin);
@@ -69,25 +81,36 @@ async function run(origin,password) {
     assert.deepEqual((await pending('state')).state.skus,[]);
     await go(page,'账号与角色');
     const adminRow=page.locator('#workspace-content tr').filter({hasText:'ops.buyer'});
-    await adminRow.getByRole('button',{name:'采购授权',exact:true}).click();
+    await adminRow.locator('[data-edit-customer-grant="'+customer.id+'"]').click();
+    await permissionsNav.waitFor();
+    await page.locator('#drawer-title').filter({hasText:'ops.buyer'}).waitFor();
+    const pendingRow=customerRow(customer.id);
+    assert((await pendingRow.innerText()).includes('ops.buyer'));
     await grantRow.locator('select').selectOption('selected');
     await grantRow.getByRole('checkbox',{name:/自营充电/}).check();
     const path='/customers/'+customer.id+'/purchase-scope';
     await write(page,page.locator('[data-save-grant]'),path);
-    await adminRow.getByText(/指定 1 家/).waitFor();
+    await pendingRow.getByText(/指定 1 家/).waitFor();
     assert.deepEqual((await pending('state')).state.skus.map(s=>s.sku),['HEAD']);
-    await adminRow.getByRole('button',{name:'采购授权',exact:true}).click();
+    await pendingRow.locator('[data-edit-customer-grant]').click();
     await grantRow.getByRole('checkbox',{name:/自营充电/}).waitFor();
     assert(await grantRow.getByRole('checkbox',{name:/自营充电/}).isChecked());
     await grantRow.getByRole('checkbox',{name:/外部线材/}).check();
     await write(page,page.locator('[data-save-grant]'),path);
-    await adminRow.getByText(/指定 2 家/).waitFor();
+    await pendingRow.getByText(/指定 2 家/).waitFor();
     assert.deepEqual((await pending('state')).state.skus.map(s=>s.sku).sort(),['CABLE','HEAD']);
-    await adminRow.getByRole('button',{name:'采购授权',exact:true}).click();
+    await pendingRow.locator('[data-edit-customer-grant]').click();
+    await grantRow.locator('select').selectOption('all');
+    await write(page,page.locator('[data-save-grant]'),path);
+    await pendingRow.getByText(/全部供应商/).waitFor();
+    assert.deepEqual((await pending('state')).state.customers[0].supplierScope,[]);
+    await pendingRow.locator('[data-edit-customer-grant]').click();
     await grantRow.locator('select').selectOption('none');
     await write(page,page.locator('[data-save-grant]'),path);
-    await adminRow.getByText('未授权采购').waitFor();
+    await pendingRow.getByText('未授权采购').waitFor();
     assert.deepEqual((await pending('state')).state.skus,[]);
+    await go(page,'账号与角色');
+    await adminRow.getByText('未授权采购').waitFor();
     await go(page,'品类权限');
     await page.locator('[data-new-category]').click();
     await page.locator('#new-category-name').fill('新增耗材');
@@ -95,7 +118,9 @@ async function run(origin,password) {
     await write(page,page.locator('[data-save-category]'),'/state/changes');
     const latest=(await pending('state')).state.customers[0];
     assert.deepEqual(latest.visibleCategories,[]);
-    assert.deepEqual((await buyer('state')).state.customers[0].visibleCategories,[category]);
+    const retained=(await buyer('state')).state.customers[0];
+    assert.deepEqual(retained.visibleCategories.sort(),[category,secondCategory].sort());
+    assert.deepEqual(retained.supplierScope,[{category,supplierIds:[cable.id]}]);
   } finally {await browser.close();}
 }
 if(require.main===module) runLocalSite(run).then(()=>console.log('PASS operations account opening, admin category and supplier grants, distributor catalog and revocation'))

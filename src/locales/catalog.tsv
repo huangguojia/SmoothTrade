@@ -1337,6 +1337,19 @@ SKU / 名称 / 规格 / 分类	SKU / name / specification / classification	SKU /
 按供应商	By supplier	Por proveedor
 全部供应商	All suppliers	Todos los proveedores
 采购授权	Purchasing access	Permisos de compra
+配置采购权限	Configure purchasing access	Configurar permisos de compra
+采购范围	Purchasing scope	Ámbito de compra
+暂无分销商账号	No distributor accounts yet	Aún no hay cuentas de distribuidor
+开设分销商账号后，可在此配置采购范围。	Create a distributor account to configure its purchasing scope here.	Cree una cuenta de distribuidor para configurar aquí su ámbito de compra.
+采购授权已保存，请刷新查看最新范围	Purchasing access saved. Refresh to see the updated scope.	Permisos de compra guardados. Actualice la página para ver el ámbito vigente.
+已创建，请刷新账号列表	was created. Refresh the account list.	se ha creado. Actualice la lista de cuentas.
+运营可管理品类	Categories managed by operations	Categorías que puede gestionar Operaciones
+分销商采购权限	Distributor purchasing access	Permisos de compra de distribuidores
+账号创建后将进入「品类权限」，可继续配置采购范围。	After creating the account, continue in Category permissions to grant purchasing access.	Después de crear la cuenta, continúe en Permisos por categoría para autorizar las compras.
+维护品类目录，为运营分配可管理品类，为分销商配置可采购的品类和供应商。	Maintain the catalog, assign categories to operations and set the categories and suppliers available to each distributor.	Gestione el catálogo, asigne categorías a Operaciones y configure las categorías y los proveedores de cada distribuidor.
+勾选运营可管理的品类。	Select the categories that operations can manage.	Seleccione las categorías que puede gestionar Operaciones.
+按分销商配置每个品类的供货范围。	Choose which suppliers each distributor can buy from in each category.	Elija a qué proveedores puede comprar cada distribuidor en cada categoría.
+已加入目录	was added to the catalog	se añadió al catálogo
 未授权采购	No purchasing access	Sin permiso de compra
 不授权此品类	No access to this category	Sin acceso a esta categoría
 指定供应商	Selected suppliers	Proveedores seleccionados

@@ -1,18 +1,14 @@
 const assert = require('node:assert/strict');
 const {randomUUID} = require('node:crypto');
-const {signIn,proof,createWarehouse} = require('./local-site.cjs');
+const {signIn,proof,createWarehouse,setupCategoryAccess}=require('./local-site.cjs');
 
 async function setupCodSite(origin,password) {
   const [admin,ops,buyer,finance]=await Promise.all(['admin','operations','distributor','finance'].map(u=>signIn(origin,u,password)));
   const {state}=await admin('state'), customer=state.customers[0], sku='COD-10', categories=['COD'];
   const date=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'});
   const address={recipientName:'Test',address1:'1 Main St',city:'Test City',state:'CA',postalCode:'90001',country:'US'};
-  await admin('state/changes',{changes:[
-    {field:'categories',before:state.categories,after:categories},
-    {field:'assignedCategories',before:state.assignedCategories,after:categories},
-    {field:'customers',key:customer.id,before:[customer],after:[{...customer,visibleCategories:categories}]},
-    {field:'collectionMethodConfig',before:state.collectionMethodConfig,after:{PayPal:{rate:5,fixed:1}}},
-  ],auditLogs:[]});
+  await setupCategoryAccess(admin,state,categories,customer);
+  await admin('state/changes',{changes:[{field:'collectionMethodConfig',before:state.collectionMethodConfig,after:{PayPal:{rate:5,fixed:1}}}],auditLogs:[]});
   const warehouse=await createWarehouse(origin,admin,password,['COD']);
   const expected=Object.fromEntries(['allowCod','codLimit','codOutstandingLimit','codShortfallCreditLimit','riskLevel','codEffectiveDate','codApprovalReason'].map(k=>[k,customer[k]??null]));
   await admin('customers/'+customer.id+'/cod-settings',{expected,reason:'Credit funding test',settings:{...expected,allowCod:true,codLimit:1000,codOutstandingLimit:2000,codShortfallCreditLimit:30,riskLevel:'正常',codEffectiveDate:date}});

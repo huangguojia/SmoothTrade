@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { signIn, proof, runLocalSite } = require('./helpers/local-site.cjs');
+const { signIn, proof, runLocalSite,setupCategoryAccess}= require('./helpers/local-site.cjs');
 
 async function trade(origin, password,supplierType,externalInventory=false) {
   const [admin, ops, buyer, finance] = await Promise.all(
@@ -9,11 +9,7 @@ async function trade(origin, password,supplierType,externalInventory=false) {
   const category = '测试直发', sku = 'FLOW-BOX';
   const {state} = await admin('state');
   const customer = state.customers[0];
-  await admin('state/changes', {changes:[
-    {field:'categories', before:state.categories, after:[category]},
-    {field:'assignedCategories', before:state.assignedCategories, after:[category]},
-    {field:'customers', key:customer.id, before:[customer], after:[{...customer, category, categories:[category], visibleCategories:[category]}]},
-  ], auditLogs:[]});
+  await setupCategoryAccess(admin,state,[category],customer);
   const externalOnCreate=externalInventory && supplierType==='external';
   const {id:supplierId} = await admin('suppliers', {name:'测试供货商', username:'sup.flow', password, supplierType,...(externalOnCreate?{inventoryMode:'external'}:{}),categories:[category]});
   let supplier = await signIn(origin, 'sup.flow', password);
@@ -298,9 +294,13 @@ async function trade(origin, password,supplierType,externalInventory=false) {
   assert.equal(arranged.supplier_id, supplierId);
   const account = (await admin('suppliers')).accounts.find(a => a.id === supplierId);
   await admin('suppliers/' + supplierId + '/account', {version:account.version, status:'停用'});
-  const inactive = await freshOrder('FLOW-03');
-  const afterPause = (await buyer('state')).state.orders.find(o => o.orderNo === inactive);
-  assert.notEqual(afterPause.fulfillmentSource, 'external', 'A disabled supplier cannot be the default route');
+  const rejected = await buyer('orders/actions/create', {requestId:randomUUID(),
+    order:{...submission.order, referenceNo:'FLOW-03'}}, 422);
+  assert.match(rejected.error, /供应商已停用/);
+  const afterPause = (await buyer('state')).state;
+  assert(!afterPause.skus.some(s => s.sku === sku));
+  assert(!afterPause.orders.some(o => o.referenceNo === 'FLOW-03'));
+  assert(afterPause.orders.some(o => o.orderNo === priorClient), '停用供应商后仍可查看原单');
 }
 
 Promise.all(['external','self_operated'].map(async type=>{

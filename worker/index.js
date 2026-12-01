@@ -1034,9 +1034,10 @@ function publicState(state, u) {
 const skuOwnerIdSql = `COALESCE(
     (SELECT supplier_id FROM supplier_sku_bindings WHERE sku=json_extract(p.value,'$.sku')),
     (SELECT supplier_id FROM supplier_categories WHERE category=json_extract(p.value,'$.category')))`;
-const permittedSkuOwnerSql = `a.id=${skuOwnerIdSql} AND (json_type(p.value,'$.allowed') IS NULL OR
-  (a.status='正常' AND a.id IN (SELECT value FROM json_each(p.value,'$.allowed'))))`;
-const missingSkuOwnerSql = `SELECT json_extract(p.value,'$.sku') AS sku,json_type(p.value,'$.allowed') AS restricted FROM json_each(?) p
+const permittedSkuOwnerSql = `a.id=${skuOwnerIdSql} AND (json_type(p.value,'$.purchase') IS NULL OR a.status='正常')
+  AND (json_type(p.value,'$.allowed') IS NULL OR a.id IN (SELECT value FROM json_each(p.value,'$.allowed')))`;
+const missingSkuOwnerSql = `SELECT json_extract(p.value,'$.sku') AS sku,json_type(p.value,'$.allowed') AS restricted,
+  (SELECT status FROM supplier_accounts WHERE id=${skuOwnerIdSql}) AS ownerStatus FROM json_each(?) p
   WHERE NOT EXISTS (SELECT 1 FROM supplier_accounts a WHERE ${permittedSkuOwnerSql})`;
 function customerPurchaseGrant(customer) {
   return {visibleCategories:customer.visibleCategories || [],supplierScope:customer.supplierScope || []};
@@ -1074,17 +1075,21 @@ function buyerSupplierScopes(state,customer) {
   const parent=parentId && state.customers.find(c=>c.id===parentId);
   return [customer?.supplierScope,parent?.supplierScope].filter(Boolean);
 }
-function skuOwnerGuard(products,scopes=[]) {
+// Omitting purchase scopes checks master-data ownership only. An empty purchase scope
+// still requires a live supplier, including accounts predating supplier-specific grants.
+function skuOwnerGuard(products,scopes=null) {
   const pairs=new Map(products.map(p=>[p.sku,p.category]));
   const args=pairs.size?[JSON.stringify(Array.from(pairs,([sku,category])=>{
+    if(!scopes)return {sku,category};
     const lists=scopes.map(scope=>scope.find(r=>r.category===category)?.supplierIds).filter(Boolean);
-    return lists.length ? {sku,category,allowed:lists[0].filter(id=>lists.every(ids=>ids.includes(id)))} : {sku,category};
+    return {sku,category,purchase:true,allowed:lists.length?lists[0].filter(id=>lists.every(ids=>ids.includes(id))):undefined};
   }))]:[];
   return {args,sql:args.length?' AND NOT EXISTS ('+missingSkuOwnerSql+')':''};
 }
 async function missingSkuOwnerError(env,guard) {
   if(!guard.args.length)return '';
   const row=await env.DB.prepare(missingSkuOwnerSql+' LIMIT 1').bind(...guard.args).first();
+  if(row?.ownerStatus && row.ownerStatus!=='正常')return 'SKU '+row.sku+' 的供应商已停用，暂不可采购';
   if(row?.restricted)return 'SKU '+row.sku+' 的供应商不在该分销商可采购范围内';
   return row?'SKU '+row.sku+' 缺少供应商绑定，请管理员配置品类默认供应商或指定 SKU 供应商':'';
 }
@@ -4028,8 +4033,12 @@ async function skuImageApi(req,env,u,code){
   const supplierAccess=u.role==='supplier'&&!write&&req.method==='GET'&&(await supplierCatalog(env,state)).some(s=>s.sku===code&&s.supplierId===u.supplierId);
   if(!supplierAccess&&!canAccessSkuImage(state,u,sku,write))return json({error:'无权访问产品图片'},403);
   if(u.role==='distributor'){
-    const scopes=buyerSupplierScopes(state,state.customers.find(c=>c.id===u.distributorId));
-    if(scopes.length && await missingSkuOwnerError(env,skuOwnerGuard([sku],scopes)))
+    const customer=state.customers.find(c=>c.id===u.distributorId);
+    if(state.channelProgram && (channelWaiting(state,customer) ||
+        (channelLink(state,customer.id) && serverEffectivePrice(state,customer.name,code)===null)))
+      return json({error:'商品不在可采购货盘内'},403);
+    const scopes=buyerSupplierScopes(state,customer);
+    if(await missingSkuOwnerError(env,skuOwnerGuard([sku],scopes)))
       return json({error:'商品不在可采购供应商范围内'},403);
   }
   if(req.method==='GET'){
@@ -4038,7 +4047,8 @@ async function skuImageApi(req,env,u,code){
     const derived=['thumb','preview'].includes(variant)?await env.FILES.get(sku.imageKey+'.'+variant+'-v1'):null;
     const object=derived||await env.FILES.get(sku.imageKey);if(!object)return json({error:'图片文件不存在'},404);
     const etag='"'+(object.etag||encodeURIComponent(sku.imageKey))+(derived?'-'+variant:'')+'"';
-    const headers={'content-type':object.httpMetadata?.contentType||'application/octet-stream','cache-control':derived?'private,max-age=86400':'private,no-cache','etag':etag,'x-content-type-options':'nosniff','content-disposition':'inline'};
+    const cacheControl=derived && u.role!=='distributor'?'private,max-age=86400':'private,no-cache';
+    const headers={'content-type':object.httpMetadata?.contentType||'application/octet-stream','cache-control':cacheControl,'etag':etag,'x-content-type-options':'nosniff','content-disposition':'inline'};
     if(req.headers.get('if-none-match')===etag)return new Response(null,{status:304,headers});
     return new Response(object.body,{headers:{...headers,'content-length':String(object.size)}});
   }
@@ -4207,7 +4217,7 @@ async function importSkuApi(req,env,u){
 
 // Validate workspace changes against the records owned by the action.
 function isCategoryAccessPatch(body, u) {
-  const actions = ['新增并授权品类','修改运营品类权限','修改分销商品类权限'];
+  const actions = ['新增品类','修改运营品类权限'];
   return u.role === 'admin' && Array.isArray(body.auditLogs) && body.auditLogs.length > 0 &&
     body.auditLogs.every(log => actions.includes(log?.action)) &&
     Array.isArray(body.changes) && body.changes.length > 0 &&
@@ -4297,26 +4307,30 @@ function applyCategoryAccess(state, view, changes) {
 
   for (const c of changes) {
     if (c.field === 'categories') { state.categories = catalog; continue; }
+    if (c.field === 'customers') {
+      // Hydrating an old account can add purely presentational fields to a catalog edit.
+      // Validate that delta and leave the stored customer, including its grants, untouched.
+      const before=c.before[0],after=c.after[0];
+      if(c.before.length!==1 || c.after.length!==1 || !before || !after)return '请在品类权限中单独保存分销商采购授权';
+      const defaults=customerDisplayDefaults(before);
+      if(Object.keys({...before,...after}).some(k=>!equal(before[k],after[k]) &&
+          !(Object.hasOwn(defaults,k) && !before[k] && after[k]===defaults[k])))
+        return '请在品类权限中单独保存分销商采购授权';
+      continue;
+    }
     const isAccount = c.field !== 'assignedCategories';
-    const field = c.field === 'customers' ? 'visibleCategories' : 'categories';
-    const selection = isAccount ? c.after[0]?.[field] : c.after;
-    const previousSelection = (isAccount ? c.before[0]?.[field] : c.before) || [];
+    const selection = isAccount ? c.after[0]?.categories : c.after;
+    const previousSelection = (isAccount ? c.before[0]?.categories : c.before) || [];
     if (!validNames(selection) || selection.some(name => !catalog.includes(name) && !previousSelection.includes(name)))
       return '请选择目录中的有效品类';
     if (!isAccount) { state.assignedCategories = selection; continue; }
     if (c.before.length !== 1 || c.after.length !== 1) return '请通过账号管理新增或移除账号';
     const before = c.before[0], after = c.after[0];
-    // Older forms add presentation defaults during hydration. Never persist these as part of a grant.
-    const defaults = c.field === 'customers' ? customerDisplayDefaults(before) : {};
-    for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
-      if (k !== field && !equal(before[k],after[k]) &&
-          !(Object.hasOwn(defaults,k) && !before[k] && after[k] === defaults[k])) return '品类权限仅可修改品类范围';
-    }
+    for (const k of new Set([...Object.keys(before), ...Object.keys(after)]))
+      if (k !== 'categories' && !equal(before[k],after[k])) return '品类权限仅可修改品类范围';
     const account = state[c.field].find(x => (x.id || x.username) === c.key);
     if (!account || (c.field === 'systemUsers' && account.role !== '运营')) return '品类授权账号无效';
-    if(c.field==='customers' && Array.isArray(account.supplierScope) && selection.some(name=>!view.categories.includes(name)))
-      return '新建品类后，请单独为该分销商配置采购授权';
-    account[field] = selection;
+    account.categories = selection;
   }
   return null;
 }
@@ -4731,14 +4745,8 @@ async function api(req, env, url, ctx) {
     ).first();
     if (!row) return json({ error: "数据库尚未初始化" }, 409);
     const state = JSON.parse(row.payload);
-    const scope=body.supplierScope ?? [];
-    const categories=state.categories ?? state.assignedCategories ?? [];
-    const defaultCategories=u.role==='admin'?(state.assignedCategories || []).filter(c=>categories.includes(c)):[];
-    const visibleCategories=body.visibleCategories===undefined?defaultCategories:body.visibleCategories;
-    if(u.role==='operations' && (!equal(visibleCategories,[]) || !equal(scope,[])))
-      return json({error:'运营只可开设账号，采购授权由管理员配置'},403);
-    const grantError=validatePurchaseGrant(categories,visibleCategories,scope);
-    if(grantError)return json({error:grantError},422);
+    if(!equal(body.visibleCategories ?? [],[]) || !equal(body.supplierScope ?? [],[]))
+      return json({error:'开户仅登记账号资料，请在品类权限中由管理员配置采购授权'},u.role==='admin'?422:403);
     if (
       (state.customers || []).some(
         (c) => String(c.account).toLowerCase() === account,
@@ -4769,8 +4777,8 @@ async function api(req, env, url, ctx) {
         passwordHash: await strongHash(password, 60000),
         contact,
         phone: "—",
-        visibleCategories: [...visibleCategories],
-        supplierScope:scope.map(({category,supplierIds})=>({category,supplierIds})),
+        visibleCategories: [],
+        supplierScope: [],
         defaultPayment: "PayPal",
         defaultShipping: "Company Direct",
         allowCod: false,
@@ -5020,6 +5028,18 @@ async function api(req, env, url, ctx) {
     const row = await env.DB.prepare("SELECT payload,version FROM business_state WHERE id=1").first(),
       oldState = row ? normalizeState(JSON.parse(row.payload)) : null;
     if(row&&!scoped)return json({error:'页面版本已更新，请刷新页面后重试；当前输入请先保留',code:'CLIENT_UPGRADE_REQUIRED'},409);
+    if(scoped && u.role==='admin'){
+      if(body.auditLogs?.some(l=>['新增并授权品类','修改分销商品类权限'].includes(l?.action)))
+        return json({error:'品类权限页面已更新，请刷新后分别维护目录与采购授权',code:'CLIENT_UPGRADE_REQUIRED'},409);
+      const catalog=body.changes?.find(c=>c?.field==='categories');
+      if(catalog && Array.isArray(catalog.after)){
+        const added=new Set(catalog.after.filter(c=>!oldState?.categories?.includes(c)));
+        const grantsNewCategory=c=>Array.isArray(c?.after) && (c.field==='assignedCategories'?c.after.some(name=>added.has(name)):
+          c.field==='systemUsers' && c.after.some(account=>Array.isArray(account?.categories) && account.categories.some(name=>added.has(name))));
+        if(added.size && body.changes.some(grantsNewCategory))
+          return json({error:'请先建立品类目录，再单独分配运营品类权限'},422);
+      }
+    }
     const staffOnly = scoped && u.role === 'admin' && Array.isArray(body.changes) &&
       body.changes.length && body.changes.every(c => c?.field === 'systemUsers');
     const collection = scoped && isCollectionMethodPatch(body);
@@ -5107,8 +5127,10 @@ async function api(req, env, url, ctx) {
       for(const key of ['imageKey','imageName','imageType','imageUpdatedAt','specType','classifications']){if(old?.[key]!==undefined)sku[key]=old[key];else delete sku[key];}
     }
     if(oldState && (next.customers||[]).some(c=>{const old=oldState.customers.find(x=>x.id===c.id);return old && JSON.stringify(codSettings(c))!==JSON.stringify(codSettings(old));})) return json({error:'请通过代收权限独立接口修改额度，刷新页面后重试'},409);
-    if(oldState && (next.customers||[]).some(c=>!equal(c.supplierScope,oldState.customers.find(x=>x.id===c.id)?.supplierScope)))
-      return json({error:'请通过分销商账号入口设置可采购供应商'},403);
+    if(oldState && (next.customers||[]).some(c=>{
+      const old=oldState.customers.find(x=>x.id===c.id);
+      return !equal(c.visibleCategories,old?.visibleCategories) || !equal(c.supplierScope,old?.supplierScope);
+    }))return json({error:'请在品类权限中设置分销商采购范围'},403);
     if(oldState?.dataCorrections?.cus006ExternalV119) next.dataCorrections={...(next.dataCorrections||{}),cus006ExternalV119:oldState.dataCorrections.cus006ExternalV119};
     if (oldState?.dataCorrections?.seedCustomersPurgeV108) {
       next.dataCorrections = {
@@ -5142,15 +5164,16 @@ async function api(req, env, url, ctx) {
       payload = JSON.stringify(next);
     const previousSkus=new Map((oldState?.skus||[]).map(p=>[p.sku,p]));
     const previousQuantities=new Map((oldState?.orders||[]).map(o=>[JSON.stringify([o.orderNo,o.sku]),Number(o.qty)]));
-    const newOrderSkus=new Set((next.orders||[]).filter(o=>Number(o.qty)>(previousQuantities.get(JSON.stringify([o.orderNo,o.sku]))??0)).map(o=>o.sku));
+    const increasedOrders=(next.orders||[]).filter(o=>Number(o.qty)>(previousQuantities.get(JSON.stringify([o.orderNo,o.sku]))??0));
+    const newOrderSkus=new Set(increasedOrders.map(o=>o.sku));
     const ownership=skuOwnerGuard((next.skus||[]).filter(p=>newOrderSkus.has(p.sku)||!equal(previousSkus.get(p.sku),p)));
     const purchaseGuards=[ownership];
-    for(const customer of next.customers || []){
-      const scopes=buyerSupplierScopes(next,customer);
-      if(!scopes.length)continue;
-      const products=(next.orders || []).filter(o=>o.distributor===customer.name &&
-        Number(o.qty)>(previousQuantities.get(JSON.stringify([o.orderNo,o.sku]))??0)).map(o=>previousSkus.get(o.sku) || next.skus.find(p=>p.sku===o.sku)).filter(Boolean);
-      if(products.length)purchaseGuards.push(skuOwnerGuard(products,scopes));
+    if(increasedOrders.length){
+      const productsBySku=new Map(next.skus.map(p=>[p.sku,p]));
+      for(const customer of next.customers || []){
+        const products=increasedOrders.filter(o=>o.distributor===customer.name).map(o=>productsBySku.get(o.sku)).filter(Boolean);
+        if(products.length)purchaseGuards.push(skuOwnerGuard(products,buyerSupplierScopes(next,customer)));
+      }
     }
     if (row) {
       const result = await env.DB.prepare(
@@ -5336,7 +5359,13 @@ async function repairCus005ImportedOrderDefaults(env) {
 }
 async function purgeInitialTestCustomers(env) {
   if (seedPurgeChecked) return;
-  const ids = ["CUS-001", "CUS-002", "CUS-003", "CUS-004"],
+  const seeds = {
+    "CUS-001": {account:"westcoast.client",name:"West Coast",createdAt:"2026-08-12"},
+    "CUS-002": {account:"easthub.client",name:"East Hub",createdAt:"2026-08-28"},
+    "CUS-003": {account:"weddingmail.client",name:"Wedding Mail Co.",createdAt:"2026-09-02"},
+    "CUS-004": {account:"pacific.client",name:"Pacific Retail",createdAt:"2026-09-20"},
+  };
+  const ids = Object.keys(seeds),
     key = "seedCustomersPurgeV108",
     row = await env.DB.prepare(
       "SELECT payload,version FROM business_state WHERE id=1",
@@ -5355,12 +5384,11 @@ async function purgeInitialTestCustomers(env) {
     if (
       customers.length !== ids.length ||
       new Set(customers.map((c) => c.id)).size !== ids.length ||
-      new Set(names).size !== ids.length ||
+      customers.some(c => c.account!==seeds[c.id].account || c.name!==seeds[c.id].name || c.createdAt!==seeds[c.id].createdAt) ||
       (state.customers || []).some(
         (c) => !ids.includes(c.id) && names.includes(c.name),
       )
     ) {
-      console.warn("测试账号清理已暂停：目标编号缺失或名称归属不唯一");
       return;
     }
     const removed = (state.orders || []).filter((o) =>
@@ -5414,6 +5442,8 @@ async function purgeInitialTestCustomers(env) {
       .run();
     if (!result.meta.changes) return;
   }
+  // An older run may have scheduled cleanup using just the numeric ID range.
+  if(!ids.every(id=>job.ids?.includes(id) && job.accounts?.includes(seeds[id].account) && job.names?.includes(seeds[id].name)))return;
   const refs = JSON.stringify([...job.ids, ...job.names, ...job.orderNos]);
   await env.DB.batch([
     env.DB.prepare(

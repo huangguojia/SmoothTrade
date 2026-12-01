@@ -7,9 +7,9 @@ async function run(origin, password) {
   const admin = await signIn(origin, 'admin', password);
   const {state} = await admin('state');
   const groups = ['纸品', '书籍'];
-  await admin('state/changes', {changes: ['categories','assignedCategories'].map(field => ({
-    field, before: state[field], after: groups
-  })), auditLogs: []});
+  for(const field of ['categories','assignedCategories']){
+    await admin('state/changes', {changes:[{field,before:state[field],after:groups}],auditLogs:[]});
+  }
   const accounts = [];
   for (const [i, category] of groups.entries()) {
     const username = 'sup.import.' + i;

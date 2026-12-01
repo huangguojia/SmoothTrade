@@ -1529,7 +1529,7 @@ function customerPage() {
         `<div class="inline-actions"><button class="action-button secondary" data-customer-detail="${esc(c.name)}">查看数据</button><button class="action-button secondary" data-reset-customer-password="${esc(c.id)}">重置密码</button></div>`,
       ];
     });
-  return `${opHeader("分销商管理", "分销商拥有系统账号；收件人仅属于订单，不创建运营账号。", "<button class='primary-button' data-new-customer='1'>＋ 开设分销商账号</button>")}${panel("分销商账户", `${rows.length} 个分销商 · 支持品类、代收额度和风险资料`, table(["分销商ID", "公司/名称", "登录账号", "联系方式", "可见品类", "代收权限", "代收额度", "状态", "订单数", "累计订单额", "待返款", "操作"], rows))}`;
+  return `${opHeader("分销商管理", "分销商拥有系统账号；收件人仅属于订单，不创建运营账号。", "<button class='primary-button' data-new-customer='1'>＋ 开设分销商账号</button>")}${panel("分销商账户", `${rows.length} 个分销商 · 支持品类、代收额度和风险资料`, table(["分销商ID", "公司/名称", "登录账号", "联系方式", "采购范围", "代收权限", "代收额度", "状态", "订单数", "累计订单额", "待返款", "操作"], rows))}`;
 }
 function operationsWorkQueue() {
   const orders = sortedOperationsOrders();
@@ -3417,7 +3417,8 @@ function statementBalanceSummaries(endpoints,rows) {
 }
 function distributorAccountPage() {
   const p = distributorProfile();
-  return `${distributorHeader("账户资料", "账户权限和专属价格由管理员维护；密码通过安全重置流程修改。")}<div class="account-grid"><section class="profile-card"><div class="profile-avatar">${p.company.slice(0, 1)}</div><h3>${esc(p.company)}</h3><p>${esc(p.id)} · ${status(p.status, "green")}</p><dl><div><dt>登录账号</dt><dd>${esc(p.account)}</dd></div><div><dt>联系方式</dt><dd>${esc(p.contact)}</dd></div><div><dt>联系电话</dt><dd>${esc(p.phone)}</dd></div><div><dt>默认付款方式</dt><dd>${esc(p.defaultPayment)}</dd></div><div><dt>默认发货方式</dt><dd>${esc(p.defaultShipping)}</dd></div></dl><button class="action-button" data-edit-contact>编辑联系方式</button><button class="primary-button" data-reset-password="1">申请重置密码</button></section><section class="panel account-permissions"><div class="panel-head"><div><span class="eyebrow">ACCOUNT PERMISSIONS</span><h3>账户权限</h3></div></div><div class="permission-list"><div><span>可见品类</span><strong>${(p.visibleCategories || []).join(" / ")}</strong></div><div><span>允许创建订单</span>${status("是", "green")}</div><div><span>允许代收货款</span>${status(p.allowCod ? "是" : "否", p.allowCod ? "green" : "red")}</div><div><span>单笔代收额度</span><strong>${money(p.codLimit)}</strong></div><div><span>查看采购成本</span>${status("否", "red")}</div><div><span>查看公司利润</span>${status("否", "red")}</div><div><span>风险状态</span><strong>${esc(p.riskNote)}</strong></div></div></section></div>`;
+  const canOrder = p.status === "正常" && distributorSkuCatalog().length > 0;
+  return `${distributorHeader("账户资料", "账户权限和专属价格由管理员维护；密码通过安全重置流程修改。")}<div class="account-grid"><section class="profile-card"><div class="profile-avatar">${p.company.slice(0, 1)}</div><h3>${esc(p.company)}</h3><p>${esc(p.id)} · ${status(p.status, "green")}</p><dl><div><dt>登录账号</dt><dd>${esc(p.account)}</dd></div><div><dt>联系方式</dt><dd>${esc(p.contact)}</dd></div><div><dt>联系电话</dt><dd>${esc(p.phone)}</dd></div><div><dt>默认付款方式</dt><dd>${esc(p.defaultPayment)}</dd></div><div><dt>默认发货方式</dt><dd>${esc(p.defaultShipping)}</dd></div></dl><button class="action-button" data-edit-contact>编辑联系方式</button><button class="primary-button" data-reset-password="1">申请重置密码</button></section><section class="panel account-permissions"><div class="panel-head"><div><span class="eyebrow">ACCOUNT PERMISSIONS</span><h3>账户权限</h3></div></div><div class="permission-list"><div><span>采购授权</span><div>${customerPurchaseSummary(p)}</div></div><div><span>允许创建订单</span>${status(canOrder ? "是" : "否", canOrder ? "green" : "red")}</div><div><span>允许代收货款</span>${status(p.allowCod ? "是" : "否", p.allowCod ? "green" : "red")}</div><div><span>单笔代收额度</span><strong>${money(p.codLimit)}</strong></div><div><span>查看采购成本</span>${status("否", "red")}</div><div><span>查看公司利润</span>${status("否", "red")}</div><div><span>风险状态</span><strong>${esc(p.riskNote)}</strong></div></div></section></div>`;
 }
 function editDistributorContact() {
   const original = stateSaveBase.customers.find(c => c.id === sessionUser.distributorId);
@@ -3995,14 +3996,31 @@ function adminAccountsPage() {
               : "red",
         ),
         status(c.status, c.status === "正常" ? "green" : "red"),
-        `<div class="inline-actions"><button class="action-button" data-edit-customer-grant="${esc(c.id)}">采购授权</button><button class="action-button" data-edit-cod-access="${esc(c.id)}">代收设置</button><button class="action-button secondary" data-reset-customer-password="${esc(c.id)}">重置密码</button><button class="action-button secondary" data-toggle-distributor-user="${esc(c.id)}">${c.status === "正常" ? "停用" : "启用"}</button></div>`,
+        `<div class="inline-actions"><button class="action-button" data-edit-customer-grant="${esc(c.id)}">配置采购权限</button><button class="action-button" data-edit-cod-access="${esc(c.id)}">代收设置</button><button class="action-button secondary" data-reset-customer-password="${esc(c.id)}">重置密码</button><button class="action-button secondary" data-toggle-distributor-user="${esc(c.id)}">${c.status === "正常" ? "停用" : "启用"}</button></div>`,
       ];
     });
-  return `${adminHeader("账号与角色", "管理内部岗位账号、分销商登录身份以及代收权限与额度。", "<button class='primary-button' data-new-system-user='1'>＋ 新建内部账号</button>")}${panel("内部账号", `${systemRows.length} 个内部岗位账号`, table(["账号ID", "姓名", "登录账号", "角色", "数据范围", "状态", "操作"], systemRows))}<div style="height:15px"></div>${panel("分销商登录账号", `${distRows.length} 个外部业务账号 · 新账号默认不开通代收`, table(["分销商ID", "公司", "登录账号", "联系方式", "可见品类", "代收权限", "代收额度", "风险等级", "状态", "操作"], distRows), "<button class='action-button' data-new-customer='1'>开设分销商账号</button>")}`;
+  return `${adminHeader("账号与角色", "管理内部岗位账号、分销商登录身份以及代收权限与额度。", "<button class='primary-button' data-new-system-user='1'>＋ 新建内部账号</button>")}${panel("内部账号", `${systemRows.length} 个内部岗位账号`, table(["账号ID", "姓名", "登录账号", "角色", "数据范围", "状态", "操作"], systemRows))}<div style="height:15px"></div>${panel("分销商登录账号", `${distRows.length} 个外部业务账号 · 新账号默认不开通代收`, table(["分销商ID", "公司", "登录账号", "联系方式", "采购范围", "代收权限", "代收额度", "风险等级", "状态", "操作"], distRows,"admin-distributor-accounts"), "<button class='action-button' data-new-customer='1'>开设分销商账号</button>")}`;
 }
 function adminPermissionsPage() {
   const categories = db.categories || [];
-  return `${adminHeader("品类与数据权限", "先维护品类目录，再为运营账号和各分销商分配可管理、可采购范围。", `<button class="primary-button" data-new-category="1">＋ 新增品类</button>`)}${panel("品类目录", `${categories.length} 个可用品类`, categories.length ? `<div class="category-catalog">${categories.map((c) => `<span>${esc(c)}</span>`).join("")}</div>` : emptyState("暂无品类", "先用右上角「新增品类」建立分类目录，下面的权限分配才有可选项。"))}<div style="height:15px"></div>${panel("运营账号 · Olivia Ops", "勾选后运营端数据、导入、库存与订单都按品类过滤。", categories.length ? `<div class="category-permissions">${categories.map((c) => `<label><input type="checkbox" data-admin-operation-category="${esc(c)}" ${db.assignedCategories.includes(c) ? "checked" : ""}><span>${esc(c)}</span></label>`).join("")}</div>` : emptyState("暂无可分配品类", "建立品类目录后，这里会列出可勾选的品类。"))}<div style="height:15px"></div>${panel("分销商商品范围", "每个分销商独立设置可查看和可采购品类。", categories.length ? `<div class="permission-cards">${db.customers.map((c) => `<article><div><strong>${esc(c.company)}</strong><small>${esc(c.account)}</small></div><div>${categories.map((x) => `<label><input type="checkbox" data-admin-distributor-category="${esc(c.id)}" data-category-name="${esc(x)}" ${(c.visibleCategories || []).includes(x) ? "checked" : ""}>${esc(x)}</label>`).join("")}</div></article>`).join("")}</div>` : emptyState("暂无可分配品类", "先建立品类目录，再回到这里给每个分销商勾选可查看、可采购的范围。"))}`;
+  const directory=categories.length
+    ? `<div class="category-catalog">${categories.map(c=>`<span data-i18n-raw>${esc(c)}</span>`).join('')}</div>`
+    : emptyState("暂无品类","先新增品类，再配置使用范围。");
+  const operations=categories.length
+    ? `<div class="category-permissions">${categories.map(c=>`<label><input type="checkbox" data-admin-operation-category="${esc(c)}" ${db.assignedCategories.includes(c)?'checked':''}><span data-i18n-raw>${esc(c)}</span></label>`).join('')}</div>`
+    : emptyState("暂无可分配品类","先建立品类目录。");
+  const customers=db.customers.map(c=>`
+    <article data-grant-customer="${esc(c.id)}">
+      <div><strong data-i18n-raw>${esc(c.company || c.name)}</strong><small data-i18n-raw>${esc(c.account)}</small></div>
+      <div class="purchase-access-summary">${customerPurchaseSummary(c)}</div>
+      <button class="action-button" data-edit-customer-grant="${esc(c.id)}">配置采购权限</button>
+    </article>`);
+  return adminHeader("品类权限","维护品类目录，为运营分配可管理品类，为分销商配置可采购的品类和供应商。",
+      '<button class="primary-button" data-new-category="1">＋ 新增品类</button>') +
+    panel("品类目录",`${categories.length} 个品类`,directory) +
+    panel("运营可管理品类","勾选运营可管理的品类。",operations) +
+    panel("分销商采购权限","按分销商配置每个品类的供货范围。",
+      customers.length?`<div class="permission-cards purchase-access-list">${customers.join('')}</div>`:emptyState("暂无分销商账号","开设分销商账号后，可在此配置采购范围。"));
 }
 function adminPricesPage() {
   const c =
@@ -4345,26 +4363,7 @@ async function saveCategory() {
     return toast("该品类已存在");
   input.dataset.submittedCategory = name;
   db.categories.push(name);
-  db.assignedCategories = [
-    ...new Set([...(db.assignedCategories || []), name]),
-  ];
-  db.systemUsers
-    .filter((x) => x.role === "运营")
-    .forEach(
-      (x) => (x.categories = [...new Set([...(x.categories || []), name])]),
-    );
-  const autoGrantCustomers=db.customers.filter(c=>!Array.isArray(c.supplierScope));
-  autoGrantCustomers.forEach(
-    (x) =>
-      (x.visibleCategories = [
-        ...new Set([...(x.visibleCategories || []), name]),
-      ]),
-  );
-  logAction(
-    "新增并授权品类",
-    name,
-    `${reason}；已默认授权运营和 ${autoGrantCustomers.length} 个分销商`,
-  );
+  logAction("新增品类",name,reason);
   return persistState();
 }
 function renderSavedCategoryCatalog(change) {
@@ -4374,7 +4373,7 @@ function renderSavedCategoryCatalog(change) {
   if (name && input.value.trim() === name && byId("action-drawer").classList.contains("show") &&
       !(change.before || []).includes(name) && stateSaveBase.categories.includes(name)) {
     closeDrawer();
-    toast(`品类 ${name} 已新增并完成默认授权`);
+    toast(`品类 ${name} 已加入目录`);
   }
   renderRole("admin", 2);
 }
@@ -5647,28 +5646,34 @@ async function reportRefundIssue(orderNo) {
   toast("返款问题已提交运营处理");
   renderRole("distributor", 5);
 }
-async function openNewCustomer() {
-  const admin=currentRole==='admin';
-  const scopeForm=admin?'<div class="drawer-section" id="customer-supplier-scope">正在读取可选供应商…</div>':
-    '<p class="drawer-help">账号开设后可以登录。管理员配置采购授权后，分销商即可查看货盘和下单。</p>';
+function openNewCustomer() {
+  const help=currentRole==='admin'?'账号创建后将进入「品类权限」，可继续配置采购范围。':
+    '账号开设后可以登录。管理员配置采购授权后，分销商即可查看货盘和下单。';
   showDrawer(
     "DISTRIBUTOR ACCOUNT",
     "开设分销商账号",
-    `<label>分销商名称<input id="new-customer-name" placeholder="例如：Pacific Retail"></label><label>登录账号<input id="new-customer-account" placeholder="例如：pacific.client"></label><label>联系方式<input id="new-customer-contact" placeholder="邮箱或电话"></label><label>初始密码<input id="new-customer-password" value="Welcome@2026" type="text"></label>${scopeForm}<div class="drawer-actions one"><button class="approve" data-save-customer="1" ${admin?'disabled':''}>创建分销商账号</button></div>`,
+    `<label>分销商名称<input id="new-customer-name" placeholder="例如：Pacific Retail"></label><label>登录账号<input id="new-customer-account" placeholder="例如：pacific.client"></label><label>联系方式<input id="new-customer-contact" placeholder="邮箱或电话"></label><label>初始密码<input id="new-customer-password" value="Welcome@2026" type="text"></label><p class="drawer-help">${help}</p><div class="drawer-actions one"><button class="approve" data-save-customer="1">创建分销商账号</button></div>`,
   );
-  if(admin)await loadCustomerGrant(document.querySelector('[data-save-customer]'));
+}
+function locateCustomerGrant(id) {
+  const row=byId('workspace-content').querySelector('[data-grant-customer="'+CSS.escape(id)+'"]');
+  if(!row)return;
+  row.scrollIntoView({block:'nearest'});
+  row.querySelector('[data-edit-customer-grant]').focus({preventScroll:true});
 }
 function openCustomerGrant(id) {
   const customer=db.customers.find(c=>c.id===id);
-  if(!customer)return;
-  showDrawer('PURCHASE ACCESS','采购授权 · '+esc(customer.company || customer.name),
+  if(currentRole!=='admin' || !customer)return;
+  if(currentPage!==2)renderRole('admin',2);
+  locateCustomerGrant(id);
+  showDrawer('PURCHASE ACCESS','采购授权 · '+(customer.company || customer.name)+' · '+customer.account,
     '<div class="drawer-section" id="customer-supplier-scope">正在读取可选供应商…</div><div class="drawer-actions one"><button class="approve" data-save-grant disabled>保存采购授权</button></div>');
   return loadCustomerGrant(document.querySelector('[data-save-grant]'),id);
 }
 async function loadCustomerGrant(button,id) {
   const host=byId('customer-supplier-scope');
   try {
-    const {categories,grant}=await supplierRequest('customers/purchase-options'+(id?'?customerId='+encodeURIComponent(id):''));
+    const {categories,grant}=await supplierRequest('customers/purchase-options?customerId='+encodeURIComponent(id));
     if (!host.isConnected) return;
     const rows = categories.map(({category,suppliers})=>{
       const selected=grant.supplierScope.find(r=>r.category===category)?.supplierIds || [];
@@ -5693,15 +5698,19 @@ async function loadCustomerGrant(button,id) {
       const choices=event.target.closest('[data-grant-category]').querySelector('fieldset');
       if(choices)choices.hidden=event.target.value!=='selected';
     });
-    if(id)button.addEventListener('click',async ()=>{
+    button.addEventListener('click',async ()=>{
       const next=readCustomerGrant(host);
       if(!next)return;
       button.disabled=true;
       try {
         await supplierRequest('customers/'+encodeURIComponent(id)+'/purchase-scope',{...next,expected:grant});
-        await hydrateState();
         if(host.isConnected)closeDrawer();
-        renderRole(currentRole,currentPage);
+        try {await hydrateState();}
+        catch {return toast('采购授权已保存，请刷新查看最新范围');}
+        if(currentRole==='admin' && currentPage===2){
+          renderRole('admin',2);
+          locateCustomerGrant(id);
+        }
         toast('采购授权已保存');
       } catch(e) {toast(e.message);button.disabled=false;}
     });
@@ -5859,23 +5868,23 @@ async function saveCustomer() {
     return toast("该登录账号已存在");
   if (db.customers.some((c) => c.name.toLowerCase() === name.toLowerCase()))
     return toast("该分销商名称已存在");
-  const grant=currentRole==='admin'?readCustomerGrant(byId('customer-supplier-scope')):{};
-  if(!grant)return;
   button.disabled = true;
   button.textContent = "正在创建账号…";
   try {
     const res = await fetch("/api/customers", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({name,account,contact,password,...grant}),
+        body: JSON.stringify({name,account,contact,password}),
       }),
       data = await res.json();
     if (!res.ok) throw Error(data.errors?.[0] || data.error || "账号创建失败");
     serverVersion = data.version;
-    await hydrateState();
     closeDrawer();
+    try {await hydrateState();}
+    catch {return toast(`分销商账号 ${account} 已创建，请刷新账号列表`);}
     toast(`分销商账号 ${account} 已创建`);
-    renderRole(currentRole, 1);
+    if(currentRole==='admin')openCustomerGrant(data.customer.id);
+    else renderRole(currentRole,1);
   } catch (err) {
     toast(err.message || "账号创建失败，请重试");
     button.disabled = false;
@@ -7034,21 +7043,6 @@ byId("workspace-content").addEventListener("change", (e) => {
     logAction("修改运营品类权限", op, e.target.checked ? "授予" : "移除");
     save();
     return toast("运营品类权限已更新");
-  }
-  const customerId = e.target.dataset.adminDistributorCategory;
-  if (customerId) {
-    const c = db.customers.find((x) => x.id === customerId),
-      category = e.target.dataset.categoryName;
-    c.visibleCategories = e.target.checked
-      ? [...new Set([...(c.visibleCategories || []), category])]
-      : (c.visibleCategories || []).filter((x) => x !== category);
-    logAction(
-      "修改分销商品类权限",
-      c.name,
-      `${e.target.checked ? "授予" : "移除"} ${category}`,
-    );
-    save();
-    toast("分销商品类权限已更新");
   }
 });
 byId("workspace-content").addEventListener("click", async (e) => {

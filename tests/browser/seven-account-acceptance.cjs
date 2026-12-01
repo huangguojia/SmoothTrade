@@ -304,6 +304,14 @@ async function accept(origin,password,receiptScenario){
       assert.equal((await p.locator('#signed-username').innerText()).trim(),username);return p;
     }
     const [admin,ops,finance,a,b,s1,s2]=await Promise.all(['admin','operations','finance','distributor',child.account,...vendors.map(v=>v.username)].map(login));
+    for(const [role,page] of [['一级',a],['二级',b]]){
+      const allowed=await page.evaluate(async()=>{
+        const response=await fetch('/api/state'),data=await response.json();
+        if(!response.ok)throw Error(data.error || '读取分销商权限失败');
+        return data.state.customers[0].visibleCategories;
+      });
+      check(role+' 已明确授权的采购品类',allowed,categories);
+    }
     await go(a,'我的下级');await channelSubmit(a,form(a,'propose'),{account:child.account});
     await go(ops,'分销商管理');let row=await readRow(panel(ops,'二级分销关系'),child.account);
     check('运营接到申请',row['状态'],'待运营审核');await channelSubmit(ops,form(ops,'approve_link'));
@@ -311,6 +319,7 @@ async function accept(origin,password,receiptScenario){
     check('管理员启用前',row['状态'],'待启用');await channelSubmit(admin,form(admin,'activate'));
     check('管理员启用后',(await readRow(panel(admin,'二级分销关系'),child.account))['状态'],'已启用');
     await go(a,'渠道定价');
+    await form(a,'price').locator('[name=childId]').selectOption(child.id);
     for(const v of vendors){
       const f=form(a,'price');await f.locator('[name=target]').selectOption(JSON.stringify(['sku',v.sku,'USD']));
       await channelSubmit(a,f,{add:'2'});

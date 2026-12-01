@@ -1,17 +1,14 @@
 const assert = require('node:assert/strict');
 const {DatabaseSync} = require('node:sqlite');
 const {join} = require('node:path');
-const {runLocalSite,signIn} = require('./helpers/local-site.cjs');
+const {runLocalSite,signIn,setupCategoryAccess}=require('./helpers/local-site.cjs');
 const {seedCases} = require('./statement-reversal-journey.test.cjs');
 
 async function run(origin,password,root) {
   const admin=await signIn(origin,'admin',password), ops=await signIn(origin,'operations',password);
   const initial=(await admin('state')).state, categories=['配件','工具'];
   const oldBuyer=initial.customers[0];
-  await admin('state/changes',{changes:[
-    ...['categories','assignedCategories'].map(field=>({field,before:initial[field],after:categories})),
-    {field:'customers',key:oldBuyer.id,before:[oldBuyer],after:[{...oldBuyer,visibleCategories:categories}]},
-  ],auditLogs:[]});
+  await setupCategoryAccess(admin,initial,categories,oldBuyer);
   const a=(await admin('suppliers',{name:'自营',username:'sup.one',password,categories,supplierType:'self_operated'})).id;
   const b=(await admin('suppliers',{name:'外部',username:'sup.two',password,categories:['配件']})).id;
   const external=await signIn(origin,'sup.two',password);
@@ -21,31 +18,54 @@ async function run(origin,password,root) {
     originPrices:{'国内发货':{unitPrice:4,currency:'USD',version:0}}});
   await ops('suppliers/sku-requests/'+request.id+'/review',{decision:'approve',customerPrice:10});
   await admin('suppliers/shipping-rates',{supplierId:b,origin:'国内发货',shipping:0,currency:'USD',version:0});
-  const create=(account,rules,expected)=>admin('customers',{account,name:account,password,supplierScope:rules},expected);
+  const create=async(account,rules,expected)=>{
+    const {customer}=await admin('customers',{account,name:account,password},201);
+    assert.deepEqual(customer.visibleCategories,[]);
+    return admin('customers/'+customer.id+'/purchase-scope',{
+      visibleCategories:categories,supplierScope:rules,expected:{visibleCategories:[],supplierScope:[]}
+    },expected);
+  };
   const selection=ids=>[{category:'配件',supplierIds:ids}];
-  await create('buyer.wrong',[{category:'工具',supplierIds:[b]}],422);
+  const order={date:'2026-12-01',recipientName:'Test',address1:'1 Test St',city:'Town',state:'CA',postalCode:'90001',country:'US',cod:false};
+  await create('buyer.first',[{category:'工具',supplierIds:[b]}],422);
+  const first=(await admin('state')).state.customers.find(c=>c.account==='buyer.first');
+  await admin('customers/'+first.id+'/purchase-scope',{visibleCategories:['配件'],supplierScope:selection([b]),expected:{visibleCategories:[],supplierScope:[]}});
+  const firstLogin=await signIn(origin,'buyer.first',password);
+  const firstOrder=(await firstLogin('orders/actions/create',{order:{...order,items:[{sku:'CABLE',qty:1}]}})).orderNos[0];
   await create('buyer.bad',selection(['unknown']),422);
   await create('buyer.dup',selection([a,a]),422);
   // Keep the legacy reconciliation sample intact when opening an account.
   const db=new DatabaseSync(join(root,'db','profitflow.db'));
   const oldOrder=()=>db.prepare("SELECT version,lines_snapshot FROM order_headers WHERE order_no='R9-S1'").get();
   try {
-    seedCases(db,JSON.parse(db.prepare('SELECT payload FROM business_state WHERE id=1').get().payload));
+    const historicalState=JSON.parse(db.prepare('SELECT payload FROM business_state WHERE id=1').get().payload);
+    delete historicalState.customers.find(c=>c.id===oldBuyer.id).supplierScope;
+    seedCases(db,historicalState);
     const history=oldOrder();
-    await create('buyer.cable',selection([b]),201);
-    await create('buyer.both',selection([a,b]),201);
+    await create('buyer.cable',selection([b]),200);
+    await create('buyer.both',selection([a,b]),200);
     assert.deepEqual(oldOrder(),history);
+    // Current buyers can receive the same numeric IDs once used by four demo accounts.
+    const current=(await admin('state')).state.customers;
+    assert.equal(current.find(c=>c.id==='CUS-004').account,'buyer.cable');
+    for(const username of ['buyer.first','buyer.bad','buyer.dup','buyer.cable'])
+      assert(current.some(c=>c.account===username));
+    const firstView=(await firstLogin('state')).state;
+    assert(firstView.orders.some(o=>o.orderNo===firstOrder && o.distributor===first.name));
+    assert.deepEqual(firstView.customers[0].visibleCategories,['配件']);
+    assert.deepEqual(firstView.customers[0].supplierScope,selection([b]));
+    assert.deepEqual(firstView.skus.map(p=>p.sku),['CABLE']);
   } finally {db.close();}
   const buyer=await signIn(origin,'buyer.cable',password), both=await signIn(origin,'buyer.both',password);
   const codes=async api=>(await api('state')).state.skus.map(p=>p.sku).sort();
   assert.deepEqual(await codes(buyer),['CABLE','TOOL']);
   assert.deepEqual(await codes(both),['CABLE','HEAD','TOOL']);
   assert.deepEqual(await codes(await signIn(origin,'distributor',password)),['CABLE','HEAD','TOOL']);
-  const order={date:'2026-12-01',recipientName:'Test',address1:'1 Test St',city:'Town',state:'CA',postalCode:'90001',country:'US',cod:false};
   const place=(sku,expected)=>buyer('orders/actions/create',{order:{...order,items:[{sku,qty:1}]}},expected);
   await ops('customers/purchase-options',undefined,403);
   await buyer('customers/purchase-options',undefined,403);
   const login={account:'buyer.pending',name:'运营开户',password};
+  await admin('customers',{...login,visibleCategories:categories,supplierScope:selection([b])},422);
   await ops('customers',{...login,supplierScope:selection([b])},403);
   await ops('customers',{...login,visibleCategories:['配件']},403);
   const {customer:pendingBuyer}=await ops('customers',login,201);
@@ -91,8 +111,32 @@ async function run(origin,password,root) {
   assert.match(rerouted.error,/供应商.*范围/);
   assert.equal((await admin('supplier-tasks')).tasks.find(t=>t.order_no===no).supplier_id,b);
   assert((await buyer('state')).state.orders.some(o=>o.orderNo===no));
+  await admin('suppliers/sku-binding',{sku:'CABLE',supplierId:b,version:2});
   await admin('suppliers/'+b+'/account',{version:1,status:'停用',categories:['配件']});
+  assert.deepEqual(await codes(buyer),['TOOL']);
+  assert.deepEqual(await codes(await signIn(origin,'distributor',password)),['HEAD','TOOL']);
+  assert.match((await place('CABLE',422)).error,/供应商已停用/);
+  assert((await buyer('state')).state.orders.some(o=>o.orderNo===no));
   await create('buyer.closed',selection([b]),422);
 }
-runLocalSite(run).then(()=>console.log('PASS shared categories, supplier entitlement, live ownership and historical orders'))
+async function checkOriginalDemoCleanup(origin,password,root){
+  const admin=await signIn(origin,'admin',password);
+  const db=new DatabaseSync(join(root,'db','profitflow.db'));
+  try {
+    const state=JSON.parse(db.prepare('SELECT payload FROM business_state WHERE id=1').get().payload);
+    const existing=state.customers.map(c=>c.id);
+    const samples=[
+      ['CUS-001','West Coast','westcoast.client','2026-08-12'],
+      ['CUS-002','East Hub','easthub.client','2026-08-28'],
+      ['CUS-003','Wedding Mail Co.','weddingmail.client','2026-09-02'],
+      ['CUS-004','Pacific Retail','pacific.client','2026-09-20']
+    ];
+    state.customers.push(...samples.map(([id,name,account,createdAt])=>({id,name,account,createdAt})));
+    db.prepare('UPDATE app_state SET payload=?,version=version+1 WHERE id=1').run(JSON.stringify(state));
+    assert.deepEqual((await admin('state')).state.customers.map(c=>c.id),existing);
+    const stored=JSON.parse(db.prepare('SELECT payload FROM business_state WHERE id=1').get().payload);
+    assert.equal(stored.dataCorrections.seedCustomersPurgeV108.phase,'done');
+  } finally { db.close(); }
+}
+runLocalSite(run).then(()=>runLocalSite(checkOriginalDemoCleanup)).then(()=>console.log('PASS shared categories, supplier entitlement, live ownership and historical orders'))
   .catch(error=>{console.error(error);process.exitCode=1;});

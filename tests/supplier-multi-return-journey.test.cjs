@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { randomUUID } = require('node:crypto');
-const { signIn, proof, runLocalSite } = require('./helpers/local-site.cjs');
+const {signIn, proof, runLocalSite, setupCategoryAccess} = require('./helpers/local-site.cjs');
 
 const orders = [
   {task:'T-A', order:'ORDER-A', day:'2025-01-01', cents:2000},
@@ -109,7 +109,7 @@ async function overlappingRepayments({pay,receipt,bankReturn,check,finance,url,o
 async function run(origin,password,root,scenario){
   const admin=await signIn(origin,'admin',password);
   const {state}=await admin('state');
-  await admin('state/changes',{changes:['categories','assignedCategories'].map(field=>({field,before:state[field],after:['配件']})),auditLogs:[]});
+  await setupCategoryAccess(admin,state,['配件']);
   const {id:supplierId}=await admin('suppliers',{name:'分次退回测试',username:'sup.multi',password,categories:['配件']});
   seedPayables(root,supplierId);
   const [supplier,ops,finance]=await Promise.all(['sup.multi','operations','finance'].map(u=>signIn(origin,u,password)));
