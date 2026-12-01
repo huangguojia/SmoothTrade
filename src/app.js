@@ -194,7 +194,7 @@ const roles = {
       ["％", "代收费率"],
       ["▦", "权限矩阵"],
       ["!", "审计日志"],
-      ["$", "品类费用"],
+      ["$", "分销商订单收费"],
       ["▤", "供应商管理"],
     ],
   },
@@ -3062,7 +3062,7 @@ function openRejectedOrderEditor(orderNo) {
   showDrawer(
     "EDIT ORDER",
     `修改被驳回订单 · ${orderNo}`,
-    `<div class="validation-alert">驳回原因：${esc(o.reviewNote || "请根据运营要求修改")}</div><div class="drawer-section"><h4>收件人信息</h4><label>收件人<input id="edit-order-recipient" value="${esc(o.recipientName || "")}"></label><label>地址-1<input id="edit-order-address1" value="${esc(o.address1 || "")}"></label><label>地址-2<input id="edit-order-address2" value="${esc(o.address2 || "")}"></label><div class="address-grid"><label>城市<input id="edit-order-city" value="${esc(o.city || "")}"></label><label>省/州<input id="edit-order-state" value="${esc(o.state || "")}"></label><label>邮编<input id="edit-order-postal" value="${esc(o.postalCode || "")}"></label></div><label>国家/地区<input id="edit-order-country" value="${esc(o.country || "United States")}"></label></div><div class="drawer-section"><h4>商品明细</h4><p>可更换、添加或移除 SKU。重提后按当前分销价和品类费用重新审核。</p><datalist id="rejected-skus">${distributorSkuCatalog().map(s=>`<option value="${esc(s.sku)}">${esc(s.name)}</option>`).join('')}</datalist><div id="rejected-items">${lines.map(x=>rejectedItemRow(x.sku,x.qty)).join('')}</div><button type="button" data-add-rejected>＋ 添加 SKU</button></div><div class="drawer-section"><h4>代收信息</h4><label class="check-row"><input id="edit-order-cod" type="checkbox" ${o.cod ? "checked" : ""}><span>该订单由公司代收货款</span></label><div class="payment-amounts"><label>代收方式<select id="edit-order-method">${(distributorProfile().allowedCollectionMethods || []).map((x) => `<option ${x === o.collectionMethod ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label><label>代收金额<input id="edit-order-collection" type="number" min="0" step="0.01" value="${Number(o.collectionAmount || 0)}"></label></div></div><div class="drawer-actions"><button class="reject" data-delete-rejected-order="${esc(orderNo)}">删除订单</button><button class="approve" data-save-rejected-order="${esc(orderNo)}">重新提交审核</button></div>`,
+    `<div class="validation-alert">驳回原因：${esc(o.reviewNote || "请根据运营要求修改")}</div><div class="drawer-section"><h4>收件人信息</h4><label>收件人<input id="edit-order-recipient" value="${esc(o.recipientName || "")}"></label><label>地址-1<input id="edit-order-address1" value="${esc(o.address1 || "")}"></label><label>地址-2<input id="edit-order-address2" value="${esc(o.address2 || "")}"></label><div class="address-grid"><label>城市<input id="edit-order-city" value="${esc(o.city || "")}"></label><label>省/州<input id="edit-order-state" value="${esc(o.state || "")}"></label><label>邮编<input id="edit-order-postal" value="${esc(o.postalCode || "")}"></label></div><label>国家/地区<input id="edit-order-country" value="${esc(o.country || "United States")}"></label></div><div class="drawer-section"><h4>商品明细</h4><p>可更换、添加或移除 SKU。重提后按当前分销价和分销商订单收费标准重新审核。</p><datalist id="rejected-skus">${distributorSkuCatalog().map(s=>`<option value="${esc(s.sku)}">${esc(s.name)}</option>`).join('')}</datalist><div id="rejected-items">${lines.map(x=>rejectedItemRow(x.sku,x.qty)).join('')}</div><button type="button" data-add-rejected>＋ 添加 SKU</button></div><div class="drawer-section"><h4>代收信息</h4><label class="check-row"><input id="edit-order-cod" type="checkbox" ${o.cod ? "checked" : ""}><span>该订单由公司代收货款</span></label><div class="payment-amounts"><label>代收方式<select id="edit-order-method">${(distributorProfile().allowedCollectionMethods || []).map((x) => `<option ${x === o.collectionMethod ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label><label>代收金额<input id="edit-order-collection" type="number" min="0" step="0.01" value="${Number(o.collectionAmount || 0)}"></label></div></div><div class="drawer-actions"><button class="reject" data-delete-rejected-order="${esc(orderNo)}">删除订单</button><button class="approve" data-save-rejected-order="${esc(orderNo)}">重新提交审核</button></div>`,
   );
 }
 async function saveRejectedOrder(orderNo) {
@@ -7870,12 +7870,12 @@ byId("action-drawer").addEventListener("click", e=>{
 
 function adminCategoryFeesPage(){
   const rows=db.categories.map(category=>{const f=db.categoryFees?.[category];return [category,f?money(f.operation):'沿用分销商默认',f?money(f.logistics):'沿用分销商默认','USD',f?'已设置':'未设置',`<button class="action-button" data-edit-category-fees="${esc(category)}">设置费用</button>`];});
-  return `${adminHeader('品类操作费与物流费','每单计费，品类设置优先；未设置的品类沿用分销商默认费用。')}<div class="admin-principle"><strong>费用规则</strong><span>混合品类：操作费和物流费分别取最高值，各收一次，不按 SKU 或数量累加。</span><span>费用币种 USD，与 SKU 采购币种独立；历史订单保留已保存费用，运营仍可逐单调整。</span></div>${panel('品类费用',`${rows.length} 个品类`,table(['品类','操作费','物流费','币种','状态','操作'],rows))}`;
+  return `${adminHeader('分销商订单收费','平台按订单向分销商收取操作费和物流费。品类未设置时，沿用该分销商的默认费用。')}<div class="admin-principle"><strong>费用规则</strong><span>混合品类：操作费和物流费分别取最高值，各收一次，不按 SKU 或数量累加。</span><span>费用币种 USD，与 SKU 采购币种独立；历史订单保留已保存费用，运营仍可逐单调整。</span></div>${panel('各品类收费标准',`${rows.length} 个品类`,table(['品类','操作费','物流费','币种','状态','操作'],rows))}`;
 }
 let categoryFeeEditing=null;
 function editCategoryFees(category){
   const expected=structuredClone(db.categoryFees?.[category]||null);categoryFeeEditing={category,expected};
-  showDrawer('CATEGORY FEES','设置品类费用',`<div class="drawer-section"><h4>${esc(category)}</h4><p>每单收费，币种 USD。未设置前沿用各分销商默认费用。</p><label>操作费（USD）<input id="category-operation" type="number" min="0" step="0.01" value="${expected?.operation??''}"></label><label>物流费（USD）<input id="category-logistics" type="number" min="0" step="0.01" value="${expected?.logistics??''}"></label><label>修改原因<textarea id="category-fee-reason"></textarea></label></div><div class="drawer-actions one"><button class="approve" data-save-category-fees="1">保存品类费用</button></div>`);
+  showDrawer('DISTRIBUTOR ORDER CHARGES','设置分销商订单收费',`<div class="drawer-section"><h4>${esc(category)}</h4><p>以下金额按单向分销商收取，币种为 USD。</p><label>操作费（USD）<input id="category-operation" type="number" min="0" step="0.01" value="${expected?.operation??''}"></label><label>物流费（USD）<input id="category-logistics" type="number" min="0" step="0.01" value="${expected?.logistics??''}"></label><label>修改原因<textarea id="category-fee-reason"></textarea></label></div><div class="drawer-actions one"><button class="approve" data-save-category-fees="1">保存分销商订单收费</button></div>`);
 }
 async function saveCategoryFees(button){
   if(!categoryFeeEditing)return;
@@ -7885,7 +7885,7 @@ async function saveCategoryFees(button){
   try{
     if(pendingSync)await persistState();
     const res=await fetch('/api/category-fees',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...categoryFeeEditing,settings:{operation:Number(operation),logistics:Number(logistics)},reason})}),data=await res.json();
-    if(!res.ok)throw Error(data.error||'保存失败');db = data.state;stateSaveBase=structuredClone(data.state);serverVersion=data.version;categoryFeeEditing=null;closeDrawer();renderRole(currentRole,currentPage);toast('品类费用已保存');
+    if(!res.ok)throw Error(data.error||'保存失败');db = data.state;stateSaveBase=structuredClone(data.state);serverVersion=data.version;categoryFeeEditing=null;closeDrawer();renderRole(currentRole,currentPage);toast('分销商订单收费已保存');
   }catch(error){toast(error.message||'保存失败，请刷新核对后重试');}finally{button.disabled=false;}
 }
 document.addEventListener('click',e=>{const edit=e.target.closest('[data-edit-category-fees]'),save=e.target.closest('[data-save-category-fees]');if(edit)editCategoryFees(edit.dataset.editCategoryFees);if(save)saveCategoryFees(save);});

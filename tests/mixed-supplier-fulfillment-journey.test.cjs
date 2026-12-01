@@ -10,6 +10,9 @@ async function run(origin,password){
   const vendors=[platform,external],categories=vendors.map(v=>v.category);
   const {state}=await admin('state'),customer=state.customers[0];
   await setupCategoryAccess(admin,state,categories,customer);
+  for(const [category,operation,logistics] of [[platform.category,2,1],[external.category,1,10]]){
+    await admin('category-fees',{category,expected:null,settings:{operation,logistics},reason:'分销商按单收费验收'});
+  }
   for(const v of vendors){
     const account=await admin('suppliers',{name:v.name,username:v.username,password,inventoryMode:v.mode,supplierType:v===platform?'self_operated':'external',categories:[v.category]});
     v.id=account.id;
@@ -25,16 +28,26 @@ async function run(origin,password){
   const requestId=randomUUID(),receipt=await buyer('order-draft-proof',proof('split-buyer',requestId));
   const {orderNos}=await buyer('orders/actions/create',{requestId,order:{referenceNo:'MIXED-STOCK',date,recipientName:'Split Buyer',address1:'1 Test Street',
     city:'Test City',state:'CA',postalCode:'90001',country:'US',cod:false,items:vendors.map(v=>({sku:v.sku,qty:v.qty}))},
-    payment:{amount:92,method:'Bank Transfer',reference:'SPLIT-BUYER',proof:receipt,proofs:[receipt]}});
+    payment:{amount:97,method:'Bank Transfer',reference:'SPLIT-BUYER',proof:receipt,proofs:[receipt]}});
   assert.equal(orderNos.length,1);
   const [orderNo]=orderNos,action='orders/'+orderNo+'/actions/';
+  const orderLines=async actor=>(await actor('state')).state.orders.filter(o=>o.orderNo===orderNo);
+  const buyerFees=async()=>{
+    const lines=await orderLines(buyer);
+    const goods=lines.reduce((sum,line)=>sum+line.qty*line.distributorPrice,0);
+    const operation=lines.reduce((sum,line)=>sum+line.operationFeeSnapshot,0);
+    const logistics=lines.reduce((sum,line)=>sum+line.logisticsFeeSnapshot,0);
+    assert.deepEqual([goods,operation,logistics,goods+operation+logistics],[85,2,10,97]);
+    return {operation,logistics};
+  };
+  const charges=await buyerFees();
   for(const source of ['warehouse','external']){
-    await ops(action+'review_order',{approved:true,source,operation:2,logistics:5},409);
+    await ops(action+'review_order',{approved:true,source,...charges},409);
     assert.equal((await ops('supplier-tasks')).tasks.length,0);
   }
-  await ops(action+'review_order',{approved:true,operation:2,logistics:5,confirmPayment:false,source:'supplier',
+  await ops(action+'review_order',{approved:true,...charges,confirmPayment:false,source:'supplier',
     assignments:vendors.map(v=>({sku:v.sku,supplierId:v.id,origin:v.origin}))});
-  await ops(action+'payment_review',{approved:true,paid:92,paymentReference:'SPLIT-BUYER'});
+  await ops(action+'payment_review',{approved:true,paid:97,paymentReference:'SPLIT-BUYER'});
   const center='supplier-settlements';
   async function assertQueue(v,group,expected){
     const {shipping}=await v.api('supplier-tasks');
@@ -89,7 +102,6 @@ async function run(origin,password){
       await v.api(center+'/create',{taskIds:[v.task],requestId:randomUUID()},409);
     }
   }
-  const orderLines=async actor=>(await actor('state')).state.orders.filter(o=>o.orderNo===orderNo);
   await progress('待接单','待接单',true);
   for(const v of vendors)await assertQueue(v,'pending',1);
   await checkStock(0,false);
@@ -164,7 +176,9 @@ async function run(origin,password){
   assert((await orderLines(buyer)).every(o=>o.fulfillmentStatus==='已签收' && o.deliveredAt));
   await finance(action+'finance_reconcile',{});
   const rec=(await finance('finance/records')).records.find(r=>r.orderNo===orderNo);
-  assert.deepEqual([rec.productCost,rec.logistics,rec.totalCost,rec.receivable],[46,7,53,92]);
+  await buyerFees();
+  assert.deepEqual([rec.products,rec.operation,rec.logisticsCharge,rec.receivable,rec.settled],[85,2,10,97,97]);
+  assert.deepEqual([rec.productCost,rec.logistics,rec.totalCost],[46,7,53]);
   const available=(await ops(center)).available.filter(r=>r.orderNo===orderNo);
   assert.equal(available.length,2);
   for(const v of vendors){
@@ -207,7 +221,9 @@ async function run(origin,password){
     if(v===external)await balance(platform,'待付款',0,0);
   }
   await checkStock(2,true);
+  return orderNo;
 }
 
-runLocalSite(run).then(()=>console.log('PASS mixed inventory modes on one order, split shipment, stock, receipt and independent settlement'))
+if(require.main===module)runLocalSite(run).then(()=>console.log('PASS mixed inventory modes on one order, split shipment, stock, receipt and independent settlement'))
  .catch(e=>{console.error(e);process.exitCode=1;});
+module.exports={run};

@@ -5,14 +5,14 @@ function orderCategoryFees(state,customer,items=[]){
   return {operation:rules.length?Math.max(...rules.map(r=>r.operation)):fallback.operation,logistics:rules.length?Math.max(...rules.map(r=>r.logistics)):fallback.logistics,currency:'USD',mode:'max-per-component',rules};
 }
 async function updateCategoryFees(env,u,body){
-  if(u.role!=='admin')return {error:'仅管理员可修改品类费用',status:403};
+  if(u.role!=='admin')return {error:'仅管理员可修改分销商订单收费',status:403};
   const category=String(body.category||''),reason=String(body.reason||'').trim(),v=body.settings;
   if(!reason||!v||['operation','logistics'].some(k=>typeof v[k]!=='number'||!Number.isFinite(v[k])||v[k]<0||v[k]>1000000))return {error:'请填写非负费用及修改原因',status:422};
   for(let attempt=0;attempt<3;attempt++){
     const row=await env.DB.prepare('SELECT payload,version FROM business_state WHERE id=1').first();if(!row)return {error:'数据库尚未初始化',status:409};
     const state=normalizeState(JSON.parse(row.payload));if(!(state.categories||[]).includes(category))return {error:'品类不存在',status:404};
     const before=state.categoryFees?.[category]||null;
-    if(JSON.stringify(before)!==JSON.stringify(body.expected))return {error:'该品类费用已被修改，请刷新后重试',status:409};
+    if(JSON.stringify(before)!==JSON.stringify(body.expected))return {error:'该品类的分销商订单收费已被修改，请刷新后重试',status:409};
     const settings={operation:orderMoney(v.operation),logistics:orderMoney(v.logistics),currency:'USD'};
     state.categoryFees={...(state.categoryFees||{}),[category]:settings};
     const stamp=new Date().toISOString(),id=crypto.randomUUID(),writer=u.username+':category-fee:'+id,detail=JSON.stringify({before,after:settings,reason});

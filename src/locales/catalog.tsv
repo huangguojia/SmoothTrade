@@ -1129,12 +1129,12 @@ SKU 导入完成	SKU import completed	Importación de SKU completada
 更新 SKU	Updated SKUs	SKU actualizados
 已保存产品图片	Product images saved	Imágenes de producto guardadas
 SKU、产品名称、品类、价格、库存与产品图片；已有 SKU 可仅更新图片。	SKU, name, category, prices, stock and product image. Existing SKUs support image-only updates.	SKU, nombre, categoría, precios, stock e imagen. Se pueden actualizar solo las imágenes de SKU existentes.
-品类费用	Category fees	Tarifas por categoría
-品类操作费与物流费	Category handling and shipping fees	Gastos de gestión y envío por categoría
+分销商订单收费	Distributor order charges	Cargos por pedido al distribuidor
+各品类收费标准	Rates by category	Tarifas por categoría
 设置费用	Set fees	Configurar tarifas
-设置品类费用	Set category fees	Configurar tarifas por categoría
-保存品类费用	Save category fees	Guardar tarifas por categoría
-品类费用已保存	Category fees saved	Tarifas por categoría guardadas
+设置分销商订单收费	Set distributor order charges	Configurar cargos por pedido al distribuidor
+保存分销商订单收费	Save distributor order charges	Guardar cargos por pedido al distribuidor
+分销商订单收费已保存	Distributor order charges saved	Cargos por pedido al distribuidor guardados
 沿用分销商默认	Use distributor defaults	Usar valores del distribuidor
 操作费（USD）	Handling fee (USD)	Gastos de gestión (USD)
 物流费（USD）	Shipping fee (USD)	Gastos de envío (USD)
@@ -1488,7 +1488,7 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 国内价格币种	Domestic price currency	Moneda del precio nacional
 国外价格币种	Overseas price currency	Moneda del precio internacional
 历史库存台账	Historical inventory ledger	Registro histórico de inventario
-供应商运费	Supplier shipping rates	Tarifas de envío del proveedor
+供应商履约运费	Supplier fulfillment freight	Flete pagadero al proveedor
 未设置	Not set	Sin definir
 商品币种	Product currency	Moneda del producto
 沿用原币种	Keep current currency	Conservar la moneda actual
@@ -1496,10 +1496,10 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 应付货款核对	Supplier payable reconciliation	Conciliación de cuentas por pagar a proveedores
 按供应商和订单核对平台应付货款，处理货款差异和缺少计价依据的历史账单。	Review payables by supplier and order, resolve discrepancies and verify historical bills missing pricing evidence.	Revisa los importes por proveedor y pedido, resuelve discrepancias y verifica facturas históricas sin base de precio.
 正在读取供应商应付账单…	Loading supplier payables…	Cargando facturas de proveedores…
-仅管理员可管理供应商运费规则	Only administrators can manage supplier shipping rates	Solo los administradores pueden gestionar las tarifas de envío de los proveedores
+仅管理员可管理供应商履约运费规则	Only administrators can manage supplier fulfillment freight rates	Solo los administradores pueden configurar el flete pagadero a los proveedores
 请先在供应商管理中新增供应商。	Add a supplier in Supplier management first.	Añade primero un proveedor en Gestión de proveedores.
 请联系管理员在供应商管理中设置与采购价币种一致的运费	Ask an administrator to set freight in the purchase price currency in Supplier management	Pide al administrador que configure el flete en la moneda de compra en Gestión de proveedores
-运费未设置，请联系管理员在供应商管理中配置	Shipping rate missing. Ask an administrator to configure it in Supplier management.	Falta la tarifa de envío. Pide al administrador que la configure en Gestión de proveedores.
+运费未设置，请联系管理员在「供应商管理 → 供应商履约运费」配置	 freight is missing. Ask an administrator to set it in Supplier management → Supplier fulfillment freight.	 sin tarifa de envío. Pide al administrador que la configure en Gestión de proveedores → Flete pagadero al proveedor.
 应付账单	Payable bill	Cuenta por pagar
 付款记录	Payment records	Registros de pagos
 查看付款记录	View payment records	Ver registros de pagos
@@ -1713,7 +1713,7 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 供应商库存为 0，可下单	Supplier stock is 0; orders accepted	Stock del proveedor 0; se admiten pedidos
 按 SKU 所属供应商分配，收款通过或获准先发货后放行。	Tasks are assigned by SKU and released after payment approval or authorization to ship on credit.	Las tareas se asignan por SKU y se liberan al aprobar el pago o autorizar el envío anticipado.
 请管理员配置有效的 SKU 供应商	Ask an administrator to assign an active SKU supplier	Pida a un administrador que asigne un proveedor activo al SKU
-管理员需在供应商管理中配置该地点的运费。	An administrator must set the shipping rate for this origin.	El administrador debe configurar el flete para este origen.
+请管理员在「供应商管理 → 供应商履约运费」设置该发货地的费率。	Ask an administrator to set the rate for this origin in Supplier management → Supplier fulfillment freight.	Pide al administrador que configure la tarifa de este origen en Gestión de proveedores → Flete pagadero al proveedor.
 请核对采购价、发货地点及币种。	Check the purchase price, shipping origin and currency.	Compruebe el precio de compra, el origen del envío y la moneda.
 自营供应商	In-house supplier	Proveedor propio
 外部供应商	External supplier	Proveedor externo
@@ -1730,3 +1730,7 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 请每次选择一份采购文件	Choose one purchase file at a time	Seleccione un archivo de compras a la vez
 请选择 CSV、XLSX 或 XLS 采购文件	Choose a CSV, XLSX or XLS purchase file	Seleccione un archivo de compras CSV, XLSX o XLS
 正在导入采购文件，请稍候	Importing the purchase file. Please wait.	Se está importando el archivo de compras. Espere.
+平台按订单向分销商收取操作费和物流费。品类未设置时，沿用该分销商的默认费用。	The platform charges the distributor handling and shipping per order. Categories without a rate use that distributor’s default fees.	La plataforma cobra al distribuidor la gestión y el envío por pedido. Las categorías sin tarifa usan las tarifas predeterminadas de ese distribuidor.
+以下金额按单向分销商收取，币种为 USD。	These amounts are charged to the distributor per order in USD.	Estos importes se cobran al distribuidor por pedido en USD.
+平台按发货地向该供应商支付履约运费。同一订单每家供应商计一次，免运费填 0。修改仅对之后审核的订单生效。	The platform pays this supplier freight based on shipping origin, once per supplier per order. Enter 0 for free shipping. Changes apply to orders approved afterward.	La plataforma paga el flete a este proveedor según el origen del envío, una vez por proveedor y pedido. Introduce 0 si el envío es gratuito. Los cambios se aplican a los pedidos aprobados después.
+供应商履约运费已保存，已审核账单保持原金额	Supplier fulfillment freight saved. Approved bills retain their original amounts.	Flete pagadero al proveedor guardado. Las facturas aprobadas conservan sus importes originales.

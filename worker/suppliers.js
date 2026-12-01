@@ -366,12 +366,12 @@ async function prepareSupplierRouting(env,state,lines,u,mode,assignments){
    const price=supplierOrderPrice(owner,priceResult.results,origin,Number(x.qty));
    if(!price)throw Error(`SKU ${x.sku} 缺少本供应商已生效的基础采购价及${origin}专价`);
    const freight=shipping.find(r=>r.origin===origin);
-   if(!freight)throw Error(`${owner.supplierName}的${origin}运费未设置，请联系管理员在供应商管理中配置`);
+   if(!freight)throw Error(`${owner.supplierName}的${origin}运费未设置，请联系管理员在「供应商管理 → 供应商履约运费」配置`);
    if(a && Object.hasOwn(a,'expectedPrice') && ['source','currency','unitPrice','totalCents','version'].some(k=>a.expectedPrice?.[k]!==price[k]))
      throw Error(`SKU ${x.sku} 的生效采购价已变化，请重新打开订单核对`);
    if(a && Object.hasOwn(a,'expectedShippingVersion') && a.expectedShippingVersion!==freight.version)
-     throw Error('供应商运费已变化，请重新打开订单核对');
-   if(freight.currency!==price.currency)throw Error('采购单价与供应商运费须使用同一币种');
+     throw Error('供应商履约运费已变化，请重新打开订单核对');
+   if(freight.currency!==price.currency)throw Error('采购单价与供应商履约运费须使用同一币种');
    if(!shippingRows.includes(freight))shippingRows.push(freight);
    priceRows.push({supplier_id:supplierId,sku:x.sku,origin,category:owner.category,version:price.version});
    x.supplierPurchaseSnapshot={supplierId,origin,currency:price.currency,unitPrice:price.unitPrice,unitCents:price.unitPrice*100,totalCents:price.totalCents,priceSource:price.source,priceVersion:price.version,

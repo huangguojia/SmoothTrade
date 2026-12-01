@@ -111,7 +111,7 @@ async function backfillSupplierBills(env,state,row,tasks){
 }
 
 async function supplierShippingRatesApi(req,env,u){
- if(u.role!=='admin')return json({error:'仅管理员可管理供应商运费规则'},403);
+ if(u.role!=='admin')return json({error:'仅管理员可管理供应商履约运费规则'},403);
  if(req.method==='POST')return supplierShippingRateUpdate(env,u,await req.json());
  if(req.method!=='GET')return json({error:'不支持的操作'},405);
  const accounts=await env.DB.prepare('SELECT id,name FROM supplier_accounts ORDER BY name,id').all();
@@ -119,7 +119,7 @@ async function supplierShippingRatesApi(req,env,u){
  return json({suppliers:accounts.results.map(a=>({supplierId:a.id,supplierName:a.name,shippingRates:rates.results.filter(r=>r.supplier_id===a.id)}))});
 }
 async function supplierShippingRateUpdate(env,u,b){
- if(u.role!=='admin')return json({error:'仅管理员可管理供应商运费规则'},403);
+ if(u.role!=='admin')return json({error:'仅管理员可管理供应商履约运费规则'},403);
  if(typeof b.supplierId!=='string'||!await env.DB.prepare('SELECT id FROM supplier_accounts WHERE id=?').bind(b.supplierId).first())
    return json({error:'供应商不存在'},404);
  if(!['国内发货','国外发货'].includes(b.origin)||!['CNY','USD'].includes(b.currency)||!Number.isInteger(b.version)||b.version<0)return json({error:'运费参数无效'},422);
