@@ -29,6 +29,7 @@ vm.runInContext([
   section('function codSettlementAmount(', 'function distributorRefundMetric('),
   section('function distributorOrderNextStep(', 'function sortedDistributorOrders('),
   section('function distributorPaymentAction(', 'function distributorOrderResults('),
+  section('function statementOrderLink(', 'async function openLatestStatementOrder('),
   section('function openDistributorPaymentV44(', 'async function submitDistributorPaymentV44('),
   section('function codOrderDetail(', 'byId("workspace-content").addEventListener'),
 ].join('\n'),ui);
@@ -63,6 +64,26 @@ expectAmounts(render({paymentStatus:'已付款',paidAmount:122.14,paymentDue:0,p
 expectAmounts(render({paymentStatus:'已付款',paidAmount:122.14,paymentDue:undefined,paymentReview:'approved'}),'35.25','0.00');
 expectAmounts(render({creditDebt:2.5},true),'35.25','122.14','2.50');
 expectAmounts(render({refundBalanceUsed:0,paymentDue:157.39},true),'0.00','157.39');
+assert.doesNotMatch(drawer,/order-offset-details/);
+
+const offset = {kind:'跨单抵扣',key:'offset',orderNo,sourceOrderNo:'R10-S1',amount:4,state:'已抵扣'};
+db.distributorStatement = [
+  offset, {...offset, amount:2, state:'已对账'}, {...offset, sourceOrderNo:'', amount:1.25, state:'待核对'},
+  {...offset, orderNo:'OTHER-TARGET', sourceOrderNo:orderNo},
+  {...offset, kind:'抵扣修正历史', key:'reversed:old', sourceOrderNo:'OLD-SOURCE', amount:0},
+  {...offset, key:'restored', sourceOrderNo:'RETURNED', state:'已退回原单'},
+];
+render({refundBalanceUsed:7.25});
+const disclosure = drawer.match(/<details class="order-offset-details">([\s\S]*?)<\/details>/)[1];
+assert.equal((disclosure.match(/data-funding-order="R10-S1"/g)||[]).length,2);
+assert.match(disclosure,/来源待核对<\/td><td>\$1\.25<\/td><td>待核对/);
+assert.match(disclosure,/明细合计<\/th><td>\$7\.25/);
+assert.doesNotMatch(disclosure,/OLD-SOURCE|OTHER-TARGET|RETURNED|跨单抵扣金额不符/);
+render({refundBalanceUsed:6});
+assert.match(drawer,/跨单抵扣金额不符.*差额.*\$1\.25/);
+db.distributorStatement = [];
+render({refundBalanceUsed:0});
+assert.doesNotMatch(drawer,/order-offset-details/);
 
 for(const state of [{orderReviewStatus:'待运营审核'},{fxPending:true}]) {
   for(const text of render(state))assert.doesNotMatch(text,/已用历史待返余额|本单待付/);

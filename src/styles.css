@@ -1287,6 +1287,14 @@ body.supplier-portal-mode .supplier-overview-metric strong .supplier-metric-amou
 .supplier-stock-history[open]>summary {margin-bottom:10px}
 @media(min-width:721px){#workspace-content>.supplier-stock-history[open] {flex:1 1 0;min-height:0}}
 .supplier-earnings-rows {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:10px}
+.order-offset-details summary {cursor:pointer; color:var(--green)}
+.order-offset-details summary:focus-visible {outline:2px solid currentColor; outline-offset:2px}
+.order-offset-details summary span::before {content:""; display:inline-block; width:6px; height:6px; margin:0 9px 2px 2px; border:solid currentColor; border-width:0 2px 2px 0; transform:rotate(-45deg)}
+.order-offset-details[open] summary span::before {transform:rotate(45deg)}
+.order-offset-details table {margin:4px 0 8px; background:white}
+.order-offset-details :is(th, td) {padding:7px 8px; text-align:left}
+.order-offset-details :is(th, td):nth-child(2) {text-align:right; font-variant-numeric:tabular-nums}
+.order-offset-details tfoot {border-top:1px solid var(--line); font-weight:bold}
 @media(max-width:799px){
  .supplier-portal-content:has(.supplier-overview-metrics) {overflow-y:auto}
  .supplier-portal-content:has(.supplier-overview-metrics)>.supplier-table-scroll {flex:none}

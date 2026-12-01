@@ -2988,7 +2988,18 @@ function distributorRefundActions(o) {
   const no = esc(o.orderNo);
   return `<button class="action-button" data-confirm-refund="${no}">确认到账</button><button class="action-button danger" data-report-refund="${no}">报告问题</button>`;
 }
-function distributorDirectPaymentSummary(o, charges, inline = false) {
+function distributorOffsetDetails(o, entries, heading) {
+  const offsets = entries.filter(r => r.orderNo === o.orderNo && r.kind === "跨单抵扣" && r.key === "offset");
+  const totalCents = offsets.reduce((sum, r) => sum + Math.round(r.amount * 100), 0);
+  const recordedCents = Math.round(Number(o.refundBalanceUsed || 0) * 100);
+  const mismatch = totalCents !== recordedCents
+    ? `<p class="validation-alert"><span>跨单抵扣金额不符</span> · <span>差额</span> ${money(Math.abs(recordedCents - totalCents) / 100)}</p>` : "";
+  return `<details class="order-offset-details"><summary class="formula-row">${heading}</summary>
+    <table class="data-table"><thead><tr><th scope="col">抵扣来源单</th><th scope="col">抵扣金额</th><th scope="col">状态</th></tr></thead>
+    <tbody>${offsets.map(r => `<tr><td>${r.sourceOrderNo ? statementOrderLink(r.sourceOrderNo, true) : "来源待核对"}</td><td>${money(r.amount)}</td><td>${esc(r.state)}</td></tr>`).join("")}</tbody>
+    <tfoot><tr><th scope="row">明细合计</th><td>${money(totalCents / 100)}</td><td></td></tr></tfoot></table>${mismatch}</details>`;
+}
+function distributorDirectPaymentSummary(o, charges, {inline = false, statementEntries} = {}) {
   const debt = Number(o.creditDebt || 0);
   const rows = [["已用历史待返余额", money(o.refundBalanceUsed || 0)]];
   if (Number.isFinite(debt) && Math.round(debt * 100) !== 0)
@@ -2996,9 +3007,12 @@ function distributorDirectPaymentSummary(o, charges, inline = false) {
   const due = isVoidedOrder(o) ? 0 : FinancialReporting.directRemaining(o, charges.total);
   rows.push(["本单待付", money(due)]);
   if (inline) return rows.map(([label, amount]) => label + " " + amount).join(" · ");
-  return rows.map(([label, amount], index) =>
-    `<div class="${index === rows.length - 1 ? "formula-total" : "formula-row"}"><span>${label}</span><strong>${amount}</strong></div>`
-  ).join("");
+  return rows.map(([label, amount], index) => {
+    const heading = `<span>${label}</span><strong>${amount}</strong>`;
+    if (index === 0 && statementEntries && Number(o.refundBalanceUsed) > 0)
+      return distributorOffsetDetails(o, statementEntries, heading);
+    return `<div class="${index === rows.length - 1 ? "formula-total" : "formula-row"}">${heading}</div>`;
+  }).join("");
 }
 function distributorOrdersTable(groups) {
   return table(
@@ -3026,7 +3040,7 @@ function distributorOrdersTable(groups) {
         charges = orderCharges(g),
         fees = o.fxPending ? "汇率待更新 · 美元金额待核算" :
           review === "已确认"
-            ? `<strong>操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong><small>${o.expedited ? "加急物流 · " : ""}${o.cod ? codSettlementText(o,codCalc(g)) : distributorDirectPaymentSummary(o, charges, true)}</small>`
+            ? `<strong>操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong><small>${o.expedited ? "加急物流 · " : ""}${o.cod ? codSettlementText(o,codCalc(g)) : distributorDirectPaymentSummary(o, charges, {inline:true})}</small>`
             : `<strong>默认操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong><small>待运营审核，可按单修改</small>`,
         address = `${esc(o.address1 || "—")} ${esc(o.address2 || "")}<small>${esc(o.city || "")}, ${esc(o.state || "")} ${esc(o.postalCode || "")} ${esc(o.country || "")}</small>`,
         action =
@@ -7380,7 +7394,7 @@ function openOrderDetail(orderNo) {
       })
       .join(
         "",
-      )}<div class="purchase-detail-empty hidden" id="order-detail-empty">没有匹配的 SKU</div></div></div></div><div class="cod-card purchase-cost-summary"><div class="formula-row"><span>商品金额</span><strong>${o.fxPending?"待核算":money(products)}</strong></div><div class="formula-row"><span>操作费</span><strong>${money(charges.operation)}</strong></div><div class="formula-row"><span>物流费</span><strong>${money(charges.logistics)}</strong></div><div class="formula-total"><span>订单费用合计</span><strong>${o.fxPending?"待核算":money(charges.total)}</strong></div>${showDirectPayment ? distributorDirectPaymentSummary(o, charges) : ""}</div>${o.cod && !o.fxPending ? codOrderDetail(lines) : ""}${orderFxDetail(lines)}${orderPaymentProofs(o)}${refundRecordDetail(o)}${cancellation}${distributorStatementDetail(orderNo, showDirectPayment)}<div class="drawer-section"><h4>流程状态</h4><div class="purchase-summary-grid"><div><span>发货来源</span><strong>${fulfillmentSourceLabel(o)}</strong><small data-i18n-raw>${esc(o.fulfillmentSourceReason || "")}</small></div><div><span>订单审核</span><strong>${esc(orderReviewState(o))}</strong></div><div><span>付款</span><strong>${esc(o.paymentStatus || "—")}</strong></div><div><span>履约</span><strong>${esc(fulfillmentDisplayStatus(o,lines) || "—")}</strong></div><div><span>物流单号</span>${orderTrackingMarkup(lines)}</div></div></div>`,
+      )}<div class="purchase-detail-empty hidden" id="order-detail-empty">没有匹配的 SKU</div></div></div></div><div class="cod-card purchase-cost-summary"><div class="formula-row"><span>商品金额</span><strong>${o.fxPending?"待核算":money(products)}</strong></div><div class="formula-row"><span>操作费</span><strong>${money(charges.operation)}</strong></div><div class="formula-row"><span>物流费</span><strong>${money(charges.logistics)}</strong></div><div class="formula-total"><span>订单费用合计</span><strong>${o.fxPending?"待核算":money(charges.total)}</strong></div>${showDirectPayment ? distributorDirectPaymentSummary(o, charges, {statementEntries:entries}) : ""}</div>${o.cod && !o.fxPending ? codOrderDetail(lines) : ""}${orderFxDetail(lines)}${orderPaymentProofs(o)}${refundRecordDetail(o)}${cancellation}${distributorStatementDetail(orderNo, showDirectPayment)}<div class="drawer-section"><h4>流程状态</h4><div class="purchase-summary-grid"><div><span>发货来源</span><strong>${fulfillmentSourceLabel(o)}</strong><small data-i18n-raw>${esc(o.fulfillmentSourceReason || "")}</small></div><div><span>订单审核</span><strong>${esc(orderReviewState(o))}</strong></div><div><span>付款</span><strong>${esc(o.paymentStatus || "—")}</strong></div><div><span>履约</span><strong>${esc(fulfillmentDisplayStatus(o,lines) || "—")}</strong></div><div><span>物流单号</span>${orderTrackingMarkup(lines)}</div></div></div>`,
   );
 }
 byId("workspace-content").addEventListener("click", (e) => {
