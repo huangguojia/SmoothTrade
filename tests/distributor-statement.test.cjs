@@ -108,6 +108,13 @@ for (const no of ['S','T']) {
   assert(html.includes('已关联 $7.75 · 来源待核对 $4.25 · 剩余应付 $0.00'));
 }
 assert(ctx.distributorStatementDetail('T2').includes('已关联 $6.25 · 来源待核对 $0.00 · 剩余应付 $0.00'));
+// An order detail already shows its own payable. Keep source balances and
+// source/target links in its statement without repeating the same amount.
+const embeddedTarget=ctx.distributorStatementDetail('T',true);
+assert(!embeddedTarget.includes('剩余应付'));
+assert(embeddedTarget.includes('已关联 $7.75 · 来源待核对 $4.25'));
+assert(embeddedTarget.includes('可用待返 $5.25'));
+assert(ctx.distributorStatementDetail('S',true).includes('已关联 $7.75 · 来源待核对 $4.25 · 剩余应付 $0.00'));
 const original=(id,sourceOrderNo)=>({id,action:'reverse',orderNo:'T',tracksGap:true,evidence:'UNDO-'+id,
   originalAllocation:{orderNo:'T',sourceOrderNo,key:'offset',amount:6,allocationKey:'refundBalanceSources:0'}});
 const part=(id,parent,sourceOrderNo)=>({id,action:'source',orderNo:'T',sourceOrderNo,key:'offset',allocationField:'refundBalanceSources',

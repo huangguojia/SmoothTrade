@@ -275,6 +275,9 @@ Sites 后端与 Cloudflare D1 持久化；关键业务变更由服务端校验�
 授信额度	Credit limit	Límite de crédito
 担保发货	Guaranteed shipment	Envío garantizado
 待冲抵负余额	Outstanding negative balance	Saldo negativo pendiente
+已用历史待返余额	Prior return balance applied	Saldo pendiente de devolución anterior aplicado
+本单待付	Amount due on this order	Importe pendiente de este pedido
+本单待付金额为零，无需另外付款。	No further payment is due on this order.	No queda ningún importe por pagar en este pedido.
 需补差额	Balance to pay	Diferencia a pagar
 商品金额	Product amount	Importe de productos
 付款方式	Payment method	Método de pago

@@ -2988,6 +2988,18 @@ function distributorRefundActions(o) {
   const no = esc(o.orderNo);
   return `<button class="action-button" data-confirm-refund="${no}">确认到账</button><button class="action-button danger" data-report-refund="${no}">报告问题</button>`;
 }
+function distributorDirectPaymentSummary(o, charges, inline = false) {
+  const debt = Number(o.creditDebt || 0);
+  const rows = [["已用历史待返余额", money(o.refundBalanceUsed || 0)]];
+  if (Number.isFinite(debt) && Math.round(debt * 100) !== 0)
+    rows.push(["待冲抵负余额", money(debt)]);
+  const due = isVoidedOrder(o) ? 0 : FinancialReporting.directRemaining(o, charges.total);
+  rows.push(["本单待付", money(due)]);
+  if (inline) return rows.map(([label, amount]) => label + " " + amount).join(" · ");
+  return rows.map(([label, amount], index) =>
+    `<div class="${index === rows.length - 1 ? "formula-total" : "formula-row"}"><span>${label}</span><strong>${amount}</strong></div>`
+  ).join("");
+}
 function distributorOrdersTable(groups) {
   return table(
     [
@@ -3014,7 +3026,7 @@ function distributorOrdersTable(groups) {
         charges = orderCharges(g),
         fees = o.fxPending ? "汇率待更新 · 美元金额待核算" :
           review === "已确认"
-            ? `<strong>操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong><small>${o.expedited ? "加急物流 · " : ""}${o.cod ? codSettlementText(o,codCalc(g)) : `待返抵扣 ${money(o.refundBalanceUsed || 0)} · 负余额 ${money(o.creditDebt || 0)} · 剩余应付 ${money(FinancialReporting.directRemaining(o,charges.total))}`}</small>`
+            ? `<strong>操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong><small>${o.expedited ? "加急物流 · " : ""}${o.cod ? codSettlementText(o,codCalc(g)) : distributorDirectPaymentSummary(o, charges, true)}</small>`
             : `<strong>默认操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong><small>待运营审核，可按单修改</small>`,
         address = `${esc(o.address1 || "—")} ${esc(o.address2 || "")}<small>${esc(o.city || "")}, ${esc(o.state || "")} ${esc(o.postalCode || "")} ${esc(o.country || "")}</small>`,
         action =
@@ -3372,7 +3384,7 @@ function distributorStatementPage() {
       rows.map(r=>[`<span>${esc(r.date || '—')}</span>`,r.kind,money(r.amount),statementOrderLink(r.orderNo,false),statementOrderLink(r.sourceOrderNo,false),
         statementReference(r),statementStatus(r)]),'distributor-ledger-scroll'));
 }
-function distributorStatementDetail(no) {
+function distributorStatementDetail(no, hasPaymentSummary = false) {
   if (currentRole!=='distributor') return '';
   const rows=(db.distributorStatement || []).filter(r=>r.orderNo===no || r.sourceOrderNo===no);
   if (!rows.length) return '';
@@ -3391,7 +3403,7 @@ function distributorStatementDetail(no) {
       for (const part of r.gapProgress.parts) endpoints.add(part.sourceOrderNo);
     }
   }
-  const summaries=statementBalanceSummaries(endpoints,db.distributorStatement);
+  const summaries=statementBalanceSummaries(endpoints,db.distributorStatement,hasPaymentSummary ? no : null);
   return `<div class="drawer-section"><h4>分销商往来账</h4><button class="action-button secondary" data-reload-statement="${esc(no)}">刷新对账结果</button>${summaries}${rows.map(r=>{
     const other=r.sourceOrderNo===no ? r.orderNo : r.sourceOrderNo;
     const label=r.sourceOrderNo===no ? '抵扣目标单' : '抵扣来源单';
@@ -3399,7 +3411,7 @@ function distributorStatementDetail(no) {
     return `<div class="detail-row"><span><span>${esc(r.kind)}</span> ${money(r.amount)}${detail}</span><strong>${statementStatus(r,true)}</strong></div>`;
   }).join('')}${targetHistory}</div>`;
 }
-function statementBalanceSummaries(endpoints,rows) {
+function statementBalanceSummaries(endpoints,rows,summarizedOrderNo) {
   const books=new Map([...endpoints].map(no=>[no,{lines:[]}]));
   for (const o of db.orders) books.get(o.orderNo)?.lines.push(o);
   function add(no,side,linked,amount) {
@@ -3418,7 +3430,7 @@ function statementBalanceSummaries(endpoints,rows) {
   for (const [no,{lines,source,target}] of books) {
     if (source) html+=detail('抵扣来源单 '+esc(no),source,'去向待核对',' · 可用待返 '+money(availableOrderRefund(lines)));
     if (target) {
-      const h=lines[0],remaining=h && !h.cod && !isVoidedOrder(h) ? ' · 剩余应付 '+money(FinancialReporting.directRemaining(h,orderCharges(lines).total)) : '';
+      const h=lines[0],remaining=no!==summarizedOrderNo && h && !h.cod && !isVoidedOrder(h) ? ' · 剩余应付 '+money(FinancialReporting.directRemaining(h,orderCharges(lines).total)) : '';
       html+=detail('抵扣目标单 '+esc(no),target,'来源待核对',remaining);
     }
   }
@@ -5616,7 +5628,6 @@ function openDistributorPayment(orderNo) {
     o = lines[0];
   if (!o) return;
   const charges = orderCharges(lines),
-    credit = o.cod ? 0 : Number(o.refundBalanceUsed || 0),
     due = Math.max(
       0,
       o.cod ? charges.total : FinancialReporting.directRemaining(o,charges.total),
@@ -5625,7 +5636,7 @@ function openDistributorPayment(orderNo) {
   showDrawer(
     "SUBMIT PAYMENT",
     `${o.cod ? "提交代收资料" : "提交付款"} · ${orderNo}`,
-    `<div class="drawer-section"><h4>${o.cod ? "代收结算明细" : "订单完整应付明细"}</h4>${lines.map((x) => `<div class="detail-row"><span>${esc(x.sku)} × ${x.qty}</span><strong>${money(x.salePrice * x.qty)}</strong></div>`).join("")}<div class="formula-row"><span>操作费</span><strong>${money(charges.operation)}</strong></div><div class="formula-row"><span>物流费${o.expedited ? "（加急）" : ""}</span><strong>${money(charges.logistics)}</strong></div>${o.cod ? `<div class="formula-row"><span>代收金额</span><strong>${money(cod.collected)}</strong></div><div class="formula-row"><span>代收手续费</span><strong>${money(cod.fee)}</strong></div><div class="formula-total"><span>${cod.refund < 0 ? "需补差额" : "预计待返"}</span><strong>${money(Math.abs(cod.refund))}</strong></div>` : `<div class="formula-row"><span>已冲抵待返款</span><strong>− ${money(credit)}</strong></div><div class="formula-row"><span>待冲抵负余额</span><strong>${money(o.creditDebt || 0)}</strong></div><div class="formula-total"><span>剩余应付</span><strong>${money(due)}</strong></div>`}</div>${due > 0 ? `<div class="payment-amounts"><label>${o.cod ? "订单费用抵扣金额" : "实际付款金额"}<input id="dist-paid-amount" type="number" step="0.01" value="${due.toFixed(2)}" ${o.cod ? "readonly" : ""}></label><label>${o.cod ? "结算方式" : "付款方式"}${o.cod ? `<input id="dist-payment-method" value="代收货款抵扣" readonly>` : `<select id="dist-payment-method"><option>PayPal</option><option>Zelle</option><option>Bank Transfer</option></select>`}</label></div><label>${o.cod ? "代收流水号" : "交易流水号"}<input id="dist-payment-reference" placeholder="必填"></label><label>${o.cod ? "代收凭证文件名/编号" : "付款凭证文件名/编号"}<input id="dist-payment-proof" placeholder="必填，例如 payment_001.jpg"></label><label>${o.cod ? "代收备注" : "付款备注"}<textarea id="dist-payment-note" placeholder="选填"></textarea></label><div class="drawer-actions one"><button class="approve" data-submit-distributor-payment="${esc(orderNo)}">${o.cod ? "提交代收资料审核" : "提交运营审核"}</button></div>` : `<div class="validation-alert">该订单已由待返余额全额抵扣，无需另外付款。请等待运营继续履约。</div>`}`,
+    `<div class="drawer-section"><h4>${o.cod ? "代收结算明细" : "订单完整应付明细"}</h4>${lines.map((x) => `<div class="detail-row"><span>${esc(x.sku)} × ${x.qty}</span><strong>${money((o.cod ? x.salePrice : (x.distributorPrice ?? x.salePrice)) * x.qty)}</strong></div>`).join("")}<div class="formula-row"><span>操作费</span><strong>${money(charges.operation)}</strong></div><div class="formula-row"><span>物流费${o.expedited ? "（加急）" : ""}</span><strong>${money(charges.logistics)}</strong></div>${o.cod ? `<div class="formula-row"><span>代收金额</span><strong>${money(cod.collected)}</strong></div><div class="formula-row"><span>代收手续费</span><strong>${money(cod.fee)}</strong></div><div class="formula-total"><span>${cod.refund < 0 ? "需补差额" : "预计待返"}</span><strong>${money(Math.abs(cod.refund))}</strong></div>` : distributorDirectPaymentSummary(o, charges)}</div>${due > 0 ? `<div class="payment-amounts"><label>${o.cod ? "订单费用抵扣金额" : "实际付款金额"}<input id="dist-paid-amount" type="number" step="0.01" value="${due.toFixed(2)}" ${o.cod ? "readonly" : ""}></label><label>${o.cod ? "结算方式" : "付款方式"}${o.cod ? `<input id="dist-payment-method" value="代收货款抵扣" readonly>` : `<select id="dist-payment-method"><option>PayPal</option><option>Zelle</option><option>Bank Transfer</option></select>`}</label></div><label>${o.cod ? "代收流水号" : "交易流水号"}<input id="dist-payment-reference" placeholder="必填"></label><label>${o.cod ? "代收凭证文件名/编号" : "付款凭证文件名/编号"}<input id="dist-payment-proof" placeholder="必填，例如 payment_001.jpg"></label><label>${o.cod ? "代收备注" : "付款备注"}<textarea id="dist-payment-note" placeholder="选填"></textarea></label><div class="drawer-actions one"><button class="approve" data-submit-distributor-payment="${esc(orderNo)}">${o.cod ? "提交代收资料审核" : "提交运营审核"}</button></div>` : `<div class="validation-alert">${o.cod ? "该订单已由待返余额全额抵扣，无需另外付款。请等待运营继续履约。" : "本单待付金额为零，无需另外付款。"}</div>`}`,
   );
 }
 async function submitDistributorPayment(orderNo) {
@@ -6309,7 +6320,6 @@ function openDistributorPaymentV44(orderNo) {
   if (!o) return;
   pastedPaymentProofFile = null;
   const charges = orderCharges(lines),
-    credit = o.cod ? 0 : Number(o.refundBalanceUsed || 0),
     due = Math.max(
       0,
       o.cod
@@ -6320,7 +6330,7 @@ function openDistributorPaymentV44(orderNo) {
   showDrawer(
     "SUBMIT PAYMENT",
     `${o.cod ? "提交代收资料" : "提交付款"} · ${orderNo}`,
-    `<div class="drawer-section"><h4>${o.cod ? "代收结算明细" : "订单完整应付明细"}</h4>${lines.map((x) => `<div class="detail-row"><span>${esc(x.sku)} × ${x.qty}</span><strong>${money(x.salePrice * x.qty)}</strong></div>`).join("")}<div class="formula-row"><span>操作费</span><strong>${money(charges.operation)}</strong></div><div class="formula-row"><span>物流费${o.expedited ? "（加急）" : ""}</span><strong>${money(charges.logistics)}</strong></div>${o.cod ? `<div class="formula-row"><span>代收金额</span><strong>${money(cod.collected)}</strong></div><div class="formula-row"><span>代收手续费</span><strong>${money(cod.fee)}</strong></div><div class="formula-total"><span>${cod.refund < 0 ? "需补差额" : "预计待返"}</span><strong>${money(Math.abs(cod.refund))}</strong></div>` : `<div class="formula-row"><span>已冲抵待返款</span><strong>− ${money(credit)}</strong></div><div class="formula-row"><span>待冲抵负余额</span><strong>${money(o.creditDebt || 0)}</strong></div><div class="formula-total"><span>剩余应付</span><strong>${money(due)}</strong></div>`}</div>${due > 0 ? `<div class="payment-amounts"><label>${o.cod ? "代收已收金额" : "实际付款金额"}<input id="dist-paid-amount" type="number" step="0.01" value="${due.toFixed(2)}" ${o.cod ? "readonly" : ""}></label><label>${o.cod ? "结算方式" : "付款方式"}${o.cod ? `<input id="dist-payment-method" value="代收货款抵扣" readonly>` : `<select id="dist-payment-method"><option>PayPal</option><option>Zelle</option><option>Bank Transfer</option></select>`}</label></div><label>${o.cod ? "代收流水号" : "交易流水号"}<input id="dist-payment-reference" placeholder="必填"></label>${paymentProofPicker(o.cod ? "代收凭证" : "付款凭证")}<label>${o.cod ? "代收备注" : "付款备注"}<textarea id="dist-payment-note" placeholder="选填"></textarea></label><div class="drawer-actions one"><button class="approve" data-submit-distributor-payment="${esc(orderNo)}">${o.cod ? "上传并提交代收资料" : "上传并提交运营审核"}</button></div>` : `<div class="validation-alert">该订单已由待返余额全额抵扣，无需另外付款。请等待运营继续履约。</div>`}`,
+    `<div class="drawer-section"><h4>${o.cod ? "代收结算明细" : "订单完整应付明细"}</h4>${lines.map((x) => `<div class="detail-row"><span>${esc(x.sku)} × ${x.qty}</span><strong>${money((o.cod ? x.salePrice : (x.distributorPrice ?? x.salePrice)) * x.qty)}</strong></div>`).join("")}<div class="formula-row"><span>操作费</span><strong>${money(charges.operation)}</strong></div><div class="formula-row"><span>物流费${o.expedited ? "（加急）" : ""}</span><strong>${money(charges.logistics)}</strong></div>${o.cod ? `<div class="formula-row"><span>代收金额</span><strong>${money(cod.collected)}</strong></div><div class="formula-row"><span>代收手续费</span><strong>${money(cod.fee)}</strong></div><div class="formula-total"><span>${cod.refund < 0 ? "需补差额" : "预计待返"}</span><strong>${money(Math.abs(cod.refund))}</strong></div>` : distributorDirectPaymentSummary(o, charges)}</div>${due > 0 ? `<div class="payment-amounts"><label>${o.cod ? "代收已收金额" : "实际付款金额"}<input id="dist-paid-amount" type="number" step="0.01" value="${due.toFixed(2)}" ${o.cod ? "readonly" : ""}></label><label>${o.cod ? "结算方式" : "付款方式"}${o.cod ? `<input id="dist-payment-method" value="代收货款抵扣" readonly>` : `<select id="dist-payment-method"><option>PayPal</option><option>Zelle</option><option>Bank Transfer</option></select>`}</label></div><label>${o.cod ? "代收流水号" : "交易流水号"}<input id="dist-payment-reference" placeholder="必填"></label>${paymentProofPicker(o.cod ? "代收凭证" : "付款凭证")}<label>${o.cod ? "代收备注" : "付款备注"}<textarea id="dist-payment-note" placeholder="选填"></textarea></label><div class="drawer-actions one"><button class="approve" data-submit-distributor-payment="${esc(orderNo)}">${o.cod ? "上传并提交代收资料" : "上传并提交运营审核"}</button></div>` : `<div class="validation-alert">${o.cod ? "该订单已由待返余额全额抵扣，无需另外付款。请等待运营继续履约。" : "本单待付金额为零，无需另外付款。"}</div>`}`,
   );
   if (o.cod) {
     const referenceField = byId("dist-payment-reference")?.closest("label");
@@ -7340,6 +7350,7 @@ function openOrderDetail(orderNo) {
   )
     return toast("无权查看该订单");
   const charges = orderCharges(lines),
+    showDirectPayment = currentRole === "distributor" && !o.cod && !o.fxPending && orderReviewState(o) === "已确认",
     products = lines.reduce(
       (n, x) =>
         n + Number(x.distributorPrice ?? x.salePrice) * Number(x.qty || 0),
@@ -7369,7 +7380,7 @@ function openOrderDetail(orderNo) {
       })
       .join(
         "",
-      )}<div class="purchase-detail-empty hidden" id="order-detail-empty">没有匹配的 SKU</div></div></div></div><div class="cod-card purchase-cost-summary"><div class="formula-row"><span>商品金额</span><strong>${o.fxPending?"待核算":money(products)}</strong></div><div class="formula-row"><span>操作费</span><strong>${money(charges.operation)}</strong></div><div class="formula-row"><span>物流费</span><strong>${money(charges.logistics)}</strong></div><div class="formula-total"><span>订单费用合计</span><strong>${o.fxPending?"待核算":money(charges.total)}</strong></div></div>${o.cod && !o.fxPending ? codOrderDetail(lines) : ""}${orderFxDetail(lines)}${orderPaymentProofs(o)}${refundRecordDetail(o)}${cancellation}${distributorStatementDetail(orderNo)}<div class="drawer-section"><h4>流程状态</h4><div class="purchase-summary-grid"><div><span>发货来源</span><strong>${fulfillmentSourceLabel(o)}</strong><small data-i18n-raw>${esc(o.fulfillmentSourceReason || "")}</small></div><div><span>订单审核</span><strong>${esc(orderReviewState(o))}</strong></div><div><span>付款</span><strong>${esc(o.paymentStatus || "—")}</strong></div><div><span>履约</span><strong>${esc(fulfillmentDisplayStatus(o,lines) || "—")}</strong></div><div><span>物流单号</span>${orderTrackingMarkup(lines)}</div></div></div>`,
+      )}<div class="purchase-detail-empty hidden" id="order-detail-empty">没有匹配的 SKU</div></div></div></div><div class="cod-card purchase-cost-summary"><div class="formula-row"><span>商品金额</span><strong>${o.fxPending?"待核算":money(products)}</strong></div><div class="formula-row"><span>操作费</span><strong>${money(charges.operation)}</strong></div><div class="formula-row"><span>物流费</span><strong>${money(charges.logistics)}</strong></div><div class="formula-total"><span>订单费用合计</span><strong>${o.fxPending?"待核算":money(charges.total)}</strong></div>${showDirectPayment ? distributorDirectPaymentSummary(o, charges) : ""}</div>${o.cod && !o.fxPending ? codOrderDetail(lines) : ""}${orderFxDetail(lines)}${orderPaymentProofs(o)}${refundRecordDetail(o)}${cancellation}${distributorStatementDetail(orderNo, showDirectPayment)}<div class="drawer-section"><h4>流程状态</h4><div class="purchase-summary-grid"><div><span>发货来源</span><strong>${fulfillmentSourceLabel(o)}</strong><small data-i18n-raw>${esc(o.fulfillmentSourceReason || "")}</small></div><div><span>订单审核</span><strong>${esc(orderReviewState(o))}</strong></div><div><span>付款</span><strong>${esc(o.paymentStatus || "—")}</strong></div><div><span>履约</span><strong>${esc(fulfillmentDisplayStatus(o,lines) || "—")}</strong></div><div><span>物流单号</span>${orderTrackingMarkup(lines)}</div></div></div>`,
   );
 }
 byId("workspace-content").addEventListener("click", (e) => {

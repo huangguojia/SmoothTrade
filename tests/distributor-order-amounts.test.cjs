@@ -1,0 +1,76 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const app = fs.readFileSync('src/app.js', 'utf8');
+function section(start, end) {
+  const from = app.indexOf(start), to = app.indexOf(end, from + start.length);
+  assert(from >= 0 && to > from, start);
+  return app.slice(from, to);
+}
+const orderNo = 'SO-261201-0024', distributor = '测试分销商';
+const db = {skus:[], orders:[]};
+let drawer;
+const ui = vm.createContext({
+  currentRole:'distributor', db, distributorProfile:()=>({name:distributor}),
+  money:n=>'$'+Number(n).toFixed(2), esc:String, status:String, reviewBadge:String, paymentBadge:String,
+  table:(headers,rows)=>rows[0][headers.indexOf('费用与抵扣')],
+  showDrawer:(_type,_title,html)=>{drawer=html;}, byId:()=>null,
+  orderRecipientSection:()=>'', orderSkuPreview:()=>'', orderFxDetail:()=>'',
+  orderPaymentProofs:()=>'', refundRecordDetail:()=>'', cancellationRefundDetail:()=>'',
+  distributorStatementDetail:()=>'', paymentProofPicker:()=>'', codFundingDetail:()=>'',
+});
+vm.runInContext([
+  fs.readFileSync('shared/finance.js','utf8'),
+  section('function isVoidedOrder(', 'function orderGroups('),
+  section('function orderCharges(', 'function availableOrderRefund('),
+  section('function orderPaymentBadge(', 'function orderStatusLegend('),
+  section('function orderReviewState(', 'function orderReviewItems('),
+  section('function codSettlementAmount(', 'function distributorRefundMetric('),
+  section('function distributorOrderNextStep(', 'function sortedDistributorOrders('),
+  section('function distributorPaymentAction(', 'function distributorOrderResults('),
+  section('function openDistributorPaymentV44(', 'async function submitDistributorPaymentV44('),
+  section('function codOrderDetail(', 'byId("workspace-content").addEventListener'),
+].join('\n'),ui);
+
+// This order moved from awaiting payment to paid. Source allocations and charges
+// belong to the order header, while goods are spread over four order lines.
+function render(changes={},withPayment=false) {
+  db.orders=[12.72,30.53,40.70,18.44].map((price,i)=>({
+    orderNo, distributor, sku:'SKU-'+i, qty:1, salePrice:price, distributorPrice:price,
+    orderReviewStatus:'已确认', paymentStatus:'待付款', fulfillmentStatus:'待采购',
+    ...(!i?{refundBalanceUsed:35.25,operationFeeSnapshot:35,logisticsFeeSnapshot:20,paymentDue:122.14,creditDebt:0}:{}),
+    ...changes,
+    ...(i?{refundBalanceUsed:0,creditDebt:0,paymentDue:0,paidAmount:0}:{}),
+  }));
+  const list=ui.distributorOrdersTable([db.orders]);
+  ui.openOrderDetail(orderNo);
+  const views=[list,drawer];
+  if(withPayment){ui.openDistributorPaymentV44(orderNo);views.push(drawer);}
+  return views.map(html=>html.replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim());
+}
+function expectAmounts(views,used,due,debt) {
+  for(const text of views) {
+    assert(text.includes('已用历史待返余额 $'+used),text);
+    assert(text.includes('本单待付 $'+due),text);
+    if(debt)assert(text.includes('负余额 $'+debt),text);
+    else assert.doesNotMatch(text,/负余额/);
+  }
+}
+expectAmounts(render({},true),'35.25','122.14');
+assert.match(drawer,/id="dist-paid-amount"[^>]*value="122\.14"/);
+expectAmounts(render({paymentStatus:'已付款',paidAmount:122.14,paymentDue:0,paymentReview:'approved'}),'35.25','0.00');
+expectAmounts(render({paymentStatus:'已付款',paidAmount:122.14,paymentDue:undefined,paymentReview:'approved'}),'35.25','0.00');
+expectAmounts(render({creditDebt:2.5},true),'35.25','122.14','2.50');
+expectAmounts(render({refundBalanceUsed:0,paymentDue:157.39},true),'0.00','157.39');
+
+for(const state of [{orderReviewStatus:'待运营审核'},{fxPending:true}]) {
+  for(const text of render(state))assert.doesNotMatch(text,/已用历史待返余额|本单待付/);
+}
+for(const text of render({cancellationStatus:'已退款',fulfillmentStatus:'已取消'})) {
+  assert.doesNotMatch(text,/本单待付 \$122\.14/);
+}
+const cod=render({cod:true,collectionAmount:200,settlementStatus:'待付款审核'},true);
+for(const text of cod)assert.doesNotMatch(text,/已用历史待返余额|本单待付/);
+assert(cod[1].includes('代收结算明细'));assert(cod[2].includes('代收结算明细'));
+console.log('PASS distributor order list, details and payment show consistent applied balance and outstanding amounts');
