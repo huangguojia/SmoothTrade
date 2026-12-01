@@ -12,6 +12,9 @@ runLocalSite(async(origin,password,root)=>{
  };
  const a=await create('sup.own.goods','self_operated','platform','A');
  const b=await create('sup.partner.goods','external','external','B');
+ const empty=(await a.api('supplier-tasks')).shipping;
+ for(const group of ['pending','shippedToday','shippedMonth','inTransit','exceptions','deliveredMonth','undatedShipped'])
+  assert.deepEqual(empty[group],{taskIds:[],taskCount:0,itemCount:0});
  const db=new DatabaseSync(join(root,'db','profitflow.db'));
  const read=()=>JSON.parse(db.prepare('SELECT payload FROM business_state WHERE id=1').get().payload);
  const save=s=>db.prepare('UPDATE app_state SET payload=?,version=version+1 WHERE id=1').run(JSON.stringify(s));
@@ -116,6 +119,30 @@ runLocalSite(async(origin,password,root)=>{
    .run(JSON.stringify({issueKind:'申报缺货'}),date);
   assert.equal((await a.api('supplier-tasks')).tasks.find(t=>t.id==='task3').issueKind,'申报缺货');
   assert(!(await b.api('supplier-tasks')).tasks.some(t=>t.id==='task3'));
+  const today=empty.today;
+  const midnight=new Date(today+'T00:00:00+08:00').toISOString();
+  const monthStart=Date.parse(today.slice(0,7)+'-01T00:00:00+08:00');
+  const priorMonth=new Date(monthStart-1).toISOString();
+  const insertEvent=db.prepare("INSERT INTO supplier_events(id,object_id,username,action,detail,created_at) VALUES(?,?,?,'ship',?,?)");
+  insertEvent.run('first','task1','sup.own.goods',JSON.stringify({inventoryMode:'platform',tracking:'OLD'}),priorMonth);
+  insertEvent.run('correct','task1','operations',JSON.stringify({firstShipment:false,tracking:'NEW'}),midnight);
+  insertEvent.run('correct-only','unknown','operations',JSON.stringify({firstShipment:false,tracking:'LATEST'}),midnight);
+  insertEvent.run('unknown-owner','future','sup.own.goods',JSON.stringify({tracking:'CORRECTION'}),midnight);
+  insertEvent.run('own','ccy','sup.own.goods',JSON.stringify({firstShipment:true,tracking:'OWN'}),midnight);
+  insertEvent.run('other','task2','sup.partner.goods',JSON.stringify({inventoryMode:'external'}),midnight);
+  const ownTasks=await a.api('supplier-tasks'),shipping=ownTasks.shipping;
+  assert.equal(ownTasks.tasks.find(t=>t.id==='task1').firstShippedAt,priorMonth);
+  assert.deepEqual(shipping.shippedToday,{taskIds:['ccy'],taskCount:1,itemCount:1});
+  assert.deepEqual(shipping.shippedMonth,shipping.shippedToday);
+  assert.deepEqual(shipping.exceptions,{taskIds:['task3'],taskCount:1,itemCount:4});
+  assert(shipping.undatedShipped.taskIds.includes('unknown'));
+  assert(shipping.undatedShipped.taskIds.includes('future'));
+  assert.equal(ownTasks.tasks.find(t=>t.id==='unknown').firstShippedDay,null);
+  assert.deepEqual((await b.api('supplier-tasks')).shipping.shippedToday,{taskIds:['task2'],taskCount:1,itemCount:1});
+  db.prepare("UPDATE supplier_tasks SET payload='{}' WHERE id='ccy'").run();
+  const incompleteTask=await a.api('supplier-tasks');
+  assert.deepEqual(incompleteTask.tasks.find(t=>t.id==='ccy').payload.items,[]);
+  assert.deepEqual(incompleteTask.shipping.shippedToday,{taskIds:['ccy'],taskCount:1,itemCount:null});
  }finally{db.close();}
 }).then(()=>console.log('PASS supplier performance: ownership, four mode/type combinations, cost basis, signed sales and approved adjustments'))
  .catch(e=>{console.error(e);process.exitCode=1;});

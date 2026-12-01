@@ -1,6 +1,13 @@
 const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
 const list={scrollTop:120},host={innerHTML:'',querySelector:()=>list},metrics={innerHTML:''},statusFilter={disabled:false},nodes={'settlement-content':host,'settlement-metrics':metrics,'settlement-status':statusFilter};
 const handlers={},messages=[];const c={console,toast:m=>messages.push(m),document:{addEventListener:(type,fn)=>(handlers[type]||=[]).push(fn),querySelectorAll:()=>[]},byId:id=>nodes[id],money:(v,c)=>`${c} ${v.toFixed(2)}`,esc:String,status:(s,t)=>`${s}:${t}`,setTimeout(){}};vm.createContext(c);vm.runInContext(fs.readFileSync('src/supplier-settlements.js','utf8'),c);c.currentRole='supplier';
+vm.runInContext("settlementData={today:'2026-11-08',available:[],batches:[],payments:[],legacyPayments:[],excluded:[]};renderSettlementCenter()",c);
+assert.match(host.innerHTML,/0 笔可结算订单/);
+assert.match(metrics.innerHTML,/USD 0\.00/);
+assert.match(metrics.innerHTML,/CNY 0\.00/);
+vm.runInContext("settlementTab='payments';renderSettlementCenter()",c);
+assert.match(host.innerHTML,/0 笔收款记录/);
+vm.runInContext("settlementTab='available'",c);
 vm.runInContext(`settlementData={today:'2026-11-08',available:[{taskId:'A',orderNo:'A',currency:'CNY',amount:10000,dueDate:'2026-11-08',deliveredDate:'2026-11-08',days:0,supplierName:'S'},{taskId:'B',orderNo:'B',currency:'USD',amount:10000,dueDate:'2026-11-08',deliveredDate:'2026-11-08',days:0,supplierName:'S'}],batches:[{id:'batch',currency:'USD',total_cents:10000,paid_cents:5000,confirmed_cents:0,status:'部分付款',due_date:'2026-11-08',created_at:'2026-11-08',supplierName:'S'}],payments:[],legacyPayments:[],excluded:[]};renderSettlementCenter();`,c);
 assert(metrics.innerHTML.includes('CNY 100.00'));assert(metrics.innerHTML.includes('USD 150.00'));assert(!metrics.innerHTML.includes('CNY 150.00'),'Different currencies never cross-count identical amount/date');assert.equal(list.scrollTop,120);assert(host.innerHTML.includes('<th>序号</th>'));assert(host.innerHTML.includes('<tr><td>1</td>'));assert(statusFilter.disabled);
 vm.runInContext("settlementFilter.status='已结清';renderSettlementCenter()",c);assert(host.innerHTML.includes('data-settlement-select="A"'),'Unavailable status filter cannot hide eligible orders');
@@ -27,7 +34,7 @@ vm.runInContext("settlementTab='batches';settlementFilter.q='';settlementData.pa
 
 assert.equal(c.settlementTermText({mode:'monthly',period:'2026-10',paymentDay:10,basis:'order_date'}),'自然月结 · 2026-10（按订单日期，次月10日付款）');
 vm.runInContext("settlementData.batches[0].period='2026-10';settlementFilter.month='2026-10';renderSettlementCenter()",c);assert(host.innerHTML.includes('2026-10 自然月'));
-vm.runInContext("settlementFilter.month='2026-09';renderSettlementCenter()",c);assert(host.innerHTML.includes('暂无匹配记录'));
+vm.runInContext("settlementFilter.month='2026-09';renderSettlementCenter()",c);assert(host.innerHTML.includes('0 张结算单'));
 
 vm.runInContext("settlementTab='available';settlementFilter.month='';settlementData.available.push({...settlementData.available[0],taskId:'C',orderNo:'C',dueDate:'2026-10-01',mode:'monthly',period:'2026-09'},{...settlementData.available[0],taskId:'FUTURE',dueDate:'2026-12-01'});renderSettlementCenter()",c);
 function select(id){const target={dataset:{settlementSelect:id},checked:true};for(const fn of handlers.change)fn({target});return target;}

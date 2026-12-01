@@ -13,6 +13,13 @@ assert.deepEqual(ctx.inventoryPanel(),[]);
 assert.deepEqual(ctx.inventoryPanel(new Set(['A','PRIVATE'])),['A']);
 ctx.currentCategory='ALL';
 assert.deepEqual(ctx.inventoryPanel(),['A','B']);
+// Supplier inventory and procurement tables show a count only after a successful read.
+const emptyContext=vm.createContext({managedSkus:()=>[],inventory:()=>({}),periodLabel:()=>'',
+  purchaseGroups:()=>[],table:(headers,rows,style,empty)=>empty,panel:(title,help,content)=>content});
+vm.runInContext(source.slice(source.indexOf('function purchaseBatchPanel('),source.indexOf('async function openLegacyInventory(')),emptyContext);
+assert.match(emptyContext.purchaseBatchPanel(),/0 个采购批次/);
+assert.match(emptyContext.inventoryPanel(null,new Map()),/0 个 SKU/);
+assert.match(emptyContext.inventoryPanel(null,null,true),/0 个 SKU/);
 db.purchases=[{sku:'A',qty:10,receivedQty:11,damagedQty:1,price:1,status:'已入库'}];
 const line={sku:'A',qty:2,fulfillmentStatus:'待审核',orderReviewStatus:'待运营审核'};
 db.orders=[line,{...line,qty:99,fulfillmentSource:'external'},{...line,qty:99,fulfillmentMode:'supplier'},

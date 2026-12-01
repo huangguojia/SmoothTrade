@@ -75,7 +75,7 @@ function automaticBillWrites(env,id,supplierId,payload,b,stamp,guard,args,replac
 }
 async function backfillSupplierBills(env,state,row,tasks){
  const bills=(await env.DB.prepare('SELECT task_id FROM supplier_bills').all()).results||[],stamp=new Date().toISOString();
- for(const t of tasks){if(bills.some(b=>b.task_id===t.id)||['已撤回','待放行'].includes(t.status))continue;const snapshot=JSON.parse(t.payload),lines=(state.orders||[]).filter(x=>x.orderNo===t.order_no&&snapshot.items.some(i=>i.sku===x.sku));if(!supplierBillEligible(t,lines)||lines.length!==snapshot.items.length)continue;
+ for(const t of tasks){if(bills.some(b=>b.task_id===t.id)||['已撤回','待放行'].includes(t.status))continue;const snapshot=supplierTaskPayload(t),lines=(state.orders||[]).filter(x=>x.orderNo===t.order_no&&snapshot.items.some(i=>i.sku===x.sku));if(!supplierBillEligible(t,lines)||lines.length!==snapshot.items.length)continue;
  let b=automaticSupplierBill(lines,state);
  if(!b&&lines.every(x=>x.purchaseCostLocked&&x.purchasePriceSnapshot!==null&&x.purchasePriceSnapshot!==undefined&&Number.isFinite(Number(x.purchasePriceSnapshot)))){const items=lines.map(x=>({sku:x.sku,name:state.skus.find(s=>s.sku===x.sku)?.name||x.sku,qty:Number(x.qty),unitCents:Number(x.purchasePriceSnapshot)*100,totalCents:Math.round(Number(x.purchasePriceSnapshot)*100*Number(x.qty))}));b={currency:'USD',origin:'历史发货地点待核实',items,goods:items.reduce((n,i)=>n+i.totalCents,0),source:'historical_snapshot'};}
  if(b)await env.DB.batch(automaticBillWrites(env,t.id,t.supplier_id,t.payload,b,stamp,'EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=?) AND EXISTS(SELECT 1 FROM supplier_tasks WHERE id=? AND version=?)',[row.version,t.id,t.version]));

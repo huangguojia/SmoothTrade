@@ -1726,6 +1726,8 @@ function purchaseBatchPanel() {
           `<button class="action-button secondary" data-purchase-detail="${esc(h.poNo || h.batch)}">查看明细</button>`,
         ];
       }),
+      "",
+      '<strong class="supplier-zero-count">0 个采购批次</strong>',
     ),
   );
 }
@@ -1778,6 +1780,8 @@ function inventoryPanel(codes, observedStock, historical=false) {
         "状态"]),
       ],
       rows,
+      "",
+      observedStock || historical ? '<strong class="supplier-zero-count">0 个 SKU</strong>' : "",
     ),
   );
 }

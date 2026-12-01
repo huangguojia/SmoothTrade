@@ -64,6 +64,11 @@ function recordSupplierStockIssue(state,task,items,stamp){
  return '';
 }
 function supplierShipmentRecorded(t){return ['已发货','待运营核实','已核实'].includes(t.status)&&!!t.carrier&&!!t.tracking_no;}
+function supplierTaskPayload(task){
+ const payload=JSON.parse(task.payload);
+ if(Array.isArray(payload?.items) && payload.items.every(i=>i && typeof i==='object'))return payload;
+ return {...payload,items:[]};
+}
 // Supplier access is isolated from the main app state and financial records.
 async function supplierLoginAccount(env, username){
  const r=await env.DB.prepare('SELECT * FROM supplier_accounts WHERE username=? COLLATE NOCASE').bind(username).first();
@@ -234,8 +239,9 @@ async function suppliersApi(req,env,u,url){
  }
  if(path==='/api/supplier-tasks'&&method==='GET'){
   const tasks=(await env.DB.prepare(u.role==='supplier'?"SELECT t.*,a.name AS supplier_name,CASE WHEN length(t.tracking_no)>0 THEN t.shipped_inventory_mode ELSE a.inventory_mode END AS inventoryMode FROM supplier_tasks t JOIN supplier_accounts a ON a.id=t.supplier_id WHERE supplier_id=? AND t.status NOT IN ('待放行','已撤回') ORDER BY t.created_at DESC":'SELECT t.*,a.name AS supplier_name,CASE WHEN length(t.tracking_no)>0 THEN t.shipped_inventory_mode ELSE a.inventory_mode END AS inventoryMode FROM supplier_tasks t JOIN supplier_accounts a ON a.id=t.supplier_id ORDER BY t.created_at DESC').bind(...(u.role==='supplier'?[u.supplierId]:[])).all()).results||[];
-  const visible=tasks.filter(t=>u.role==='supplier'||supplierScope(u,state,linesFor(t.order_no))).map(t=>({...t,payload:JSON.parse(t.payload),blocked:supplierBlocked(linesFor(t.order_no)),cancelled:linesFor(t.order_no).some(x=>['待运营审核','待退款','已取消','已退款'].includes(x.cancellationStatus)||x.fulfillmentStatus==='已取消'),orderDate:linesFor(t.order_no)[0]?.date||t.created_at.slice(0,10),delivered:linesFor(t.order_no).length>0&&linesFor(t.order_no).every(x=>x.fulfillmentStatus==='已签收'),voided:linesFor(t.order_no).some(x=>isVoidedOrder(x)),events:[]}));
+  const visible=tasks.filter(t=>u.role==='supplier'||supplierScope(u,state,linesFor(t.order_no))).map(t=>({...t,payload:supplierTaskPayload(t),blocked:supplierBlocked(linesFor(t.order_no)),cancelled:linesFor(t.order_no).some(x=>['待运营审核','待退款','已取消','已退款'].includes(x.cancellationStatus)||x.fulfillmentStatus==='已取消'),orderDate:linesFor(t.order_no)[0]?.date||t.created_at.slice(0,10),delivered:linesFor(t.order_no).length>0&&linesFor(t.order_no).every(x=>x.fulfillmentStatus==='已签收'),voided:linesFor(t.order_no).some(x=>isVoidedOrder(x)),events:[]}));
   const result={tasks:visible,carriers:['USPS','UPS','FedEx','DHL','Other']};
+  if(u.role==='supplier')result.shipping=await supplierShippingActivity(env,visible,orderLines);
   const exceptions=visible.filter(t=>t.status==='异常').map(t=>t.id);
   if(exceptions.length && (u.role==='supplier' || (u.role==='operations' && url.searchParams.get('view')==='fulfillment'))){
    const reports=await env.DB.prepare("SELECT t.id,(SELECT CASE WHEN json_valid(e.detail) THEN json_extract(e.detail,'$.issueKind') END FROM supplier_events e WHERE e.object_id=t.id AND e.action IN ('exception','return') ORDER BY e.created_at DESC,e.rowid DESC LIMIT 1) AS kind FROM supplier_tasks t WHERE t.id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(exceptions)).all();
@@ -281,7 +287,7 @@ async function suppliersApi(req,env,u,url){
     const r=await env.DB.batch([env.DB.prepare('UPDATE app_state SET version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?'+check.sql).bind(stamp,writer,row.version,...check.args),...tasks.filter(x=>x.status!=='已撤回').flatMap(x=>[env.DB.prepare("UPDATE supplier_tasks SET status='已撤回',note=?,version=version+1,updated_at=? WHERE id=? AND "+guard).bind(reason,stamp,x.id,...args),supplierEvent(env,u,x.id,'撤回整单任务',reason,stamp,guard,args),...invalidateSupplierBill(env,u,x.id,stamp,guard,args)])]);
     return r[0].meta.changes?json({ok:true}):json({error:'任务已更新，请刷新重试'},409);
   }
-  const lines=linesFor(t.order_no),snapshot=JSON.parse(t.payload),assigned=lines.filter(x=>snapshot.items.some(i=>i.sku===x.sku));if(!assigned.length||JSON.stringify({...supplierPublicPayload(state,assigned),items:assigned.map(x=>({sku:x.sku,qty:Number(x.qty)}))})!==JSON.stringify({...snapshot,items:snapshot.items.map(x=>({sku:x.sku,qty:x.qty}))}))return json({error:'订单商品或收件信息已变化，请联系运营核对后处理'},409);if(supplierBlocked(lines))return json({error:'订单已取消、处于取消流程或不再满足发货条件，请联系运营'},409);
+  const lines=linesFor(t.order_no),snapshot=supplierTaskPayload(t),assigned=lines.filter(x=>snapshot.items.some(i=>i.sku===x.sku));if(!assigned.length||JSON.stringify({...supplierPublicPayload(state,assigned),items:assigned.map(x=>({sku:x.sku,qty:Number(x.qty)}))})!==JSON.stringify({...snapshot,items:snapshot.items.map(x=>({sku:x.sku,qty:x.qty}))}))return json({error:'订单商品或收件信息已变化，请联系运营核对后处理'},409);if(supplierBlocked(lines))return json({error:'订单已取消、处于取消流程或不再满足发货条件，请联系运营'},409);
   const note=String(b.note||'').trim().slice(0,1000),carrier=String(b.carrier||'').trim().slice(0,100),tracking=String(b.trackingNo||'').trim().slice(0,160);
   if(b.action==='ship' && u.role==='operations' && !t.tracking_no)
    return json({error:'首次发货由接单供应商登记'},403);
@@ -312,6 +318,7 @@ async function suppliersApi(req,env,u,url){
    +(firstShipment?" AND EXISTS(SELECT 1 FROM supplier_accounts WHERE id=? AND status='正常' AND inventory_mode=?)":'');
   const guardArgs=[row.version,id,t.version,...(firstShipment?[t.supplier_id,t.inventory_mode]:[])];
   const audit=supplierEvent(env,u,id,b.action,JSON.stringify({status:next,carrier,tracking,note,
+   firstShipment:b.action==='ship'?firstShipment:undefined,
    inventoryMode:firstShipment?t.inventory_mode:undefined,
    issueKind:b.action==='return'?'物流异常':b.action==='exception'?(b.issueKind || (t.tracking_no?'物流异常':'履约异常')):undefined}),stamp,guard,guardArgs,eventId);
   const sql=env.DB.prepare('UPDATE supplier_tasks SET status=?,carrier=?,tracking_no=?,note=?,shipped_inventory_mode=?,version=version+1,updated_at=? WHERE id=? AND '+taskGuard)
@@ -378,7 +385,7 @@ async function releaseSupplierTasks(env){
  const pending=(await env.DB.prepare("SELECT * FROM supplier_tasks WHERE status='待放行'").all()).results||[];if(!pending.length)return;
  const row=await env.DB.prepare('SELECT payload,version FROM business_state WHERE id=1').first();if(!row)return;const state=JSON.parse(row.payload),stamp=new Date().toISOString();
  for(const t of pending){const lines=(state.orders||[]).filter(x=>x.orderNo===t.order_no);if(supplierBlocked(lines)||lines.some(x=>x.fulfillmentMode!=='supplier'))continue;
-  const payload=JSON.parse(t.payload),items=lines.filter(x=>payload.items.some(i=>i.sku===x.sku));if(!items.length||items.length!==payload.items.length||items.some(x=>!payload.items.some(i=>i.sku===x.sku&&i.qty===Number(x.qty))))continue;
+  const payload=supplierTaskPayload(t),items=lines.filter(x=>payload.items.some(i=>i.sku===x.sku));if(!items.length||items.length!==payload.items.length||items.some(x=>!payload.items.some(i=>i.sku===x.sku&&i.qty===Number(x.qty))))continue;
   const actor={username:'system:supplier-release'},guard="EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=?) AND EXISTS(SELECT 1 FROM supplier_accounts WHERE id=? AND status='正常')";
   await env.DB.batch([env.DB.prepare("UPDATE supplier_tasks SET status='待接单',payload=?,version=version+1,updated_at=? WHERE id=? AND version=? AND status='待放行' AND "+guard).bind(JSON.stringify(supplierPublicPayload(state,items)),stamp,t.id,t.version,row.version,t.supplier_id),supplierEvent(env,actor,t.id,'自动放行','订单已满足审核与付款/先发货条件',stamp,"EXISTS(SELECT 1 FROM supplier_tasks WHERE id=? AND version=? AND status='待接单' AND updated_at=?)",[t.id,t.version+1,stamp])]);
  }
@@ -431,9 +438,9 @@ function invalidateSupplierBill(env,u,id,stamp,guard,args){return [env.DB.prepar
 async function syncSupplierLogistics(env){
  const tasks=(await env.DB.prepare("SELECT * FROM supplier_tasks WHERE status!='已撤回'").all()).results||[];if(!tasks.length)return;
  const row=await env.DB.prepare('SELECT payload,version FROM business_state WHERE id=1').first();if(!row)return;const state=JSON.parse(row.payload),changed=[];
- for(const t of tasks){if(!supplierShipmentRecorded(t))continue;const lines=(state.orders||[]).filter(x=>x.orderNo===t.order_no);if(supplierBlocked(lines))continue;const items=JSON.parse(t.payload).items,assigned=lines.filter(x=>items.some(i=>i.sku===x.sku&&i.qty===Number(x.qty)));if(assigned.length!==items.length||assigned.some(x=>x.fulfillmentSource!=='external'))continue;
+ for(const t of tasks){if(!supplierShipmentRecorded(t))continue;const lines=(state.orders||[]).filter(x=>x.orderNo===t.order_no);if(supplierBlocked(lines))continue;const items=supplierTaskPayload(t).items,assigned=lines.filter(x=>items.some(i=>i.sku===x.sku&&i.qty===Number(x.qty)));if(assigned.length!==items.length||assigned.some(x=>x.fulfillmentSource!=='external'))continue;
  if(assigned.some(x=>x.carrier!==t.carrier||x.trackingNo!==t.tracking_no)){for(const x of assigned)Object.assign(x,{carrier:t.carrier,trackingNo:t.tracking_no});changed.push(t);}}
- for(const orderNo of new Set(tasks.map(t=>t.order_no))){const group=tasks.filter(t=>t.order_no===orderNo),lines=(state.orders||[]).filter(x=>x.orderNo===orderNo);if(supplierBlocked(lines)||!group.every(supplierShipmentRecorded)||lines.every(x=>x.fulfillmentStatus==='已发货'))continue;const items=group.flatMap(t=>JSON.parse(t.payload).items);if(items.length!==lines.length||lines.some(x=>x.fulfillmentSource!=='external'||!items.some(i=>i.sku===x.sku&&i.qty===Number(x.qty))))continue;if(group.some(t=>JSON.stringify(supplierPublicPayload(state,lines.filter(x=>JSON.parse(t.payload).items.some(i=>i.sku===x.sku))))!==t.payload))continue;for(const x of lines)Object.assign(x,{fulfillmentStatus:'已发货',orderStatus:'履约中',status:'已发货',shippedAt:x.shippedAt||group.map(t=>t.updated_at).sort().at(-1),shippingNote:'供应商直发，已上传物流，待揽收核验'});for(const t of group)if(!changed.some(x=>x.id===t.id))changed.push(t);}
+ for(const orderNo of new Set(tasks.map(t=>t.order_no))){const group=tasks.filter(t=>t.order_no===orderNo),lines=(state.orders||[]).filter(x=>x.orderNo===orderNo);if(supplierBlocked(lines)||!group.every(supplierShipmentRecorded)||lines.every(x=>x.fulfillmentStatus==='已发货'))continue;const items=group.flatMap(t=>supplierTaskPayload(t).items);if(items.length!==lines.length||lines.some(x=>x.fulfillmentSource!=='external'||!items.some(i=>i.sku===x.sku&&i.qty===Number(x.qty))))continue;if(group.some(t=>JSON.stringify(supplierPublicPayload(state,lines.filter(x=>supplierTaskPayload(t).items.some(i=>i.sku===x.sku))))!==t.payload))continue;for(const x of lines)Object.assign(x,{fulfillmentStatus:'已发货',orderStatus:'履约中',status:'已发货',shippedAt:x.shippedAt||group.map(t=>t.updated_at).sort().at(-1),shippingNote:'供应商直发，已上传物流，待揽收核验'});for(const t of group)if(!changed.some(x=>x.id===t.id))changed.push(t);}
  if(!changed.length)return;const stamp=new Date().toISOString(),writer='system:supplier-sync:'+crypto.randomUUID(),guard='EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)';
  await env.DB.batch([env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?'+changed.map(()=> ' AND EXISTS(SELECT 1 FROM supplier_tasks WHERE id=? AND version=?)').join('')).bind(JSON.stringify(state),stamp,writer,row.version,...changed.flatMap(t=>[t.id,t.version])),...changed.map(t=>supplierEvent(env,{username:'system:supplier-sync'},t.id,'同步历史物流','同步已有物流；完整发货无需二次核实，签收仍由运营确认',stamp,guard,[row.version+1,writer]))]);
 }

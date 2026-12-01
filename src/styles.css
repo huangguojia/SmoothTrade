@@ -987,6 +987,7 @@ body:has(#workspace-content .permission-cards) .workspace{display:flex;flex-dire
 /* ===== 空态：为什么空 + 下一步做什么 ===== */
 .empty-cell{padding:0!important;background:transparent!important;text-align:center}
 .empty-cell::before{content:none}
+.supplier-zero-count{display:block;padding:1rem;text-align:center;font-variant-numeric:tabular-nums}
 .empty-state{display:flex;flex-direction:column;align-items:center;gap:7px;padding:40px 20px;text-align:center}
 .empty-icon{position:relative;display:block;width:44px;height:44px;margin-bottom:8px;border:1.5px dashed #ccd3e2;border-radius:var(--radius);background:#f4f6fa}
 .empty-icon::before,.empty-icon::after{content:"";position:absolute;left:50%;top:50%;border-radius:2px;background:#93a0b8;transform:translate(-50%,-50%)}
@@ -1237,6 +1238,23 @@ textarea,option{color:var(--ink);font-family:inherit}
 #workspace-content .admin-distributor-accounts .data-table .inline-actions {display:grid;grid-template-columns:max-content max-content;gap:4px}
 #workspace-content .admin-distributor-accounts .data-table .action-button {white-space:nowrap}
 body.supplier-portal-mode .supplier-overview-metric strong .supplier-metric-amount {display:block;font:inherit;color:inherit}
+.supplier-portal-content:has(.supplier-overview-section) {overflow-y:auto;gap:16px;padding:2px 3px 12px}
+.supplier-portal-content:has(.supplier-overview-section)>.supplier-table-scroll {flex:none;min-height:0;max-height:65dvh}
+.supplier-overview-section {flex:none;min-width:0}
+.supplier-overview-section>header {display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px}
+.supplier-overview-section h3 {font-size:var(--fs-4);margin:0}
+.supplier-overview-section>header small {color:var(--muted);font-variant-numeric:tabular-nums}
+.supplier-overview-section .supplier-cash-tasks {grid-template-columns:repeat(2,minmax(0,1fr))}
+.supplier-shipping-progress {display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.supplier-shipping-progress button {font-variant-numeric:tabular-nums}
+.supplier-overview-metric:hover,.supplier-shipping-progress button:hover {border-color:var(--green)}
+.supplier-metric-detail>[data-supplier-record-count] {font-variant-numeric:tabular-nums}
+@media(max-width:540px){
+ body.supplier-portal-mode .supplier-overview-section .supplier-overview-metric {padding:10px 12px}
+ .supplier-overview-section .supplier-overview-metrics {gap:7px}
+ .supplier-overview-section>header {align-items:baseline}
+ .supplier-shipping-progress {gap:5px}
+}
 .supplier-overview-metric:focus-visible {outline:2px solid var(--green);outline-offset:2px}
 .supplier-metric-line {min-width:0;padding:12px 14px;border:1px solid var(--line);border-radius:var(--radius);background:#fff}
 .supplier-metric-line h4 {margin:0 0 9px;overflow-wrap:anywhere}

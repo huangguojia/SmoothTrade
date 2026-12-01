@@ -6,9 +6,9 @@ const c={console,Date,Promise,setTimeout(fn){timers.push(fn)},sessionUser:{usern
 vm.createContext(c);vm.runInContext(fs.readFileSync('src/supplier-settlements.js','utf8'),c);const run=s=>vm.runInContext(s,c);
 (async()=>{
 let a=c.loadSettlementCenter(),b=c.loadSettlementCenter();assert.equal(calls,1);pending.shift().resolve(empty());await Promise.all([a,b]);assert.equal(button.disabled,false);
-let html=c.settlementPage();assert(!html.includes('首次加载结算记录'));assert(html.includes('暂无匹配记录'));await c.prefetchSettlements();assert.equal(calls,1,'Repeated prefetch uses the cached data');assert.equal(list.scrollTop,88);
-run('settlementFetchedAt=0');a=c.loadSettlementCenter();b=c.loadSettlementCenter();assert.equal(calls,2);assert(host.innerHTML.includes('暂无匹配记录'),'Stale refresh leaves table visible');pending.shift().resolve(empty());await Promise.all([a,b]);
-a=c.loadSettlementCenter(true);assert.equal(calls,3);pending.shift().reject(Error('Network down'));await a;assert(host.innerHTML.includes('暂无匹配记录'));assert(sync.textContent.includes('保留上次结果'));assert.equal(button.disabled,false);
+let html=c.settlementPage();assert(!html.includes('首次加载结算记录'));assert(html.includes('0 笔可结算订单'));await c.prefetchSettlements();assert.equal(calls,1,'Repeated prefetch uses the cached data');assert.equal(list.scrollTop,88);
+run('settlementFetchedAt=0');a=c.loadSettlementCenter();b=c.loadSettlementCenter();assert.equal(calls,2);assert(host.innerHTML.includes('0 笔可结算订单'),'Stale refresh leaves table visible');pending.shift().resolve(empty());await Promise.all([a,b]);
+a=c.loadSettlementCenter(true);assert.equal(calls,3);pending.shift().reject(Error('Network down'));await a;assert(host.innerHTML.includes('0 笔可结算订单'));assert(sync.textContent.includes('保留上次结果'));assert.equal(button.disabled,false);
 // A mutation invalidates a pre-mutation read; its late response cannot replace the fresh result.
 a=c.loadSettlementCenter(true);c.invalidateSettlementCache();b=c.loadSettlementCenter(true);const old=pending.shift(),fresh=pending.shift();fresh.resolve({...empty(),marker:'fresh'});await b;old.resolve({...empty(),marker:'old'});await a;assert.equal(run('settlementData.marker'),'fresh');
 // Owner switch and logout discard all financial data and pending reads.

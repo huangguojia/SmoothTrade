@@ -7,6 +7,56 @@ function supplierTradingDay(value){
  return Number.isFinite(instant.getTime())?instant.toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'}):null;
 }
 
+// Task rows already contain the current carrier, quantities and fulfillment state.
+// The audit marks the first physical shipment separately from later tracking edits.
+async function supplierShippingActivity(env,tasks,ordersByNo){
+ const today=settlementToday(), month=today.slice(0,7);
+ const result={today,month};
+ for(const key of ['pending','shippedToday','shippedMonth','inTransit','exceptions','deliveredMonth','undatedShipped'])
+  result[key]={taskIds:[],taskCount:0,itemCount:0};
+ const tracked=tasks.filter(t=>t.tracking_no || t.carrier);
+ const firstEvents=new Map();
+ if(tracked.length){
+  // Older releases only wrote inventoryMode on the first shipment. The actor,
+  // latest tracking number and whole-order ship date cannot prove that date.
+  const {results}=await env.DB.prepare(`SELECT object_id,MIN(created_at) AS shipped_at FROM supplier_events
+   WHERE action='ship' AND object_id IN (SELECT value FROM json_each(?))
+   AND CASE WHEN json_valid(detail) THEN json_extract(detail,'$.firstShipment')=1 OR
+    (json_type(detail,'$.firstShipment') IS NULL AND json_extract(detail,'$.inventoryMode') IN ('platform','external')) END
+   GROUP BY object_id`).bind(JSON.stringify(tracked.map(t=>t.id))).all();
+  for(const e of results)firstEvents.set(e.object_id,e.shipped_at);
+ }
+ for(const task of tasks){
+  const items=task.payload.items;
+  const qty=items.length && items.every(i=>Number.isSafeInteger(Number(i?.qty)) && Number(i.qty)>0)
+   ? items.reduce((sum,i)=>sum+Number(i.qty),0) : null;
+  function add(group){
+   group.taskIds.push(task.id);
+   group.taskCount++;
+   group.itemCount=qty===null || group.itemCount===null ? null : group.itemCount+qty;
+  }
+  const stamp=firstEvents.get(task.id), day=supplierTradingDay(stamp);
+  task.firstShippedAt=day ? stamp : null;
+  task.firstShippedDay=day;
+  task.deliveredDay=null;
+  if(task.delivered){
+   const ownSkus=new Set(items.map(i=>i?.sku));
+   const signed=(ordersByNo.get(task.order_no)||[]).filter(o=>ownSkus.has(o.sku));
+   const days=signed.map(o=>supplierTradingDay(o.deliveredAt));
+   if(days.length && days.every(Boolean))task.deliveredDay=days.sort().at(-1);
+  }
+  const active=!task.cancelled && !task.voided && !task.delivered && !task.blocked;
+  if(active && !task.tracking_no && ['待接单','备货中'].includes(task.status))add(result.pending);
+  if(active && task.status==='异常')add(result.exceptions);
+  if(active && task.carrier && task.tracking_no)add(result.inTransit);
+  if(day===today)add(result.shippedToday);
+  if(day?.startsWith(month) && day<=today)add(result.shippedMonth);
+  if(!day && (task.tracking_no || task.carrier))add(result.undatedShipped);
+  if(task.deliveredDay?.startsWith(month) && task.deliveredDay<=today)add(result.deliveredMonth);
+ }
+ return result;
+}
+
 function supplierTradingEvidence(value){
  if(typeof value!=='string')return value;
  try{return JSON.parse(value);}catch{return null;}
@@ -109,7 +159,7 @@ function supplierPerformanceStock(view,mode,tasks,orderLines){
  const totals=new Map(),stockRows=[],shortageRows=[],demand=new Map();
  for(const t of tasks){
   if(external || t.tracking_no || supplierBlocked(orderLines.get(t.order_no)||[]))continue;
-  for(const item of JSON.parse(t.payload).items)demand.set(item.sku,(demand.get(item.sku)||0)+Number(item.qty));
+  for(const item of supplierTaskPayload(t).items)demand.set(item.sku,(demand.get(item.sku)||0)+Number(item.qty));
  }
  for(const sku of new Set([...products.keys(),...Object.keys(stock),...demand.keys()])){
   const product=products.get(sku),s=stock[sku];

@@ -300,6 +300,12 @@ Sites 后端与 Cloudflare D1 持久化；关键业务变更由服务端校验�
 库存	Stock	Inventario
 可用库存	Available stock	Stock disponible
 库存货值	Inventory value	Valor del inventario
+0 个 SKU	0 SKUs	0 SKU
+0 个采购批次	0 purchase batches	0 lotes de compra
+0 笔可结算订单	0 orders eligible for settlement	0 pedidos liquidables
+0 张结算单	0 settlements	0 liquidaciones
+0 笔收款记录	0 payment records	0 registros de cobro
+0 笔付款	0 payments	0 pagos
 公司商品毛利	Consolidated merchandise gross profit	Margen bruto consolidado de mercancías
 平台预计利润	Estimated platform profit	Beneficio estimado de la plataforma
 平台订单利润按锁定供货价计采购成本。财务可在「公司商品毛利」查看合并后的商品成本。	Platform order profit uses the locked supply price. Use Consolidated merchandise gross profit to review consolidated goods costs.	El beneficio de los pedidos de la plataforma usa el precio de suministro fijado. Consulte el coste consolidado en Margen bruto consolidado de mercancías.
@@ -1586,6 +1592,36 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 外部系统库存未同步，数量和货值待取得外部记录。	External inventory is not synced. Quantity and value require external records.	El inventario externo no está sincronizado. La cantidad y el valor requieren registros externos.
 按本方在库商品成本计价，已预留的商品仍计入货值。	Valued at this supplier’s cost. Reserved goods are included in stock value.	Valorado al coste del proveedor. Las unidades reservadas se incluyen en el valor.
 在库量	On hand	Existencias físicas
+发货概览	Shipping overview	Resumen de envíos
+今日已发货	Shipped today	Enviado hoy
+本月已发货	Shipped this month	Enviado este mes
+本月已签收	Delivered this month	Entregado este mes
+在途	In transit	En tránsito
+发货日期待核对	Shipment date to verify	Fecha de envío por verificar
+首次发货日期	First shipment date	Fecha inicial de envío
+上海时间	Shanghai time	Hora de Shanghái
+货盘经营	Merchandise performance	Resultados de mercancías
+结算待办	Settlement tasks	Tareas de liquidación
+库存未同步	Inventory not synced	Inventario sin sincronizar
+库存数量待核对	Stock quantity to verify	Cantidad en inventario por verificar
+数量待核对	Quantity to verify	Cantidad por verificar
+待平台付款及到账确认	Awaiting payment or receipt confirmation	Pendiente de pago o confirmación de cobro
+按待发需求计算	Based on quantities pending shipment	Según las unidades pendientes de envío
+已到付款日	Due for payment	Pago vencido
+待确认的付款流水	Payments awaiting confirmation	Pagos pendientes de confirmar
+件商品	items	artículos
+笔经营记录	trading entries	movimientos de mercancías
+个 SKU	SKUs	SKU
+0 笔应收	0 receivables	0 cuentas por cobrar
+0 笔订单	0 orders	0 pedidos
+0 单	0 orders	0 pedidos
+待办 0 项	0 pending actions	0 tareas pendientes
+0 条操作记录	0 actions recorded	0 acciones registradas
+货款待办待核对	Billing actions to verify	Acciones de pago por verificar
+货款资料读取失败。可继续登记物流。	Payment details could not be loaded. Shipping is available.	No se pudieron cargar los datos del pago. Puede registrar el envío.
+订单货款明细	Order payment details	Detalles de pago del pedido
+更新失败，显示上次数据。	Refresh failed. Showing the last result.	No se pudo actualizar. Se muestra el último resultado.
+读取失败，请刷新数据。	Data could not be loaded. Refresh to retry.	No se pudieron cargar los datos. Actualice para reintentar.
 可用量	Available	Disponible
 供货收入减去对应出库成本，按币种独立核算。	Merchandise revenue less the corresponding cost, calculated separately for each currency.	Ingresos por mercancía menos el coste de salida correspondiente, por moneda.
 查看经营收益	View trading results	Ver resultados de actividad
