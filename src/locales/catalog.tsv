@@ -1408,6 +1408,18 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 正在提交	Submitting	Enviando
 清除筛选	Clear filters	Borrar filtros
 选择供应商	Select a supplier	Seleccionar proveedor
+请先选择品类	Select a category first	Seleccione primero una categoría
+请选择品类	Select a category	Seleccione una categoría
+暂无可采购品类	No available categories	No hay categorías disponibles
+请选择供应商	Select a supplier	Seleccione un proveedor
+请先选择供应商	Select a supplier first	Seleccione primero un proveedor
+暂无可采购供应商	No suppliers with available SKUs	No hay proveedores con SKU disponibles
+请为每项商品选择供应商	Select a supplier for each item	Seleccione un proveedor para cada artículo
+请选择当前品类和供应商下的有效 SKU	Select a SKU from this category and supplier	Seleccione un SKU de esta categoría y proveedor
+下单供应商	Supplier selected at checkout	Proveedor seleccionado en el pedido
+下单所选	Selected at checkout	Seleccionado en el pedido
+所选供应商归属已变化，请核对	The selected supplier is no longer eligible for this SKU. Check its assignment.	El proveedor seleccionado ya no puede suministrar este SKU. Revise su asignación.
+供货：	Supplier:	Proveedor:
 所选供应商（当前无可见 SKU）	Selected supplier (no visible SKUs)	Proveedor seleccionado (sin SKU visibles)
 待刷新	Refresh needed	Se requiere actualizar
 读取失败	Could not load	Error al cargar

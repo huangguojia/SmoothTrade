@@ -45,6 +45,19 @@ async function run(origin,password,root) {
   const place=(sku,expected)=>buyer('orders/actions/create',{order:{...order,items:[{sku,qty:1}]}},expected);
   assert.match((await place('HEAD',422)).error,/供应商.*范围/);
   assert.match((await buyer('orders/actions/import',{lines:[{...order,sku:'HEAD',qty:1}]},422)).error,/供应商.*范围/);
+  const chosenItem={sku:'CABLE',category:'配件',supplierId:b,qty:1};
+  const choose=(api,item,status)=>api('orders/actions/create',{order:{...order,items:[item]}},status);
+  const catalogOwners=(await both('state')).state.skus.map(p=>[p.sku,p.supplierId,p.supplierName]).sort();
+  assert.deepEqual(catalogOwners,[['CABLE',b,'外部'],['HEAD',a,'自营'],['TOOL',a,'自营']]);
+  await choose(both,{...chosenItem,supplierId:a},422);
+  await choose(both,{...chosenItem,category:'工具'},422);
+  await choose(buyer,{sku:'HEAD',qty:1,supplierId:a},422);
+  const choice=(await choose(both,{...chosenItem,supplierName:'错误的名称'})).orderNos[0];
+  const head=async()=> (await both('state')).state.orders.find(o=>o.orderNo===choice);
+  assert.deepEqual([(await head()).orderSupplierId,(await head()).orderSupplierName],[b,'外部']);
+  const review='orders/'+choice+'/actions/review_order', base={approved:true,operation:0,logistics:0};
+  for(const source of ['warehouse','external'])assert.match((await ops(review,{...base,source},409)).error,/指定供应商/);
+  assert.match((await ops(review,{...base,source:'supplier',assignments:[{sku:'CABLE',supplierId:a}]},409)).error,/下单时选择/);
   const no=(await place('CABLE')).orderNos[0];
   assert((await buyer('state')).state.orders.some(o=>o.orderNo===no));
   await ops('orders/'+no+'/actions/review_order',{approved:true,source:'supplier',operation:0,logistics:0,
@@ -56,13 +69,21 @@ async function run(origin,password,root) {
   // Subsequent ownership/availability changes update the catalog without hiding prior orders.
   await admin('suppliers/sku-binding',{sku:'CABLE',supplierId:a,version:1});
   assert.deepEqual(await codes(buyer),['TOOL']);
+  await choose(both,chosenItem,422);
+  assert.match((await ops(review,base,409)).error,/下单选择的供应商/);
+  assert.equal((await head()).orderSupplierId,b);
+  assert(!(await admin('supplier-tasks')).tasks.some(t=>t.order_no===choice));
   assert.match((await place('CABLE',422)).error,/供应商.*范围/);
   const rerouted=await ops('orders/'+pending+'/actions/review_order',{approved:true,source:'supplier',operation:0,logistics:0,
     assignments:[{sku:'CABLE',supplierId:a,origin:'国内发货'}]},409);
   assert.match(rerouted.error,/供应商.*范围/);
   assert.equal((await admin('supplier-tasks')).tasks.find(t=>t.order_no===no).supplier_id,b);
   assert((await buyer('state')).state.orders.some(o=>o.orderNo===no));
+  await admin('suppliers/sku-binding',{sku:'CABLE',supplierId:b,version:2});
   await admin('suppliers/'+b+'/account',{version:1,status:'停用',categories:['配件']});
+  assert(!(await codes(both)).includes('CABLE'));
+  await choose(both,chosenItem,422);
+  assert.match((await ops(review,base,409)).error,/下单选择的供应商/);
   await create('buyer.closed',selection([b]),422);
 }
 runLocalSite(run).then(()=>console.log('PASS shared categories, supplier entitlement, live ownership and historical orders'))

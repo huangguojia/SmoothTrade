@@ -146,7 +146,11 @@ async function run(origin, password) {
     await write(page, '/update_rejected', loc('[data-save-rejected-order]'));
     await loc('#action-drawer.show').waitFor({state:'hidden'});
     assert.equal((await site.read(no)).orderReviewStatus, '待运营审核');
-    await site.action(no, 'review_order', {approved:true,source:'warehouse',operation:2,logistics:3,confirmPayment:false});
+    const supplierId=(await site.warehouse('session')).user.supplierId;
+    assert.equal((await site.read(no)).orderSupplierId,supplierId);
+    await site.ops('suppliers/prices',{supplierId,sku:site.sku,origin:'国内发货',currency:'USD',unitPrice:4,version:0});
+    await site.admin('suppliers/shipping-rates',{supplierId,origin:'国内发货',currency:'USD',shipping:0,version:0});
+    await site.action(no, 'review_order', {approved:true,operation:2,logistics:3,confirmPayment:false});
     await reloadOrders();
     await loc('#dist-order-search').fill('UI-QUOTED');
     assert.equal(await loc('#dist-order-results tbody tr').count(), 1);
@@ -163,7 +167,9 @@ async function run(origin, password) {
     await write(page, '/submit_payment', loc('[data-submit-distributor-payment]'));
     assert.equal((await site.read(no)).paymentStatus, '审核中');
     await site.action(no, 'payment_review', {approved:true,paid:15,paymentReference:'UI-PAID'});
-    await site.ship(no);
+    const task=(await site.warehouse('supplier-tasks')).tasks.find(t=>t.order_no===no);
+    assert.equal(task.supplier_id,supplierId);
+    await site.warehouse('supplier-tasks/'+task.id+'/action',{action:'ship',version:task.version,carrier:'UPS',trackingNo:'TEST-'+no});
     await site.action(no, 'delivery');
     await reloadOrders();
     await loc('#dist-order-flow').selectOption('complete');
