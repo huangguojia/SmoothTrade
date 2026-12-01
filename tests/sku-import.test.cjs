@@ -3,7 +3,7 @@ const c=vm.createContext({console,Date,crypto:require('crypto').webcrypto,Reques
 vm.runInContext(fs.readFileSync('worker/index.js','utf8').split('export default {')[0].replace('__HTML__','""').replace('__CSS__','""').replace('__APP__','""'),c);
 vm.runInContext(fs.readFileSync('src/sku-import.js','utf8'),c);
 let state={skus:[{sku:'A',name:'Old',category:'C',currency:'USD',channel1:10,customerPrice:20,lowStock:0,imageKey:'original'}],categories:['C'],assignedCategories:['C'],customers:[],orders:[],purchases:[]},version=1,writes=0,stored=new Map();
-const env={FILES:{async put(k,b,m){stored.set(k,b)},async delete(k){stored.delete(k)}},DB:{prepare(sql){return {sql,bind(...p){this.p=p;return this},async first(){return {payload:JSON.stringify(state),version}}}},async batch(s){assert.equal(s[0].p[3],version);state=JSON.parse(s[0].p[0]);version++;writes++;return [{meta:{changes:1}}]}}};
+const env={FILES:{async put(k,b,m){stored.set(k,b)},async delete(k){stored.delete(k)}},DB:{prepare(sql){return {sql,bind(...p){this.p=p;return this},async all(){return {results:JSON.parse(this.p[0]).map(p=>({...p,supplierId:'catalog-owner'}))}},async first(){return {payload:JSON.stringify(state),version}}}},async batch(s){assert.equal(s[0].p[3],version);state=JSON.parse(s[0].p[0]);version++;writes++;return [{meta:{changes:1}}]}}};
 function request(rows){const form=new FormData();form.set('rows',JSON.stringify(rows));form.set('image0',new Blob([new Uint8Array([137,80,78,71,13,10,26,10])],{type:'image/png'}),'a.png');return new Request('https://test/api/skus/import',{method:'POST',body:form});}
 (async()=>{
 const matrix=[['title'],['SKU','产品名称','品类','币种','渠道1采购价','客户报价','安全库存','产品图片'],[],['A']];

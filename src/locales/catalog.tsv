@@ -1717,3 +1717,10 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 请核对采购价、发货地点及币种。	Check the purchase price, shipping origin and currency.	Compruebe el precio de compra, el origen del envío y la moneda.
 自营供应商	In-house supplier	Proveedor propio
 外部供应商	External supplier	Proveedor externo
+已按 SKU 匹配履约供应商	Fulfillment suppliers matched by SKU	Proveedores de envío asignados por SKU
+基础供货价	Base supply price	Precio base de suministro
+发货地专价	Origin-specific price	Precio específico por origen
+缺少本供应商生效的采购价	No effective purchase price for this supplier	Falta un precio de compra vigente de este proveedor
+基础报价适用于国内和国外发货。某地另填专价时，仅在该地优先使用。	The base price applies to both origins. An origin-specific price takes precedence at that origin.	El precio base se aplica a ambos orígenes. El precio específico de un origen tiene prioridad allí.
+收款通过或获准先发货后，供应商可查看本方任务。	Suppliers see their tasks after payment approval or early shipment authorization.	Cada proveedor ve sus tareas tras aprobar el pago o el envío anticipado.
+正在读取 SKU 归属和报价…	Loading SKU suppliers and prices…	Cargando proveedores y precios de los SKU…

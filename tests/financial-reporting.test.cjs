@@ -4,6 +4,9 @@ vm.runInContext(fs.readFileSync('shared/finance.js','utf8')+'\nthis.F=FinancialR
 const base={orderNo:'A',distributor:'Client',date:'2026-10-01',sku:'S',qty:2,distributorPrice:100,salePrice:999,operationFeeSnapshot:35,logisticsFeeSnapshot:20,shipping:55,orderReviewStatus:'已确认',paymentStatus:'已付款',paymentReview:'balance_credit',refundBalanceUsed:255,creditDebt:0};
 const state={orders:[base],skus:[{sku:'S',channel1:30,currency:'USD'}],purchases:[{sku:'S',date:'2026-09-01',qty:10,price:30,status:'已入库',internationalFreight:900},{sku:'S',date:'2026-11-01',qty:10,price:500,status:'已入库'}]};
 const original=JSON.stringify(state);let r=ctx.F.records(state)[0];
+const supplierCosts=[['A',12.72,1272],['B',30.528,3053],['C',40.704,4070],['D',18.444,1844]].map(([sku,unit,totalCents])=>
+  ({...base,sku,qty:1,refundBalanceUsed:455,purchasePriceSource:'supplier_purchase_price_locked',purchasePriceSnapshot:unit,supplierPurchaseSnapshot:{currency:'USD',totalCents}}));
+assert.equal(ctx.F.records({...state,orders:supplierCosts})[0].productCost,102.39);
 assert.equal(r.receivable,255);assert.equal(r.productCost,60);assert.equal(r.logistics,20);assert.equal(r.remaining,0);assert.equal(r.profit,175);assert.equal(JSON.stringify(state),original);
 for(const patch of [{orderReviewStatus:'待审核'},{orderReviewStatus:'审核驳回'},{cancellationStatus:'已取消'},{cancellationStatus:'待退款'},{fulfillmentStatus:'已取消'}]) {
  const row=ctx.F.records({...state,orders:[{...base,...patch}]});assert.equal(ctx.F.totals(row).receivable,0);assert.equal(ctx.F.totals(row).totalCost,0);

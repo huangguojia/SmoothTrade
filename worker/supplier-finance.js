@@ -47,7 +47,16 @@ async function supplierFinanceApi(req,env,u,url,state,row){
   if(!['CNY','USD'].includes(b.currency))return json({error:'请选择发货地点和币种'},422);
   const actual=JSON.parse(t.payload).items;
   if(!Array.isArray(b.items)||b.items.length!==actual.length||new Set(b.items.map(x=>x.sku)).size!==actual.length)return json({error:'SKU 明细与任务不一致'},422);
-  try{const items=actual.map(x=>{const input=b.items.find(i=>i.sku===x.sku);if(!input)throw Error('SKU 明细与任务不一致');const unitCents=supplierBillMoney(input.unitPrice),totalCents=unitCents*x.qty;if(!Number.isSafeInteger(totalCents))throw Error('货款金额无效');return {...x,unitCents,totalCents};}),goods=items.reduce((n,x)=>n+x.totalCents,0),shipping=supplierBillMoney(b.shipping),other=supplierBillMoney(b.other),total=goods+shipping+other;
+  try{const originalItems=JSON.parse(old.items);
+   const items=actual.map(x=>{
+     const input=b.items.find(i=>i.sku===x.sku);
+     if(!input)throw Error('SKU 明细与任务不一致');
+     const locked=originalItems.find(i=>i.sku===x.sku);
+     if(locked?.unitPrice!=null && String(input.unitPrice)===String(locked.unitPrice) && locked.qty===x.qty)return locked;
+     const unitCents=supplierBillMoney(input.unitPrice),totalCents=unitCents*x.qty;
+     if(!Number.isSafeInteger(totalCents))throw Error('货款金额无效');
+     return {...x,unitCents,totalCents};
+   }),goods=items.reduce((n,x)=>n+x.totalCents,0),shipping=supplierBillMoney(b.shipping),other=supplierBillMoney(b.other),total=goods+shipping+other;
    if(total>1000000000)throw Error('账单总额超出允许范围');
    data={currency:b.currency,origin:b.origin,items:JSON.stringify(items),goods,shipping,other,total,note:String(b.note||'').trim().slice(0,1000),review:'',status:b.action==='submit'?'待核对':'草稿'};
    if(other>0&&!data.note)throw Error('填写其他费用时须说明原因');

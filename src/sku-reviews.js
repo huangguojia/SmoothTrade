@@ -64,7 +64,7 @@ async function openSkuProposal(code='',retry=null){
     '<label>产品名称<input name="name" maxlength="200" required value="'+esc(value.name||'')+'"></label>'+
     '<div class="payment-amounts"><label>品类<select name="category" required><option value="">请选择</option>'+categories.map(c=>'<option value="'+esc(c)+'" '+(value.category===c?'selected':'')+'>'+esc(c)+'</option>').join('')+'</select></label>'+
     '<label>币种<select name="currency" '+(p?'disabled':'')+'>'+['USD','CNY'].map(c=>'<option value="'+c+'" '+(value.currency===c?'selected':'')+'>'+c+'</option>').join('')+'</select></label></div>'+
-    '<label>供货价<input name="supplyPrice" type="number" min="0" step="0.01" required value="'+esc(value.supplyPrice??'')+'"></label>'+
+    '<label>供货价<input name="supplyPrice" type="number" min="0" step="any" required value="'+esc(value.supplyPrice??'')+'"></label>'+
     (selfOperatedSupplier()?skuReferenceCostInputs(value.referenceCost):'')+
     skuOriginInputs(p,'供货价',retry?.proposed?.originPrices)+'<label>规格类型<input name="specType" maxlength="80" value="'+esc(value.specType||'')+'"></label>'+
     '<label>分类<input name="classifications" maxlength="410" placeholder="多个分类用顿号分隔" value="'+esc((value.classifications||[]).join('、'))+'"></label>'+

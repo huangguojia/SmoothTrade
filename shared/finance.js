@@ -471,6 +471,11 @@ const FinancialReporting = (() => {
           else {unit=n(sku.channel1)/(currency==='CNY'?n(o.fxQuote.rate):1);source='sku_purchase_price';}
         }
         sources.push({sku:o.sku,qty:n(o.qty),unitPurchaseCost:unit,source});
+        const locked=o.supplierPurchaseSnapshot;
+        if(source==='supplier_purchase_price_locked' && Number.isSafeInteger(locked?.totalCents)){
+          const fx=locked.currency==='USD'?1:n(locked.fxQuote?.rate);
+          if(fx>0)return sum+locked.totalCents/100/fx;
+        }
         return sum+unit*n(o.qty);
       },0)) : 0;
       const incomplete=costRecognized && issues.some(x=>/^(缺少采购价|缺少采购汇率|不支持采购币种)/.test(x));

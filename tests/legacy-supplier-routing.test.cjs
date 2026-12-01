@@ -1,10 +1,12 @@
 const assert = require('node:assert/strict');
 const {DatabaseSync} = require('node:sqlite');
 const {join} = require('node:path');
+const {readFileSync} = require('node:fs');
 const {runLocalSite,signIn,setupCategoryAccess} = require('./helpers/local-site.cjs');
 
 const orderNo = 'SO-261201-0024';
 const codes = ['BA10','RT10','NJ500','CD2'];
+const basePrices = [12.72,30.528,40.704,18.444];
 const offsets = [['R10-S1',5.25],['R10-S2',6.5],['R11-A',4],['R11-B',7],['R11-C',5.25],['R12-D',7.25]];
 function orderLines() {
   if (process.env.PF_VERIFY_ORDER_DB) {
@@ -49,11 +51,38 @@ async function test(origin,password,root) {
     assert.match((await ops(path,body,409)).error,/采购价/);
     assert.deepEqual(read(),initial);
     const rate={supplierId:id,currency:'USD',origin:'国内发货',version:0};
-    for(const sku of codes)await ops('suppliers/prices',{...rate,sku,unitPrice:4});
+    const requests='suppliers/sku-requests';
+    for(const [i,sku] of codes.entries()){
+      const expected={name:sku,category,currency:'USD',supplyPrice:4,specType:'',classifications:[],imageUpdatedAt:''};
+      const request=await own(requests,{...expected,kind:'edit',sku,expected,supplyPrice:basePrices[i]});
+      await ops(requests+'/'+request.id+'/review',{decision:'approve'});
+    }
+    // Upgrade the very same four approved records from the format that predated price ownership.
+    const oldState=JSON.parse(db.prepare('SELECT payload FROM app_state WHERE id=1').get().payload);
+    for(const p of oldState.skus)delete p.basePriceSupplierId;
+    db.prepare('UPDATE app_state SET payload=? WHERE id=1').run(JSON.stringify(oldState));
+    db.exec(readFileSync(join(__dirname,'../drizzle/0036_sku_base_price_owner.sql'),'utf8'));
+    const preview=async()=>(await ops('suppliers/prices?orderNo='+orderNo)).products;
+    const products=await preview();
+    for(const [i,sku] of codes.entries()){
+      const {quotes}=products.find(p=>p.sku===sku);
+      assert.equal(quotes['国内发货'].unitPrice,basePrices[i]);
+      assert.equal(quotes['国内发货'].source,'base');
+      assert.deepEqual(quotes['国外发货'],quotes['国内发货']);
+    }
     assert.match((await ops(path,body,409)).error,/运费/);
     assert.deepEqual(read(),initial);
     assert.equal((await own('supplier-tasks')).tasks.length,0);
     await admin('suppliers/shipping-rates',{...rate,shipping:2});
+    // A zero foreign override must win there only; the other three fall back independently.
+    await ops('suppliers/prices',{...rate,sku:'BA10',origin:'国外发货',currency:'CNY',unitPrice:0});
+    const {quotes}= (await preview()).find(p=>p.sku==='BA10');
+    assert.deepEqual([quotes['国外发货'].source,quotes['国外发货'].currency,quotes['国外发货'].unitPrice],['origin','CNY',0]);
+    assert.equal(quotes['国内发货'].unitPrice,12.72);
+    const stale=products.map(p=>({sku:p.sku,supplierId:id,origin:'国内发货',expectedPrice:{...p.quotes['国内发货']}}));
+    stale[0].expectedPrice.unitPrice++;
+    assert.match((await ops(path,{...body,assignments:stale},409)).error,/采购价已变化/);
+    assert.deepEqual(read(),initial);
     await ops(path,body);
     await ops(path,body,409);
     const [task]=(await own('supplier-tasks')).tasks;
@@ -62,10 +91,21 @@ async function test(origin,password,root) {
     assert.deepEqual(task.payload.items.map(o=>o.sku),codes);
     assert.equal((await other('supplier-tasks')).tasks.length,0);
     const [bill]=(await own('suppliers/finance')).records;
-    assert.equal(bill.bill.total_cents,1800);
+    assert.equal(bill.bill.goods_cents,10239);
+    assert.equal(bill.bill.total_cents,10439);
+    assert.deepEqual(bill.bill.items.map(i=>[i.unitPrice,i.totalCents]),[[12.72,1272],[30.528,3053],[40.704,4070],[18.444,1844]]);
+    const locked=read();
+    await ops('suppliers/prices',{...rate,sku:'BA10',unitPrice:17});
+    assert.deepEqual(read(),locked);
+    assert.equal((await own('suppliers/finance')).records[0].bill.total_cents,10439);
     assert.equal(db.prepare('SELECT count(*) n FROM supplier_tasks WHERE order_no=?').get(orderNo).n,1);
     assert.equal(db.prepare('SELECT count(*) n FROM supplier_bill_events WHERE task_id=? AND action=?').get(task.id,'auto_generate').n,1);
     assert.deepEqual(funding(),original);
+    await own('suppliers/finance/'+task.id,{action:'difference',version:bill.bill.version,currency:'USD',origin:'国内发货',
+      items:bill.bill.items.map(i=>({sku:i.sku,unitPrice:String(i.unitPrice)})),shipping:2,other:1,note:'仅测试其他费用'});
+    const revised=(await own('suppliers/finance')).records[0].bill;
+    assert.equal(revised.proposed.total,10539);
+    assert.deepEqual(revised.proposed.items,bill.bill.items);
     console.log('PASS '+orderNo+' historical reassignment: one task and bill, six offsets and prior payment preserved');
   } finally {db.close();}
 }

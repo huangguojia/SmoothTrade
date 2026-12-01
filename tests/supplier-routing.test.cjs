@@ -9,8 +9,17 @@ const ops={role:'operations',username:'ops',categories:['A']},supplier={role:'su
 const get=()=>JSON.parse(db.prepare('SELECT payload FROM app_state').get().payload);const put=s=>db.prepare('UPDATE app_state SET payload=?,version=version+1').run(JSON.stringify(s));
 async function call(path,u,b){const url=new URL('https://test/api/'+path),r=await c.suppliersApi(new Request(url,{method:b?'POST':'GET',...(b?{body:JSON.stringify(b)}:{})}),env,u,url);return {status:r.status,data:await r.json()};}
 (async()=>{
+assert.equal(c.supplierLineCents(1.005,1),101);
+assert.equal(c.supplierLineCents(1.005,3),302);
+assert.equal(c.supplierLineCents(0,3),0);
 db.exec("INSERT INTO supplier_shipping_rates SELECT id,'国内发货','USD',0,1,'now','test' FROM supplier_accounts;");
+const baseState=get();baseState.skus[0].basePriceSupplierId='S';put(baseState);
+const baseVersion=db.prepare('SELECT version FROM app_state WHERE id=1').get();
+const basePlan=await c.prepareSupplierRouting(env,baseState,baseState.orders,ops,'supplier',body.assignments);
+assert.equal(baseState.orders[0].supplierPurchaseSnapshot.priceSource,'base');
 db.exec("INSERT INTO supplier_purchase_prices(supplier_id,sku,origin,currency,unit_cents,updated_at,updated_by) SELECT a.id,json_extract(s.value,'$.sku'),'国内发货','USD',300,'now','test' FROM supplier_accounts a,app_state r,json_each(r.payload,'$.skus') s;");
+assert.equal(await c.commitSupplierRouting(env,baseVersion,baseState,baseState.orders,ops,basePlan,'{}','new origin override'),false);
+assert.equal(db.prepare('SELECT count(*) n FROM supplier_tasks').get().n,0);
 // Missing binding must not approve the order.
 let r=await c.performOrderAction(env,ops,'O','review_order',{...body,assignments:[{sku:'A1',supplierId:'wrong'}]});assert.equal(r.status,409);assert.equal(get().orders[0].orderReviewStatus,'待运营审核');
 // Inject a write failure: review and tasks must both roll back.

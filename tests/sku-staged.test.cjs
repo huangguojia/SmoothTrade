@@ -3,7 +3,7 @@ const c=vm.createContext({console,Date,crypto:require('crypto').webcrypto,Reques
 vm.runInContext(fs.readFileSync('worker/index.js','utf8').split('export default {')[0].replace('__HTML__','""').replace('__CSS__','""').replace('__APP__','""'),c);
 vm.runInContext(fs.readFileSync('src/sku-import.js','utf8'),c);
 let state={skus:[],categories:['C'],assignedCategories:['C'],customers:[],orders:[],purchases:[]},version=1,writes=0,objects=new Map();
-const env={FILES:{async put(key,stream,meta){const b=await new Response(stream).arrayBuffer();objects.set(key,{size:b.byteLength,...meta});},async head(key){return objects.get(key);}},DB:{prepare(){return {bind(...p){this.p=p;return this},async first(){return {payload:JSON.stringify(state),version}}}},async batch(s){state=JSON.parse(s[0].p[0]);version++;writes++;return [{meta:{changes:1}}]}}};
+const env={FILES:{async put(key,stream,meta){const b=await new Response(stream).arrayBuffer();objects.set(key,{size:b.byteLength,...meta});},async head(key){return objects.get(key);}},DB:{prepare(){return {bind(...p){this.p=p;return this},async all(){return {results:JSON.parse(this.p[0]).map(p=>({...p,supplierId:'catalog-owner'}))}},async first(){return {payload:JSON.stringify(state),version}}}},async batch(s){state=JSON.parse(s[0].p[0]);version++;writes++;return [{meta:{changes:1}}]}}};
 const user={role:'operations',username:'ops',categories:['C']};
 function imageReq(){const f=new FormData();f.set('image',new Blob([Uint8Array.from([137,80,78,71,13,10,26,10])]),'a.png');return new Request('https://test/api/skus/import-image',{method:'POST',body:f});}
 function commit(rows){return new Request('https://test/api/skus/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rows})});}

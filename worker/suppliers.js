@@ -360,15 +360,21 @@ async function prepareSupplierRouting(env,state,lines,u,mode,assignments){
    const owner=owners.get(x.sku),a=assignments?.find(item=>item?.sku===x.sku);
    if(!owner?.supplierId||owner.supplierStatus!=='正常')throw Error(`SKU ${x.sku} 缺少有效的履约供应商，请管理员核对归属`);
    if(assignments && a?.supplierId!==owner.supplierId)throw Error(`SKU ${x.sku} 的供应商归属已变化，请刷新后核对`);
-   const supplierId=owner.supplierId,origin=a?.origin || x.supplierPurchaseSnapshot?.origin || '国内发货';
-   const price=priceResult.results.find(r=>r.supplier_id===supplierId && r.sku===x.sku && r.origin===origin);
-   if(!price)throw Error(`SKU ${x.sku} 的${origin}采购价未设置，请先维护价格`);
-   const freight=shippingResult.results.find(r=>r.supplier_id===supplierId && r.origin===origin);
+   const supplierId=owner.supplierId,shipping=shippingResult.results.filter(r=>r.supplier_id===supplierId);
+   const origin=a?.origin || x.supplierPurchaseSnapshot?.origin || (shipping.length===1?shipping[0].origin:'国内发货');
+   if(!['国内发货','国外发货'].includes(origin))throw Error('发货地点无效');
+   const price=supplierOrderPrice(owner,priceResult.results,origin,Number(x.qty));
+   if(!price)throw Error(`SKU ${x.sku} 缺少本供应商已生效的基础采购价及${origin}专价`);
+   const freight=shipping.find(r=>r.origin===origin);
    if(!freight)throw Error(`${owner.supplierName}的${origin}运费未设置，请联系管理员在供应商管理中配置`);
+   if(a && Object.hasOwn(a,'expectedPrice') && ['source','currency','unitPrice','totalCents','version'].some(k=>a.expectedPrice?.[k]!==price[k]))
+     throw Error(`SKU ${x.sku} 的生效采购价已变化，请重新打开订单核对`);
+   if(a && Object.hasOwn(a,'expectedShippingVersion') && a.expectedShippingVersion!==freight.version)
+     throw Error('供应商运费已变化，请重新打开订单核对');
    if(freight.currency!==price.currency)throw Error('采购单价与供应商运费须使用同一币种');
    if(!shippingRows.includes(freight))shippingRows.push(freight);
-   priceRows.push({...price,category:owner.category});
-   x.supplierPurchaseSnapshot={supplierId,origin,currency:price.currency,unitCents:price.unit_cents,priceVersion:price.version,
+   priceRows.push({supplier_id:supplierId,sku:x.sku,origin,category:owner.category,version:price.version});
+   x.supplierPurchaseSnapshot={supplierId,origin,currency:price.currency,unitPrice:price.unitPrice,unitCents:price.unitPrice*100,totalCents:price.totalCents,priceSource:price.source,priceVersion:price.version,
      shipping:{cents:freight.shipping_cents,currency:freight.currency,version:freight.version}};
    if(!groups.has(supplierId))groups.set(supplierId,[]);
    groups.get(supplierId).push(x);
@@ -380,7 +386,8 @@ function supplierRoutingGuard(plan){
  if(!plan)return {sql:'',args:[]};
  const ownerSql=(plan.priceRows||[]).map(()=> " AND EXISTS(SELECT 1 FROM supplier_accounts a WHERE a.id=? AND a.status='正常' AND a.id=COALESCE((SELECT supplier_id FROM supplier_sku_bindings WHERE sku=?),(SELECT supplier_id FROM supplier_categories WHERE category=?)))").join('');
  const ownerArgs=(plan.priceRows||[]).flatMap(p=>[p.supplier_id,p.sku,p.category]);
- const priceSql=(plan.priceRows||[]).map(()=> ' AND EXISTS(SELECT 1 FROM supplier_purchase_prices WHERE supplier_id=? AND sku=? AND origin=? AND version=?)').join(''),priceArgs=(plan.priceRows||[]).flatMap(p=>[p.supplier_id,p.sku,p.origin,p.version]);
+ // Version zero means we used the SKU base price. A newly inserted override invalidates that decision.
+ const priceSql=(plan.priceRows||[]).map(()=> ' AND COALESCE((SELECT version FROM supplier_purchase_prices WHERE supplier_id=? AND sku=? AND origin=?),0)=?').join(''),priceArgs=(plan.priceRows||[]).flatMap(p=>[p.supplier_id,p.sku,p.origin,p.version]);
  const freightSql=(plan.shippingRows||[]).map(()=> ' AND EXISTS(SELECT 1 FROM supplier_shipping_rates WHERE supplier_id=? AND origin=? AND version=?)').join(''),freightArgs=(plan.shippingRows||[]).flatMap(p=>[p.supplier_id,p.origin,p.version]);
  return {sql:(plan.permission?.sql||'')+ownerSql+priceSql+freightSql+' AND NOT EXISTS(SELECT 1 FROM supplier_bill_payments p JOIN supplier_tasks t ON t.id=p.task_id WHERE t.order_no=?) AND (SELECT COUNT(*) FROM supplier_tasks WHERE order_no=?)=?'+plan.tasks.map(()=> ' AND EXISTS(SELECT 1 FROM supplier_tasks WHERE id=? AND version=?)').join(''),args:[...(plan.permission?.args||[]),...ownerArgs,...priceArgs,...freightArgs,plan.orderNo,plan.orderNo,plan.tasks.length,...plan.tasks.flatMap(t=>[t.id,t.version])]};
 }
@@ -409,7 +416,7 @@ async function releaseSupplierTasks(env){
 
 async function supplierCatalog(env,state){
  const [a,b,c]=await Promise.all([env.DB.prepare('SELECT id,name,status,inventory_mode AS inventoryMode FROM supplier_accounts').all(),env.DB.prepare('SELECT * FROM supplier_sku_bindings').all(),env.DB.prepare('SELECT * FROM supplier_categories').all()]);
- return (state.skus||[]).map(s=>{const binding=(b.results||[]).find(x=>x.sku===s.sku),inherited=(c.results||[]).find(x=>x.category===s.category)?.supplier_id||null,supplierId=binding?.supplier_id||inherited,owner=(a.results||[]).find(x=>x.id===supplierId);return {sku:s.sku,name:s.name||s.sku,category:s.category||'',specType:s.specType||'',classifications:s.classifications||[],currency:s.currency||'USD',supplyPrice:s.channel1??null,hasImage:!!s.imageKey,imageUpdatedAt:s.imageUpdatedAt||'',supplierId:owner?.id||null,supplierName:owner?.name||'',supplierStatus:owner?.status||'',inventoryMode:owner?.inventoryMode||'platform',bindingVersion:binding?.version||0,inheritedSupplierId:inherited,bindingSource:binding?'SKU指定':'品类默认'};});
+ return (state.skus||[]).map(s=>{const binding=(b.results||[]).find(x=>x.sku===s.sku),inherited=(c.results||[]).find(x=>x.category===s.category)?.supplier_id||null,supplierId=binding?.supplier_id||inherited,owner=(a.results||[]).find(x=>x.id===supplierId);return {sku:s.sku,name:s.name||s.sku,category:s.category||'',specType:s.specType||'',classifications:s.classifications||[],currency:s.currency||'USD',supplyPrice:s.channel1??null,basePrice:owner && s.basePriceSupplierId===owner.id && Number.isFinite(s.channel1)?s.channel1:null,hasImage:!!s.imageKey,imageUpdatedAt:s.imageUpdatedAt||'',supplierId:owner?.id||null,supplierName:owner?.name||'',supplierStatus:owner?.status||'',inventoryMode:owner?.inventoryMode||'platform',bindingVersion:binding?.version||0,inheritedSupplierId:inherited,bindingSource:binding?'SKU指定':'品类默认'};});
 }
 async function supplierCatalogApi(req,env,u,url,state){
  if(url.pathname==='/api/suppliers/catalog'&&req.method==='GET'){

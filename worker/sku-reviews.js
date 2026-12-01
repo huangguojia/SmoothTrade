@@ -141,6 +141,7 @@ async function decideSkuRequest(req,env,u,state,version,r) {
   if(image)patch.imageField='photo';
   try{prepareSkuImport(state,u,[patch],new Map(image?[['photo',image]]:[]),true);}
   catch(error){return json({error:error.message},422);}
+  state.skus.find(s=>s.sku===r.sku).basePriceSupplierId=r.supplier_id;
   const writer=u.username+':sku-review:'+crypto.randomUUID();
   const committed='EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)',proof=[version+1,writer];
   const pending="EXISTS(SELECT 1 FROM supplier_sku_requests r JOIN supplier_accounts a ON a.id=r.supplier_id WHERE r.id=? AND r.status='待审核' AND a.status='正常')";

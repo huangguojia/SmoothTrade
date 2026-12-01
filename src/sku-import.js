@@ -16,6 +16,11 @@ function skuReviewPriceWithMarkup(unitPrice, percentString) {
   if(cents>BigInt(Number.MAX_SAFE_INTEGER))throw Error('计算后的默认分销价过大，请调整加价率');
   return Number(cents)/100;
 }
+function skuBaseAmount(value,currency) {
+  if(value==null||value===''||!Number.isFinite(Number(value)))return '—';
+  const unit=Number(value);
+  return Number(unit.toFixed(2))===unit?money(unit,currency):esc(currency||'USD')+' '+esc(unit);
+}
 function skuOriginAmount(price) {
   return price ? esc(price.currency)+' '+Number(price.unitPrice).toFixed(2) : '未设置';
 }
@@ -25,7 +30,7 @@ function skuOriginInputs(product, label, retry={}) {
     return '<label>'+region+label+'<input type="number" min="0" step="0.01" id="origin-'+key+'" value="'+esc(p?.unitPrice??'')+'" placeholder="未设置">'+
       '<select id="origin-'+key+'-currency" aria-label="'+region+label+'币种"><option value="">'+(p?'沿用原币种':'商品币种')+'</option>'+
       ['CNY','USD'].map(c=>'<option '+(c===p?.currency?'selected':'')+'>'+c+'</option>').join('')+'</select></label>';
-  }).join('')+'</div>';
+  }).join('')+'</div><p class="field-hint">基础报价适用于国内和国外发货。某地另填专价时，仅在该地优先使用。</p>';
 }
 function skuOriginChanges(fields,base,currency) {
   const changes={};
@@ -404,7 +409,7 @@ function skuTemplateWorkbook(supplier=false){
     supplier?'供货价为本方向平台供应该 SKU 的单价，审核通过后在商品列表中显示。修改已有 SKU 时编码和币种固定。':'新品按品类绑定默认供应商，请先配置品类供货方。采购价为平台向供应商采购该 SKU 的单价。默认分销价为商品的默认对外分销单价。低库存预警阈值用于库存提醒。',
     ...(self?['参考采购成本为自营货盘购入一件商品的参考单价，最多两位小数，可填 0。金额留空沿用原值，新品留空表示待补。成本币种选 USD 或 CNY，省略时沿用原成本币种，首次默认商品币种。实际入库单价按采购批次登记。']:[]),
     '修改已有 SKU 时只填编码和要更新的字段；留空保留现有资料。分类可用顿号、逗号或分号分隔。',
-    '国内、国外按发货地点分别定价，可填不同币种。价格留空保留原值，0 为零价。价格币种留空时沿用该地点原币种，新价格使用商品币种。',
+    '基础报价适用于国内和国外发货。某地另填专价时，仅在该地优先使用，可填不同币种。价格留空保留原值，0 为零价。价格币种留空时沿用该地点原币种，新价格使用商品币种。',
     '每行可插入一张 JPG、PNG 或 WEBP 主图。支持 Excel / WPS 单元格内图片。浮动图片左上角须位于对应行的“产品图片”列。',
     '每批最多 2000 行，文件及图片总量分别不超过 1 GB。单图不超过 100 MB，超过 5 MB 自动压缩。CSV 和旧 XLS 仅用于文字数据。',
   ];

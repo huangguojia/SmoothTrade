@@ -41,11 +41,39 @@ function skuPriceWrites(env,changes,stamp,username,version,writer) {
       ' ON CONFLICT(supplier_id,sku,origin) DO UPDATE SET currency=excluded.currency,unit_cents=excluded.unit_cents,version=supplier_purchase_prices.version+1,updated_at=excluded.updated_at,updated_by=excluded.updated_by').bind(stamp,username,...args),
     env.DB.prepare("INSERT INTO supplier_price_events(id,supplier_id,sku,origin,detail,username,created_at) SELECT lower(hex(randomblob(16))),q.value->>'supplierId',q.value->>'sku',q.value->>'origin',json_object('currency',q.value->>'currency','unitCents',q.value->>'cents','previous',json_extract(q.value,'$.before')),?,?"+source).bind(username,stamp,...args)];
 }
+function supplierLineCents(unitPrice,qty){
+ // Multiply the quoted decimal before rounding the line once to the currency's minor unit.
+ if(!Number.isFinite(unitPrice)||unitPrice<0||!Number.isSafeInteger(qty)||qty<1)throw Error('供货单价或数量无效');
+ const [mantissa,power='0']=String(unitPrice).split('e');
+ const [whole,fraction='']=mantissa.split('.');
+ const scale=fraction.length-Number(power)-2;
+ const units=BigInt(whole+fraction)*BigInt(qty)*10n**BigInt(Math.max(-scale,0));
+ const divisor=10n**BigInt(Math.max(scale,0));
+ const cents=(2n*units+divisor)/(2n*divisor);
+ if(cents>BigInt(Number.MAX_SAFE_INTEGER))throw Error('货款金额超出允许范围');
+ return Number(cents);
+}
+function supplierOrderPrice(product,prices,origin,qty){
+ const rate=prices.find(r=>r.supplier_id===product.supplierId && r.sku===product.sku && r.origin===origin);
+ const unitPrice=rate?rate.unit_cents/100:product.basePrice;
+ if(unitPrice==null)return null;
+ return {unitPrice,currency:rate?.currency??product.currency,source:rate?'origin':'base',version:rate?.version??0,
+   totalCents:supplierLineCents(unitPrice,qty)};
+}
 async function supplierPricesApi(req,env,u,url,state){
  if(!['operations','admin'].includes(u.role))return json({error:'仅运营或管理员可维护采购价格'},403);
  const catalog=(await supplierCatalog(env,state)).filter(s=>s.supplierId&&(u.role==='admin'||(u.categories||state.assignedCategories||[]).includes(s.category)));
  const prices=(await env.DB.prepare('SELECT * FROM supplier_purchase_prices').all()).results||[],shippingRates=(await env.DB.prepare('SELECT * FROM supplier_shipping_rates').all()).results||[];
- if(req.method==='GET')return json({products:catalog.map(s=>({...s,shippingRates:shippingRates.filter(r=>r.supplier_id===s.supplierId),prices:prices.filter(p=>p.sku===s.sku&&p.supplier_id===s.supplierId)}))});
+ if(req.method==='GET'){
+   const orderNo=url.searchParams.get('orderNo'),lines=orderNo?state.orders.filter(x=>x.orderNo===orderNo):[];
+   if(orderNo && (!lines.length || !supplierScope(u,state,lines)))return json({error:'订单不存在或无权查看'},404);
+   const quantities=new Map(lines.map(x=>[x.sku,Number(x.qty)]));
+   return json({products:catalog.filter(s=>!orderNo||quantities.has(s.sku)).map(s=>{
+     const rates=prices.filter(p=>p.sku===s.sku&&p.supplier_id===s.supplierId);
+     const quotes=orderNo?Object.fromEntries(['国内发货','国外发货'].map(origin=>[origin,supplierOrderPrice(s,rates,origin,quantities.get(s.sku))])):undefined;
+     return {...s,shippingRates:shippingRates.filter(r=>r.supplier_id===s.supplierId),prices:rates,quotes};
+   })});
+ }
  if(req.method!=='POST')return json({error:'不支持的操作'},404);
  const b=await req.json();if(b.kind==='shipping')return supplierShippingRateUpdate(env,u,b);
  const product=catalog.find(s=>s.sku===b.sku&&s.supplierId===b.supplierId);if(!product)return json({error:'SKU 不存在或无权维护'},403);
@@ -58,13 +86,13 @@ async function supplierPricesApi(req,env,u,url,state){
 async function applySupplierPurchaseCosts(env,lines){
  for(const x of lines){const p=x.supplierPurchaseSnapshot;if(!p)continue;
  const q=p.currency==='CNY'?(x.fxQuote?.quote==='CNY'?x.fxQuote:await latestUsdCny(env)):{rate:1,quote:'USD',source:'USD'};
- x.purchasePriceSnapshot=p.unitCents/100/(p.currency==='CNY'?q.rate:1);x.purchasePriceSource='supplier_purchase_price_locked';x.purchaseCostLocked=true;x.supplierPurchaseSnapshot={...p,fxQuote:q,lockedAt:new Date().toISOString()};
+ x.purchasePriceSnapshot=(p.unitPrice??p.unitCents/100)/(p.currency==='CNY'?q.rate:1);x.purchasePriceSource='supplier_purchase_price_locked';x.purchaseCostLocked=true;x.supplierPurchaseSnapshot={...p,fxQuote:q,lockedAt:new Date().toISOString()};
  }
  const unique=new Map(lines.filter(x=>x.supplierPurchaseSnapshot?.shipping).map(x=>[x.supplierPurchaseSnapshot.supplierId,x.supplierPurchaseSnapshot]));
  if(unique.size)lines[0].supplierShippingCostSnapshot=[...unique.values()].reduce((n,p)=>n+p.shipping.cents/100/(p.currency==='CNY'?p.fxQuote.rate:1),0);
 }
 function automaticSupplierBill(lines,state){
- const items=lines.map(x=>{const p=x.supplierPurchaseSnapshot;return {sku:x.sku,name:state.skus.find(s=>s.sku===x.sku)?.name||x.sku,qty:Number(x.qty),unitCents:p?.unitCents,totalCents:p?.unitCents*Number(x.qty)};});
+ const items=lines.map(x=>{const p=x.supplierPurchaseSnapshot;return {sku:x.sku,name:state.skus.find(s=>s.sku===x.sku)?.name||x.sku,qty:Number(x.qty),unitCents:p?.unitCents,totalCents:p?.totalCents??Math.round(p?.unitCents*Number(x.qty)),...(p?.unitPrice!=null?{unitPrice:p.unitPrice,priceSource:p.priceSource}:{})};});
  const prices=lines.map(x=>x.supplierPurchaseSnapshot);if(prices.some(p=>!p)||new Set(prices.map(p=>p.currency)).size!==1||new Set(prices.map(p=>p.origin)).size!==1)return null;
  return {currency:prices[0].currency,origin:prices[0].origin,items,goods:items.reduce((n,i)=>n+i.totalCents,0),shipping:prices[0].shipping?.cents||0,source:'review_locked'};
 }

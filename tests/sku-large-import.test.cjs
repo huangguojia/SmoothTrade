@@ -5,7 +5,7 @@ vm.runInContext(fs.readFileSync('src/sku-import.js','utf8'),c);
 const GB=1024**3,MB=1024**2;let writes=0;
 const rows=Array.from({length:205},(_,i)=>({sku:'LARGE'+i,name:'Large image',category:'C',currency:'CNY',channel1:18,customerPrice:30,expected:null,imageField:'image'+i,imageKey:'sku-images/staged-'+String(i).padStart(36,'0')}));
 let over=false;
-const env={FILES:{async head(key){const i=Number(key.split('staged-')[1]);return {size:i===204?4*MB+(over?1:0):5*MB,httpMetadata:{contentType:'image/png'},customMetadata:{owner:'ops',stagedAt:String(Date.now()),originalName:'a.png'}}}},DB:{prepare(){return {bind(...p){this.p=p;return this},async first(){return {payload:JSON.stringify({skus:[],categories:['C'],assignedCategories:['C'],customers:[],orders:[],purchases:[]}),version:1}}}},async batch(){writes++;return [{meta:{changes:1}}]}}};
+const env={FILES:{async head(key){const i=Number(key.split('staged-')[1]);return {size:i===204?4*MB+(over?1:0):5*MB,httpMetadata:{contentType:'image/png'},customMetadata:{owner:'ops',stagedAt:String(Date.now()),originalName:'a.png'}}}},DB:{prepare(){return {bind(...p){this.p=p;return this},async all(){return {results:JSON.parse(this.p[0]).map(p=>({...p,supplierId:'catalog-owner'}))}},async first(){return {payload:JSON.stringify({skus:[],categories:['C'],assignedCategories:['C'],customers:[],orders:[],purchases:[]}),version:1}}}},async batch(){writes++;return [{meta:{changes:1}}]}}};
 const req=()=>new Request('https://test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rows})});
 (async()=>{
  over=true;let r=await c.importSkuApi(req(),env,{role:'operations',username:'ops',categories:['C']});assert.equal(r.status,422);assert.match((await r.json()).error,/1GB/);assert.equal(writes,0);

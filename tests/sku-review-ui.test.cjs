@@ -37,6 +37,7 @@ const exec=s=>vm.runInContext(s,ui);
   ui.ensureSupplierResourceOwner();
   exec("supplierProducts=[{sku:'S',name:'卡片',category:'纸品',availableQty:7,originPrices:{'国内发货':{currency:'CNY',unitPrice:0,version:1}},supplyPrice:8,currency:'CNY'}];supplierCache.productCategories=['纸品'];");
   const supplierPage=ui.supplierPortalPage(1);assert.match(supplierPage,/data-sku-propose/);
+  assert.equal(ui.skuBaseAmount(30.528,'USD'),'USD 30.528');
   for(const attr of ['data-import="supplier-sku"','data-template="supplier-sku"','id="file-supplier-sku"'])assert(supplierPage.includes(attr));
   assert(!ui.supplierPortalPage(0).includes('data-import="supplier-sku"'));
   ui.renderSupplierPortal();assert.match(host.innerHTML,/<th>库存<\/th>/);assert.match(host.innerHTML,/<td>7<\/td>/);assert.match(host.innerHTML,/data-sku-propose="S"/);
