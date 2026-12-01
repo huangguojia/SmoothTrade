@@ -1034,46 +1034,37 @@ function publicState(state, u) {
 const skuOwnerIdSql = `COALESCE(
     (SELECT supplier_id FROM supplier_sku_bindings WHERE sku=json_extract(p.value,'$.sku')),
     (SELECT supplier_id FROM supplier_categories WHERE category=json_extract(p.value,'$.category')))`;
-const permittedSkuOwnerSql = `a.id=${skuOwnerIdSql}
-  AND (json_type(p.value,'$.supplierId') IS NULL OR (a.id=json_extract(p.value,'$.supplierId') AND a.status='正常')) AND (json_type(p.value,'$.allowed') IS NULL OR
+const permittedSkuOwnerSql = `a.id=${skuOwnerIdSql} AND (json_type(p.value,'$.allowed') IS NULL OR
   (a.status='正常' AND a.id IN (SELECT value FROM json_each(p.value,'$.allowed'))))`;
-const missingSkuOwnerSql = `SELECT json_extract(p.value,'$.sku') AS sku,json_extract(p.value,'$.supplierId') AS selected,json_type(p.value,'$.allowed') AS restricted FROM json_each(?) p
+const missingSkuOwnerSql = `SELECT json_extract(p.value,'$.sku') AS sku,json_type(p.value,'$.allowed') AS restricted FROM json_each(?) p
   WHERE NOT EXISTS (SELECT 1 FROM supplier_accounts a WHERE ${permittedSkuOwnerSql})`;
 function buyerSupplierScopes(state,customer) {
   const parentId=state.channelProgram?.links?.find(l=>l.childId===customer?.id)?.parentId;
   const parent=parentId && state.customers.find(c=>c.id===parentId);
   return [customer?.supplierScope,parent?.supplierScope].filter(Boolean);
 }
-function skuOwnerGuard(products,scopes=[],selected=new Map()) {
+function skuOwnerGuard(products,scopes=[]) {
   const pairs=new Map(products.map(p=>[p.sku,p.category]));
   const args=pairs.size?[JSON.stringify(Array.from(pairs,([sku,category])=>{
     const lists=scopes.map(scope=>scope.find(r=>r.category===category)?.supplierIds).filter(Boolean);
-    return {sku,category,supplierId:selected.get(sku),allowed:lists.length?lists[0].filter(id=>lists.every(ids=>ids.includes(id))):undefined};
+    return lists.length ? {sku,category,allowed:lists[0].filter(id=>lists.every(ids=>ids.includes(id)))} : {sku,category};
   }))]:[];
   return {args,sql:args.length?' AND NOT EXISTS ('+missingSkuOwnerSql+')':''};
 }
 async function missingSkuOwnerError(env,guard) {
   if(!guard.args.length)return '';
   const row=await env.DB.prepare(missingSkuOwnerSql+' LIMIT 1').bind(...guard.args).first();
-  if(row?.selected)return 'SKU '+row.sku+' 下单选择的供应商与当前可采购归属不一致，请核对品类、供应商授权和 SKU 绑定';
   if(row?.restricted)return 'SKU '+row.sku+' 的供应商不在该分销商可采购范围内';
   return row?'SKU '+row.sku+' 缺少供应商绑定，请管理员配置品类默认供应商或指定 SKU 供应商':'';
-}
-async function availableSkuSuppliers(env,guard) {
-  if(!guard.args.length)return new Map();
-  const rows=(await env.DB.prepare(`SELECT json_extract(p.value,'$.sku') AS sku,a.id AS supplierId,a.name AS supplierName,a.inventory_mode
-    FROM json_each(?) p JOIN supplier_accounts a ON ${permittedSkuOwnerSql} WHERE a.status='正常'`).bind(...guard.args).all()).results;
-  return new Map(rows.map(row=>[row.sku,row]));
 }
 async function buyerCatalogState(env,state,u) {
   const view=publicState(state,u);
   if(u.role!=='distributor'||!view.skus.length)return view;
   const guard=skuOwnerGuard(view.skus,buyerSupplierScopes(state,view.customers[0]));
-  const owners=await availableSkuSuppliers(env,guard);
-  view.skus=view.skus.filter(p=>owners.has(p.sku)).map(p=>{
-    const {supplierId,supplierName,inventory_mode}=owners.get(p.sku);
-    return {...p,supplierId,supplierName,...(inventory_mode==='external'?{inventoryMode:'external',availableQty:null}:{})};
-  });
+  const rows=(await env.DB.prepare(`SELECT json_extract(p.value,'$.sku') AS sku,a.inventory_mode FROM json_each(?) p
+    JOIN supplier_accounts a ON ${permittedSkuOwnerSql}`).bind(...guard.args).all()).results;
+  const modes=new Map(rows.map(p=>[p.sku,p.inventory_mode]));
+  view.skus=view.skus.filter(p=>modes.has(p.sku)).map(p=>modes.get(p.sku)==='external'?{...p,inventoryMode:'external',availableQty:null}:p);
   return view;
 }
 async function orderResponseState(env,state,u) {
@@ -1174,7 +1165,7 @@ async function applyDefaultSupplierRouting(env,state,lines,u,stamp) {
   const activeCategories = new Set((bindings.results || []).map(b => b.category));
   const categoryBySku = new Map(state.skus.map(s => [s.sku,s.category]));
   for (const line of lines) {
-    if (line.orderSupplierId || (activeBySku.get(line.sku) ?? activeCategories.has(categoryBySku.get(line.sku))))
+    if (activeBySku.get(line.sku) ?? activeCategories.has(categoryBySku.get(line.sku)))
       applyFulfillmentSource([line], 'external', '品类绑定供应商直发', u.username, stamp, 'supplier');
   }
 }
@@ -2161,8 +2152,6 @@ function normalizeIncomingOrder(raw, label) {
         .trim()
         .toUpperCase(),
       qty: Number(x?.qty),
-      ...(Object.hasOwn(x || {},'supplierId')?{supplierId:String(x.supplierId || '').trim()}:{}),
-      ...(x?.category!==undefined?{category:String(x.category)}:{}),
     }));
   return {
     label,
@@ -2275,14 +2264,6 @@ async function performOrderCollectionAction(env, u, action, body) {
       return { error: e.message, status: 422 };
     }
     if (!incoming.length) return { error: "没有可导入的订单", status: 422 };
-    const chosen=new Map();
-    for(const order of incoming)for(const item of order.items){
-      if(item.supplierId===undefined)continue;
-      if(!item.supplierId)return {error:'请选择供货供应商',status:422};
-      chosen.set(item.sku,item.supplierId);
-    }
-    const scopes=buyerSupplierScopes(state,customer);
-    const selectedOwners=await availableSkuSuppliers(env,skuOwnerGuard(state.skus.filter(s=>chosen.has(s.sku)),scopes,chosen));
     const refs = new Set(), orderProducts = [],
       created = [],
       stamp = new Date().toLocaleString("sv-SE", {
@@ -2323,8 +2304,6 @@ async function performOrderCollectionAction(env, u, action, body) {
           return { error: `SKU 不存在：${item.sku || "未填写"}`, status: 422 };
         if (!(customer.visibleCategories || []).includes(sku.category))
           return { error: `无权采购品类 ${sku.category}`, status: 403 };
-        if(item.supplierId && (!selectedOwners.has(item.sku) || (item.category!==undefined && item.category!==sku.category)))
-          return {error:`SKU ${item.sku} 与所选品类、供应商或当前授权不一致，请重新选择`,status:422};
         if (!Number.isInteger(item.qty) || item.qty <= 0)
           return {
             error: `${order.label} 的 SKU ${item.sku} 数量必须为正整数`,
@@ -2409,7 +2388,6 @@ async function performOrderCollectionAction(env, u, action, body) {
         state.orders.push({
           orderNo,
           creationRequestId: requestId,
-          ...(item.supplierId?{orderSupplierId:item.supplierId,orderSupplierName:selectedOwners.get(item.sku).supplierName}:{}),
           sourceHistoryId: sourceHistory?.id || null,
           referenceNo: order.referenceNo,
           date: order.date,
@@ -2475,7 +2453,7 @@ async function performOrderCollectionAction(env, u, action, body) {
     ].slice(0, 1000);
     const now=new Date().toISOString(),writer=u.username+':create:'+crypto.randomUUID();
     const guard=' WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)';
-    const ownership=skuOwnerGuard(orderProducts,scopes,chosen);
+    const ownership=skuOwnerGuard(orderProducts,buyerSupplierScopes(state,customer));
     const stored = {...state,orders:[...previous.orders,...newLines]};
     const statements=[env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?'+ownership.sql).bind(JSON.stringify(stored),now,writer,row.version,...ownership.args)];
     for(const entry of created){
@@ -2867,14 +2845,14 @@ async function performOrderAction(env, u, orderNo, action, body) {
         return { error: "操作费和物流费不能为负数", status: 422 };
       if (approved && expedited && !shippingFeeNote)
         return { error: "加急物流需要填写渠道或费用说明", status: 422 };
-      const defaultDirect = lines.some(x => x.orderSupplierId || x.fulfillmentMode === 'supplier' || (!x.fulfillmentMode && x.fulfillmentSourceReason === '品类绑定供应商直发'));
+      const defaultDirect = lines.some(x => x.fulfillmentMode === 'supplier' || (!x.fulfillmentMode && x.fulfillmentSourceReason === '品类绑定供应商直发'));
       const source = body.source || (defaultDirect ? 'supplier' : null);
       if(approved && source){
         try {
           let assignments = body.assignments;
           if (!body.source && !assignments) {
             const catalog = await supplierCatalog(env,state);
-            assignments = lines.map(x => ({sku:x.sku, supplierId:x.orderSupplierId || catalog.find(p => p.sku === x.sku)?.supplierId, origin:x.supplierPurchaseSnapshot?.origin || '国内发货'}));
+            assignments = lines.map(x => ({sku:x.sku, supplierId:catalog.find(p => p.sku === x.sku)?.supplierId, origin:x.supplierPurchaseSnapshot?.origin || '国内发货'}));
           }
           supplierPlan = await prepareSupplierRouting(env,state,lines,u,source,assignments);
         } catch(e) { return {error:e.message,status:409}; }
@@ -3340,7 +3318,6 @@ async function performOrderAction(env, u, orderNo, action, body) {
       );
       detail = JSON.stringify({amount,method,reference,voucher,note,totalPaid,remaining:orderMoney(expected-totalPaid)});
     } else if (action === "shipment") {
-      if(lines.some(x=>x.orderSupplierId))return {error:"该订单须由下单时选定的供应商登记发货",status:409};
       if(await env.DB.prepare("SELECT id FROM supplier_tasks WHERE order_no=? AND status!='已撤回' LIMIT 1").bind(orderNo).first())return {error:'请在供应商履约中跟进各供货方的发货记录',status:409};
       if (u.role !== "operations")
         return { error: "仅运营可以上传物流", status: 403 };
@@ -3655,7 +3632,7 @@ async function performRejectedOrderAction(env, u, orderNo, action, body) {
       timeZone: "Asia/Shanghai",
       hour12: false,
     });
-    const orderProducts=[], chosen=new Map();
+    const orderProducts=[];
     let detail, label;
     if (action === "delete_rejected") {
       state.orders = state.orders.filter((x) => x.orderNo !== orderNo);
@@ -3685,16 +3662,6 @@ async function performRejectedOrderAction(env, u, orderNo, action, body) {
       }
       const snapshot=state.channelProgram?.sales.find(s=>s.orderNo===orderNo);
       const replacement=[], newItems=[];
-      const lockNew=lines.some(x=>x.orderSupplierId);
-      for(const item of items){
-        const original=lines.find(x=>x.sku===item.sku);
-        const id=original?.orderSupplierId || item.supplierId;
-        if(original?.orderSupplierId && item.supplierId && item.supplierId!==original.orderSupplierId)
-          return {error:'同一 SKU 须保留下单时选择的供应商，请移除或更换商品',status:422};
-        if(!id && lockNew && !original)return {error:'请重新选择商品及其供应商',status:422};
-        if(id)chosen.set(item.sku,id);
-      }
-      const owners=await availableSkuSuppliers(env,skuOwnerGuard(state.skus.filter(s=>chosen.has(s.sku)),buyerSupplierScopes(state,customer),chosen));
       for(const item of items){
         const sku=state.skus.find(s=>s.sku===item.sku);
         if(!sku||!customer.visibleCategories?.includes(sku.category))return {error:'商品不可采购',status:422};
@@ -3705,17 +3672,9 @@ async function performRejectedOrderAction(env, u, orderNo, action, body) {
         const original = lines.find(x => x.sku === item.sku);
         const line = {...(original || o),sku:sku.sku,qty:item.qty,sourceCurrency:booked?.currency||sku.currency||'USD',sourceUnitPrice:unit,paymentDue:0};
         if (!original) {
-          delete line.orderSupplierId;
-          delete line.orderSupplierName;
           delete line.supplierPurchaseSnapshot;
           applyFulfillmentSource([line],'warehouse','更换商品后重新匹配发货来源',u.username,stamp);
           newItems.push(line);
-        }
-        if(chosen.has(item.sku)){
-          const owner=owners.get(item.sku);
-          if(!owner)return {error:'该 SKU 的供应商归属或授权已更新，请核对后重提',status:422};
-          line.orderSupplierId=owner.supplierId;
-          line.orderSupplierName=original?.orderSupplierName || owner.supplierName;
         }
         replacement.push(line);
       }
@@ -3791,7 +3750,7 @@ async function performRejectedOrderAction(env, u, orderNo, action, body) {
       action === "delete_rejected"
         ? JSON.stringify({ deleted: true })
         : orderEventSnapshot(lines[0]);
-    const ownership=skuOwnerGuard(orderProducts,buyerSupplierScopes(state,customer),chosen);
+    const ownership=skuOwnerGuard(orderProducts,buyerSupplierScopes(state,customer));
     const result = await env.DB.prepare(
       "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?"+ownership.sql,
     )
@@ -5025,14 +4984,6 @@ async function api(req, env, url, ctx) {
     if(scoped){
       if(body.changes?.some(c=>['channelProgram','channelTier','channelParents','channelAccounting'].includes(c.field)))
         return json({error:'请使用渠道业务入口'},403);
-      for(const change of body.changes || []){
-        if(change?.field!=='orders' || !Array.isArray(change.after))continue;
-        const prior=(oldState?.orders||[]).filter(o=>o.orderNo===change.key);
-        if(!prior.some(o=>o.orderSupplierId))continue;
-        const fields=['sku','qty','distributor','orderSupplierId','orderSupplierName','fulfillmentMode','fulfillmentSource'];
-        if(change.after.length!==prior.length || prior.some(o=>!change.after.some(line=>fields.every(k=>line?.[k]===o[k]))))
-          return json({error:'请通过独立订单操作修改已指定供应商的商品与发货安排'},403);
-      }
       if(oldState?.channelProgram && body.changes?.some(c=>c.field==='orders' && !channelOrderPatchAllowed(oldState,c,u)))
         return json({error:'渠道订单请由二级账号创建，审核和履约请使用订单操作'},403);
       if(body.changes?.some(c=>['warehouseIssues','supplierStockBooks','legacyWarehouseSupplierId'].includes(c.field)))
@@ -5078,7 +5029,6 @@ async function api(req, env, url, ctx) {
     }
     for(const o of next.orders||[]){const old=(oldState?.orders||[]).find(x=>x.orderNo===o.orderNo&&x.sku===o.sku);
       if(u.role==='distributor')for(const key of internalOrderCosts){if(old && Object.hasOwn(old,key))o[key]=old[key];else delete o[key];}
-      for(const key of ['orderSupplierId','orderSupplierName']){if(old?.[key]!==undefined)o[key]=old[key];else delete o[key];}
       if(!old)continue;
       for(const key of ['sourceCurrency','sourceUnitPrice','settlementCurrency','fxQuote','fxLockedAt','purchaseCostLocked','sourceHistoryId','creationRequestId']){if(old[key]!==undefined)o[key]=old[key];else delete o[key];}
       if(old.fxLockedAt)for(const key of ['salePrice','distributorPrice','priceSnapshot','purchasePriceSnapshot','purchasePriceSource','supplierPurchaseSnapshot','supplierShippingCostSnapshot'])o[key]=old[key];

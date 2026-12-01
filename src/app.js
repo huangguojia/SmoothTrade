@@ -2599,24 +2599,13 @@ function distributorSkuCatalog() {
   const p = distributorProfile();
   return db.skus.filter((s) => (p.visibleCategories || []).includes(s.category));
 }
-function singleSuppliers(category) {
-  const owners = new Map();
-  for (const s of distributorSkuCatalog())
-    if (s.category === category && s.supplierId) owners.set(s.supplierId, s.supplierName);
-  return [...owners].sort((a,b) => a[1].localeCompare(b[1]));
-}
-function singleSupplierOptions(owners) {
-  const prompt = owners.length ? '请选择供应商' : '暂无可采购供应商';
-  return (owners.length === 1 ? '' : `<option value="">${prompt}</option>`) +
-    owners.map(([id,name]) => `<option value="${esc(id)}" data-i18n-raw>${esc(name)}${owners.some(([other,label])=>other!==id && label===name)?' · '+esc(id):''}</option>`).join('');
-}
-function singleSkuResults(category, supplierId, query = "") {
+function singleSkuResults(category, query = "") {
   const p = distributorProfile(),
     q = query.trim().toLowerCase(),
     items = distributorSkuCatalog()
       .filter(
         (s) =>
-          s.category === category && s.supplierId === supplierId &&
+          s.category === category &&
           (!q ||
             s.sku.toLowerCase().includes(q) ||
             s.name.toLowerCase().includes(q)),
@@ -2634,15 +2623,9 @@ function singleSkuResults(category, supplierId, query = "") {
 function singleOrderItemRow() {
   const catalog = distributorSkuCatalog(),
     categories = [...new Set(catalog.map((s) => s.category))],
-    category = categories.length === 1 ? categories[0] : "",
-    owners = singleSuppliers(category),
-    supplierId = owners.length === 1 ? owners[0][0] : "",
+    category = categories[0] || "",
     index = ++singleOrderLineSequence;
-  return `<div class="single-order-item" data-order-line="${index}"><div class="single-line-head"><span>商品 ${index}</span><button type="button" class="remove-line" data-remove-order-line="${index}" title="删除该商品">删除</button></div>
-    <label class="single-category-field"><span>① 选择品类</span><select class="single-category">${categories.length===1?"":`<option value="">${categories.length?"请选择品类":"暂无可采购品类"}</option>`}${categories.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("")}</select></label>
-    <label class="single-supplier-field"><span>② 选择供应商</span><select class="single-supplier" ${category?"":"disabled"}>${category?singleSupplierOptions(owners):'<option value="">请先选择品类</option>'}</select></label>
-    <label class="single-sku-field"><span>③ 搜索并选择 SKU</span><div class="single-sku-search"><i>⌕</i><input class="single-sku" ${supplierId ? "" : "disabled"} placeholder="${supplierId ? "输入 SKU 编码或产品名称" : "请先选择供应商"}" autocomplete="off"><button type="button" class="clear-single-sku" title="清空">×</button></div><div class="single-sku-results">${singleSkuResults(category,supplierId)}</div><div class="single-sku-selected">尚未选择商品</div></label>
-    <label class="single-qty-field"><span>④ 数量</span><input class="single-qty" type="number" min="1" step="1" value="1"></label></div>`;
+  return `<div class="single-order-item" data-order-line="${index}"><div class="single-line-head"><span>商品 ${index}</span><button type="button" class="remove-line" data-remove-order-line="${index}" title="删除该商品">删除</button></div><label class="single-category-field"><span>① 选择品类</span><select class="single-category">${categories.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("")}</select></label><label class="single-sku-field"><span>② 搜索并选择 SKU</span><div class="single-sku-search"><i>⌕</i><input class="single-sku" placeholder="输入 SKU 编码或产品名称" autocomplete="off"><button type="button" class="clear-single-sku" title="清空">×</button></div><div class="single-sku-results">${singleSkuResults(category)}</div><div class="single-sku-selected">尚未选择商品</div></label><label class="single-qty-field"><span>③ 数量</span><input class="single-qty" type="number" min="1" step="1" value="1"></label></div>`;
 }
 function openSingleOrder(fromTrial = false, history = null) {
   const items = history ? history.payload.items.map(x=>[x.sku,x.qty]) : fromTrial ? Object.entries(profitTrial.items) : [];
@@ -2668,9 +2651,6 @@ function openSingleOrder(fromTrial = false, history = null) {
     [...container.children].forEach((line, index) => {
       const [sku, qty] = items[index], product = distributorSkuCatalog().find(s => s.sku === sku);
       line.querySelector(".single-category").value = product.category;
-      line.querySelector(".single-supplier").innerHTML=singleSupplierOptions(singleSuppliers(product.category));
-      line.querySelector(".single-supplier").value=product.supplierId;
-      updateSingleSkuPicker(line);
       pickSingleSku({dataset:{pickSingleSku:sku},closest:()=>line});
       line.querySelector(".single-qty").value = qty;
     });
@@ -2700,13 +2680,7 @@ function updateSingleSkuPicker(line) {
     selected = line.querySelector(".single-sku-selected");
   input.value = "";
   input.dataset.selectedSku = "";
-  const supplier = line.querySelector(".single-supplier");
-  supplier.disabled = !category;
-  const supplierId = supplier.value;
-  input.disabled = !supplierId;
-  input.placeholder = supplierId ? "输入 SKU 编码或产品名称" : "请先选择供应商";
-  results.innerHTML = singleSkuResults(category,supplierId);
-  updateSingleCategoryFees();
+  results.innerHTML = singleSkuResults(category);
   results.classList.remove("show");
   selected.className = "single-sku-selected";
   selected.textContent = "尚未选择商品";
@@ -2715,13 +2689,9 @@ function updateSingleSkuSearch(input) {
   const line = input.closest("[data-order-line]"),
     category = line.querySelector(".single-category").value,
     results = line.querySelector(".single-sku-results");
-  if (input.dataset.selectedSku && input.value.trim().toUpperCase() !== input.dataset.selectedSku) {
+  if (input.value.trim().toUpperCase() !== input.dataset.selectedSku)
     input.dataset.selectedSku = "";
-    const selected = line.querySelector(".single-sku-selected");
-    selected.className = "single-sku-selected";
-    selected.textContent = "尚未选择商品";
-  }
-  results.innerHTML = singleSkuResults(category, line.querySelector(".single-supplier").value, input.value);
+  results.innerHTML = singleSkuResults(category, input.value);
   results.classList.add("show");
 }
 function updateSingleSkuHint(input) {
@@ -2730,7 +2700,7 @@ function updateSingleSkuHint(input) {
 function pickSingleSku(button) {
   const line = button.closest("[data-order-line]"),
     sku = button.dataset.pickSingleSku,
-    item = distributorSkuCatalog().find((s) => s.sku === sku && s.category === line?.querySelector(".single-category").value && s.supplierId === line?.querySelector(".single-supplier").value),
+    item = distributorSkuCatalog().find((s) => s.sku === sku),
     input = line?.querySelector(".single-sku"),
     selected = line?.querySelector(".single-sku-selected");
   if (!line || !item || !input || !selected) return;
@@ -2740,8 +2710,6 @@ function pickSingleSku(button) {
   line.querySelector(".single-sku-results").classList.remove("show");
   selected.className = "single-sku-selected active";
   selected.innerHTML = `<span><strong>${esc(item.sku)}</strong><small>${esc(item.name)}</small></span><b>${money(effectivePrice(distributorProfile().name, item.sku), item.currency)}</b>`;
-  updateSingleCategoryFees();
-  updateSingleOrderSummary();
 }
 let singleOrderProofFiles=[];
 function singleOrderProofPicker(){
@@ -2798,23 +2766,21 @@ async function submitSingleOrder() {
     ...byId("single-order-items").querySelectorAll("[data-order-line]"),
   ].map((el) => ({
     category: el.querySelector(".single-category").value,
-    supplierId: el.querySelector(".single-supplier").value,
-    sku: el.querySelector(".single-sku").dataset.selectedSku || "",
+    sku: el.querySelector(".single-sku").value.trim().toUpperCase(),
     qty: +el.querySelector(".single-qty").value || 0,
   }));
   if (!rows.length || rows.some((x) => !Number.isInteger(x.qty) || x.qty < 1))
     return toast("请至少添加一个有效 SKU");
-  if (rows.some(x=>!x.supplierId)) return toast("请为每项商品选择供应商");
   const catalog = distributorSkuCatalog();
   if (
     rows.some(
       (x) =>
         !catalog.some(
-          (s) => s.category === x.category && s.supplierId === x.supplierId && s.sku.toUpperCase() === x.sku,
+          (s) => s.category === x.category && s.sku.toUpperCase() === x.sku,
         ),
     )
   )
-    return toast("请选择当前品类和供应商下的有效 SKU");
+    return toast("请选择当前品类下的有效 SKU");
   if (new Set(rows.map((x) => x.sku)).size !== rows.length)
     return toast("同一订单不能重复添加相同 SKU");
   if (!byId("single-order-type").value) return toast("请明确选择订单类型");
@@ -2867,7 +2833,7 @@ async function submitSingleOrder() {
       cod,
       collectionMethod: cod ? method : "",
       collectionAmount: cod ? collectionAmount : 0,
-      items: rows,
+      items: rows.map(({ sku, qty }) => ({ sku, qty })),
     },
   });
   if (!result) {
@@ -3090,7 +3056,7 @@ function openRejectedOrderEditor(orderNo) {
   showDrawer(
     "EDIT ORDER",
     `修改被驳回订单 · ${orderNo}`,
-    `<div class="validation-alert">驳回原因：${esc(o.reviewNote || "请根据运营要求修改")}</div><div class="drawer-section"><h4>收件人信息</h4><label>收件人<input id="edit-order-recipient" value="${esc(o.recipientName || "")}"></label><label>地址-1<input id="edit-order-address1" value="${esc(o.address1 || "")}"></label><label>地址-2<input id="edit-order-address2" value="${esc(o.address2 || "")}"></label><div class="address-grid"><label>城市<input id="edit-order-city" value="${esc(o.city || "")}"></label><label>省/州<input id="edit-order-state" value="${esc(o.state || "")}"></label><label>邮编<input id="edit-order-postal" value="${esc(o.postalCode || "")}"></label></div><label>国家/地区<input id="edit-order-country" value="${esc(o.country || "United States")}"></label></div><div class="drawer-section"><h4>商品明细</h4><p>可更换、添加或移除 SKU。重提后按当前分销价和品类费用重新审核。</p><datalist id="rejected-skus">${distributorSkuCatalog().map(s=>`<option value="${esc(s.sku)}">${esc(s.name)} · ${esc(s.supplierName)}</option>`).join('')}</datalist><div id="rejected-items">${lines.map(x=>rejectedItemRow(x.sku,x.qty)).join('')}</div><button type="button" data-add-rejected>＋ 添加 SKU</button></div><div class="drawer-section"><h4>代收信息</h4><label class="check-row"><input id="edit-order-cod" type="checkbox" ${o.cod ? "checked" : ""}><span>该订单由公司代收货款</span></label><div class="payment-amounts"><label>代收方式<select id="edit-order-method">${(distributorProfile().allowedCollectionMethods || []).map((x) => `<option ${x === o.collectionMethod ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label><label>代收金额<input id="edit-order-collection" type="number" min="0" step="0.01" value="${Number(o.collectionAmount || 0)}"></label></div></div><div class="drawer-actions"><button class="reject" data-delete-rejected-order="${esc(orderNo)}">删除订单</button><button class="approve" data-save-rejected-order="${esc(orderNo)}">重新提交审核</button></div>`,
+    `<div class="validation-alert">驳回原因：${esc(o.reviewNote || "请根据运营要求修改")}</div><div class="drawer-section"><h4>收件人信息</h4><label>收件人<input id="edit-order-recipient" value="${esc(o.recipientName || "")}"></label><label>地址-1<input id="edit-order-address1" value="${esc(o.address1 || "")}"></label><label>地址-2<input id="edit-order-address2" value="${esc(o.address2 || "")}"></label><div class="address-grid"><label>城市<input id="edit-order-city" value="${esc(o.city || "")}"></label><label>省/州<input id="edit-order-state" value="${esc(o.state || "")}"></label><label>邮编<input id="edit-order-postal" value="${esc(o.postalCode || "")}"></label></div><label>国家/地区<input id="edit-order-country" value="${esc(o.country || "United States")}"></label></div><div class="drawer-section"><h4>商品明细</h4><p>可更换、添加或移除 SKU。重提后按当前分销价和品类费用重新审核。</p><datalist id="rejected-skus">${distributorSkuCatalog().map(s=>`<option value="${esc(s.sku)}">${esc(s.name)}</option>`).join('')}</datalist><div id="rejected-items">${lines.map(x=>rejectedItemRow(x.sku,x.qty)).join('')}</div><button type="button" data-add-rejected>＋ 添加 SKU</button></div><div class="drawer-section"><h4>代收信息</h4><label class="check-row"><input id="edit-order-cod" type="checkbox" ${o.cod ? "checked" : ""}><span>该订单由公司代收货款</span></label><div class="payment-amounts"><label>代收方式<select id="edit-order-method">${(distributorProfile().allowedCollectionMethods || []).map((x) => `<option ${x === o.collectionMethod ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label><label>代收金额<input id="edit-order-collection" type="number" min="0" step="0.01" value="${Number(o.collectionAmount || 0)}"></label></div></div><div class="drawer-actions"><button class="reject" data-delete-rejected-order="${esc(orderNo)}">删除订单</button><button class="approve" data-save-rejected-order="${esc(orderNo)}">重新提交审核</button></div>`,
   );
 }
 async function saveRejectedOrder(orderNo) {
@@ -3114,12 +3080,8 @@ async function saveRejectedOrder(orderNo) {
     return toast("订单状态已变化，请刷新");
   if (Object.values(required).some((v) => !v))
     return toast("请填写完整收件人信息");
-  const catalog=distributorSkuCatalog(), hasSupplierChoice=lines.some(x=>x.orderSupplierId);
-  const items=[...document.querySelectorAll('#rejected-items .rejected-item')].map(el=>{
-    const sku=el.querySelector('[list]').value.trim();
-    return {sku,qty:Number(el.querySelector('[type=number]').value),...(hasSupplierChoice?{supplierId:catalog.find(s=>s.sku===sku)?.supplierId}:{})};
-  });
-  if(!items.length||items.some(x=>!catalog.some(s=>s.sku===x.sku)||!Number.isSafeInteger(x.qty)||x.qty<1))return toast('请至少选择一项可采购 SKU，并填写正整数数量');
+  const items=[...document.querySelectorAll('#rejected-items .rejected-item')].map(el=>({sku:el.querySelector('[list]').value.trim(),qty:Number(el.querySelector('[type=number]').value)}));
+  if(!items.length||items.some(x=>!distributorSkuCatalog().some(s=>s.sku===x.sku)||!Number.isSafeInteger(x.qty)||x.qty<1))return toast('请至少选择一项可采购 SKU，并填写正整数数量');
   if(new Set(items.map(x=>x.sku)).size!==items.length)return toast('同一 SKU 请合并数量');
   if (cod) {
     const error = codRequestError(distributorProfile(), amount, method);
@@ -6695,12 +6657,8 @@ byId("workspace-content").addEventListener("change", async (e) => {
   }
 });
 byId("action-drawer").addEventListener("change", (e) => {
-  if (e.target.matches(".single-category, .single-supplier")) {
-    const line=e.target.closest("[data-order-line]");
-    if(e.target.matches(".single-category"))
-      line.querySelector(".single-supplier").innerHTML=e.target.value?singleSupplierOptions(singleSuppliers(e.target.value)):'<option value="">请先选择品类</option>';
-    return updateSingleSkuPicker(line);
-  }
+  if (e.target.classList.contains("single-category"))
+    return updateSingleSkuPicker(e.target.closest("[data-order-line]"));
   if (e.target.classList.contains("single-sku")) {
     e.target.value = e.target.value.trim().toUpperCase();
     return;
@@ -6794,7 +6752,6 @@ byId("action-drawer").addEventListener("pointerdown", (e) => {
 byId("action-drawer").addEventListener("click", (e) => {
   const option = e.target.closest("[data-pick-single-sku]");
   if (option) return pickSingleSku(option);
-  if (e.target.matches(".single-sku")) return updateSingleSkuSearch(e.target);
   const clear = e.target.closest(".clear-single-sku");
   if (clear) {
     const line = clear.closest("[data-order-line]");
@@ -7308,7 +7265,7 @@ function openOrderDetail(orderNo) {
         const product = db.skus.find((s) => s.sku === x.sku),
           search = esc(`${x.sku} ${product?.name || ""}`.toLowerCase()),
           price = Number(x.distributorPrice ?? x.salePrice);
-        return `<div class="purchase-detail-row" data-order-sku-row="${search}"><span><strong>${esc(x.sku)}</strong><small>${esc(product?.name || "未设置产品名称")}</small>${x.orderSupplierId?`<small>下单供应商：${esc(x.orderSupplierName)}</small>`:""}${x.fulfillmentSource==="external"&&x.trackingNo?`<small>${esc(x.carrier||"")} · ${esc(x.trackingNo)}</small>`:""}</span><span>${x.fxPending?money(x.sourceUnitPrice,x.sourceCurrency):money(price)}</span><span><b>${x.qty}</b>${currentRole === "operations" ? `<small>可用 ${Number(inventory()[x.sku]?.available || 0)}</small>` : ""}</span><span><strong>${x.fxPending?"美元待核算":money(price * x.qty)}</strong></span></div>`;
+        return `<div class="purchase-detail-row" data-order-sku-row="${search}"><span><strong>${esc(x.sku)}</strong><small>${esc(product?.name || "未设置产品名称")}</small>${x.fulfillmentSource==="external"&&x.trackingNo?`<small>${esc(x.carrier||"")} · ${esc(x.trackingNo)}</small>`:""}</span><span>${x.fxPending?money(x.sourceUnitPrice,x.sourceCurrency):money(price)}</span><span><b>${x.qty}</b>${currentRole === "operations" ? `<small>可用 ${Number(inventory()[x.sku]?.available || 0)}</small>` : ""}</span><span><strong>${x.fxPending?"美元待核算":money(price * x.qty)}</strong></span></div>`;
       })
       .join(
         "",
@@ -7791,7 +7748,7 @@ async function saveCategoryFees(button){
 document.addEventListener('click',e=>{const edit=e.target.closest('[data-edit-category-fees]'),save=e.target.closest('[data-save-category-fees]');if(edit)editCategoryFees(edit.dataset.editCategoryFees);if(save)saveCategoryFees(save);});
 function updateSingleCategoryFees(){
   const el=byId('single-category-fee');if(!el)return;
-  const items=[...document.querySelectorAll('#single-order-items .single-sku')].map(e=>e.dataset.selectedSku).filter(Boolean);
+  const items=[...document.querySelectorAll('#single-order-items .single-sku')].map(e=>e.value.trim()).filter(Boolean);
   if(!items.length){el.textContent='选择 SKU 后计算';return;}
   const f=orderCategoryFees(db,distributorProfile(),items);el.textContent=`操作费 ${money(f.operation)} + 物流费 ${money(f.logistics)}`;
 }
@@ -7845,11 +7802,11 @@ function updateSinglePaymentFields(){
 }
 function singleOrderSummaryText(){
  const type=byId('single-order-type')?.value;if(!type)return '请选择订单类型后核对金额';
- const items=[...document.querySelectorAll('#single-order-items .single-order-item')].map(el=>({supplier:el.querySelector('.single-supplier').selectedOptions[0]?.textContent,sku:el.querySelector('.single-sku').dataset.selectedSku,qty:Number(el.querySelector('.single-qty').value)})).filter(x=>x.sku);
+ const items=[...document.querySelectorAll('#single-order-items .single-order-item')].map(el=>({sku:el.querySelector('.single-sku').value.trim(),qty:Number(el.querySelector('.single-qty').value)})).filter(x=>x.sku);
  const p=distributorProfile(),fees=orderCategoryFees(db,p,items);let products=0,valid=true;
  for(const x of items){const sku=db.skus.find(s=>s.sku===x.sku);if(!sku){valid=false;continue;}const rate=sku.currency==='CNY'?(validLatestFx()?latestFx.rate:0):1;if(!rate){valid=false;continue;}products+=effectivePrice(p.name,x.sku)*x.qty/rate;}
  const cod=type==='cod',amount=Number(byId('single-collection-amount').value),method=byId('single-collection-method').value,preset=collectionMethods[method]||{},fee=roundMoney(amount*Number(preset.rate||0)/100+Number(preset.fixed||0)),total=roundMoney(products+fees.operation+fees.logistics),net=roundMoney(amount-fee-total);
- return [cod?'订单类型：公司代收客户货款':'订单类型：非代收 · 分销商自行收款',...items.map(x=>`供货：${x.supplier} · ${x.sku} × ${x.qty}`),valid?`预计采购费用：${money(total)}（商品 ${money(products)} + 操作 ${money(fees.operation)} + 物流 ${money(fees.logistics)}）`:'预计采购费用：汇率或商品待核对',...(cod?[`代收方式：${method}；代收金额：${money(amount)}；手续费：${money(fee)}`,valid?`${net>=0?'预计待返':'预计资金缺口'}：${money(Math.abs(net))}`:'待返金额待核对']:[]),`凭证：${singleOrderProofFiles.length} 份；填报实际金额：${money(Number(byId('single-paid').value||0))}`,'预计金额以运营审核锁定为准；上传凭证不代表到账已确认。'].join('\n');
+ return [cod?'订单类型：公司代收客户货款':'订单类型：非代收 · 分销商自行收款',valid?`预计采购费用：${money(total)}（商品 ${money(products)} + 操作 ${money(fees.operation)} + 物流 ${money(fees.logistics)}）`:'预计采购费用：汇率或商品待核对',...(cod?[`代收方式：${method}；代收金额：${money(amount)}；手续费：${money(fee)}`,valid?`${net>=0?'预计待返':'预计资金缺口'}：${money(Math.abs(net))}`:'待返金额待核对']:[]),`凭证：${singleOrderProofFiles.length} 份；填报实际金额：${money(Number(byId('single-paid').value||0))}`,'预计金额以运营审核锁定为准；上传凭证不代表到账已确认。'].join('\n');
 }
 function updateSingleOrderSummary(){const el=byId('single-order-summary');if(el)el.textContent=singleOrderSummaryText();}
 document.addEventListener('input',updateSingleOrderSummary);

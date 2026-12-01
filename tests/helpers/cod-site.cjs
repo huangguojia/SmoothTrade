@@ -45,6 +45,6 @@ async function setupCodSite(origin,password) {
     const r=await report(no);
     assert.deepEqual([r.settled,r.remaining],[settled,remaining],no);
   }
-  return {admin,warehouse,ops,buyer,finance,sku,date,stock,endpoint,action,read,report,reconcile,ship,available,create,submit,amounts};
+  return {ops,buyer,finance,sku,date,stock,endpoint,action,read,report,reconcile,ship,available,create,submit,amounts};
 }
 module.exports={setupCodSite};
