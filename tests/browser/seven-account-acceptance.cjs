@@ -70,8 +70,7 @@ async function purchase(b,reference,bank,items,amount){
 async function reviewOrder(ops,no,vendors,amount,bank){
   await go(ops,'订单管理');await ops.locator('[data-review-order-open="'+no+'"]').click();
   check('运营核对随单付款',[await ops.locator('#combined-paid').inputValue().then(Number),await ops.locator('#combined-reference').inputValue()],[amount,bank]);
-  await ops.locator('[data-routing-mode]').selectOption('supplier');
-  for(const v of vendors)await ops.locator('[data-routing-sku="'+v.sku+'"]').selectOption(v.id);
+  for(const v of vendors)assert.equal(await ops.locator('[data-routing-sku="'+v.sku+'"]').inputValue(),v.id);
   check('运营费用',[Number(await ops.locator('#review-operation-fee').inputValue()),Number(await ops.locator('#review-logistics-fee').inputValue())],[3,0]);
   await ops.locator('#combined-decision').selectOption('confirm');
   await write(ops,ops.locator('[data-review-order][data-decision=approve]'),'/review_order');

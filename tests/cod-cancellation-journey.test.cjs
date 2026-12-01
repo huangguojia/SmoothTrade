@@ -53,7 +53,7 @@ async function journey(origin,password,root) {
   const cancelled=await read(full);
   assert.deepEqual([cancelled.cancellationRefundAmount,cancelled.cancellationFunding.cash,cancelled.cancellationRestoredBalance],[10,10,6.5]);
   assert.deepEqual(cancelled.cancellationFunding.allocations,[{orderNo:source,shortfall:true,amount:6.5}]);
-  assert.deepEqual([(await read(source)).refundAmount,(await read(source)).settlementStatus,await available()],[6.5,'待返款',stockBefore+1]);
+  assert.deepEqual([(await read(source)).refundAmount,(await read(source)).settlementStatus,await available()],[6.5,'待返款',stockBefore]);
   assert.equal((await report(full)).eligible,false);await reconcile(full,409);await finalReview(full,409);
   await action(full,'finance_cancel_reconcile',{},403);
   await refund(full,10,'OFFSET-OUT');await Promise.all([finalReview(full),finalReview(full)]);

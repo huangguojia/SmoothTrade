@@ -130,23 +130,22 @@ function operationsFulfillmentRows(state,user,ordersByNo,tasks,legacyOwnerName){
   for(const line of lines){
    if(covered.get(orderNo)?.has(line.sku))continue;
    const direct=line.fulfillmentMode==='supplier'||(!line.fulfillmentMode && ['品类绑定供应商直发','供应商直接发货'].includes(line.fulfillmentSourceReason));
-   if(!direct && (line.fulfillmentMode==='external'||line.fulfillmentSource==='external'))continue;
-   if(!line.fulfillmentStatus && !direct && !line.trackingNo)continue;
-   const route=direct?'unassigned':'legacy',status=line.fulfillmentStatus;
-   const progress=stopStatus(lines) || (status==='已签收'?'已签收':status==='已发货'||line.trackingNo?'已发货':
-    direct?'待分配':status==='待采购'?'待补货':status==='已锁库'||status==='待发货'?'待发货':status==='待锁库'?'待放行':status||'待放行');
+   const status=line.fulfillmentStatus,stopped=stopStatus(lines);
+   const historical=Boolean(stopped || line.trackingNo || line.shippedAt || ['已发货','已签收'].includes(status));
+   if(historical && !direct && (line.fulfillmentMode==='external'||line.fulfillmentSource==='external'))continue;
+   const route=historical && !direct?'legacy':'unassigned';
+   const progress=stopped || (status==='已签收'?'已签收':status==='已发货'||line.trackingNo?'已发货':line.orderReviewStatus==='待运营审核'?'待运营审核':'待分配');
    const key=JSON.stringify([route,progress,line.carrier||'',line.trackingNo||'']);
    let row=groups.get(key);
    if(!row){
-    row={orderNo,referenceNo:line.referenceNo||'',date:line.date||'',supplierId:direct?'':legacyId,
-     supplierName:direct?'供应商未登记':legacyOwnerName||'原本仓（归属待确认）',taskId:null,route,items:[],progress,
+    row={orderNo,referenceNo:line.referenceNo||'',date:line.date||'',supplierId:route==='unassigned'?'':legacyId,
+     supplierName:route==='unassigned'?'待分配履约供应商':legacyOwnerName||'原本仓（归属待确认）',taskId:null,route,items:[],progress,
      shortages:[],exception:'',note:'',carrier:line.carrier||'',trackingNo:line.trackingNo||''};
     groups.set(key,row);
    }
    row.items.push({sku:line.sku,qty:line.qty});
   }
   for(const row of groups.values()){
-   if(row.route==='legacy'&&row.progress==='待补货')row.shortages=shortages(legacyId,row.items);
    rows.push(row);
   }
  }
@@ -255,20 +254,19 @@ async function suppliersApi(req,env,u,url){
   return json(result);
  }
  if(path==='/api/supplier-tasks/dispatch'&&method==='POST'){
-  if(!['admin','operations'].includes(u.role))return json({error:'仅运营或管理员可分配任务'},403);
+  if(u.role!=='operations')return json({error:'仅运营可分配任务'},403);
   const b=await req.json(),lines=linesFor(String(b.orderNo||''));
   if(!lines.length||!supplierScope(u,state,lines))return json({error:'订单不存在或无权操作'},404);
   if(supplierBlocked(lines)||lines.some(x=>['已发货','已签收'].includes(x.fulfillmentStatus)))return json({error:'仅审核和付款通过、未发货且未申请取消的订单可派单'},409);
   if(await env.DB.prepare("SELECT id FROM supplier_tasks WHERE order_no=? AND status!='已撤回' LIMIT 1").bind(lines[0].orderNo).first())return json({error:'该订单已分配，请勿重复派单'},409);
-  const bindings=await supplierCatalog(env,state),groups=new Map();
-  const permission=supplierDispatchScope(state,lines), denied=await missingSkuOwnerError(env,permission);
-  if(denied)return json({error:denied},422);
-  for(const x of lines){const category=state.skus.find(s=>s.sku===x.sku)?.category,id=bindings.find(c=>c.sku===x.sku&&c.supplierStatus==='正常')?.supplierId;if(!id)return json({error:`品类 ${category||x.sku} 尚未绑定正常供应商`},422);if(!groups.has(id))groups.set(id,[]);groups.get(id).push(x);}
-  applyFulfillmentSource(lines,'external','供应商直接发货',u.username,stamp,'supplier');
-  const writer=u.username+':supplier:'+crypto.randomUUID(),guard='EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)',args=[row.version+1,writer];
-  const changes=[env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?'+permission.sql).bind(JSON.stringify(state),stamp,writer,row.version,...permission.args)];
-  for(const [id,items] of groups){const taskId=crypto.randomUUID();changes.push(env.DB.prepare('INSERT INTO supplier_tasks(id,order_no,supplier_id,payload,created_at,updated_at) SELECT ?,?,?,?,?,? WHERE '+guard).bind(taskId,lines[0].orderNo,id,JSON.stringify(supplierPublicPayload(state,items)),stamp,stamp,...args),supplierEvent(env,u,taskId,'分配直发任务','按品类分派，发货时扣减承担履约的供应商库存',stamp,guard,args));}
-  const result=await env.DB.batch(changes);return result[0].meta.changes?json({ok:true,count:groups.size}):json({error:'订单已更新，请刷新重试'},409);
+  const before=orderEventSnapshot(lines[0]);
+  let plan;
+  try{plan=await prepareSupplierRouting(env,state,lines,u,'supplier',b.assignments);}
+  catch(error){return json({error:error.message},409);}
+  applyDefaultSupplierRouting(lines,u,stamp);
+  try{await applySupplierPurchaseCosts(env,lines);}catch(error){return json({error:error.message},503);}
+  const saved=await commitSupplierRouting(env,row,state,lines,u,plan,before,'按 SKU 归属供应商补派');
+  return saved?json({ok:true,count:plan.groups.size}):json({error:'订单已更新，请刷新重试'},409);
  }
  if(/^\/api\/supplier-tasks\/[^/]+\/events$/.test(path)&&method==='GET'){
   const id=path.split('/')[3],t=await env.DB.prepare('SELECT * FROM supplier_tasks WHERE id=?').bind(id).first();if(!t||(u.role==='supplier'?(t.supplier_id!==u.supplierId||['待放行','已撤回'].includes(t.status)):!supplierScope(u,state,linesFor(t.order_no))))return json({error:'任务不存在或无权操作'},404);
@@ -345,28 +343,46 @@ async function suppliersApi(req,env,u,url){
 // Planning is committed with order review; tasks stay private until financial release.
 async function prepareSupplierRouting(env,state,lines,u,mode,assignments){
  if(u.role!=='operations')throw Error('仅运营可安排订单发货来源');
- if(!['warehouse','external','supplier'].includes(mode))throw Error('请选择有效发货来源');
- if(!lines.length||lines.some(x=>(x.fulfillmentStatus==='已取消'||(mode==='supplier'&&['已发货','已签收'].includes(x.fulfillmentStatus)))||['待运营审核','待退款','已取消','已退款'].includes(x.cancellationStatus)))throw Error('当前订单不可调整发货安排');
+ if(mode!=='supplier')throw Error('订单统一由供应商履约，请刷新后核对 SKU 归属和发货地点');
+ if(!lines.length||lines.some(x=>(x.fulfillmentStatus==='已取消'||x.trackingNo||x.shippedAt||['已发货','已签收'].includes(x.fulfillmentStatus))||['待运营审核','待退款','已取消','已退款'].includes(x.cancellationStatus)))throw Error('当前订单不可调整发货安排');
  const tasks=(await env.DB.prepare('SELECT * FROM supplier_tasks WHERE order_no=?').bind(lines[0].orderNo).all()).results||[];
  if(tasks.some(t=>!['待放行','待接单','已撤回'].includes(t.status)))throw Error('供应商已接单，请先在供应商履约中撤回整单任务，再修改分配');
  if(await env.DB.prepare('SELECT p.task_id FROM supplier_bill_payments p JOIN supplier_tasks t ON t.id=p.task_id WHERE t.order_no=? LIMIT 1').bind(lines[0].orderNo).first())throw Error('订单已登记供应商付款，不能直接重新分配');
  const groups=new Map(),priceRows=[],shippingRows=[];
- const permission=mode==='supplier'?supplierDispatchScope(state,lines):{sql:'',args:[]};
- if(mode==='supplier'){
-  const denied=await missingSkuOwnerError(env,permission);
-  if(denied)throw Error(denied);
-  const providers=await supplierCatalog(env,state),prices=(await env.DB.prepare('SELECT * FROM supplier_purchase_prices').all()).results||[],shipping=(await env.DB.prepare('SELECT * FROM supplier_shipping_rates').all()).results||[];
-  if(!Array.isArray(assignments)||assignments.length!==lines.length||new Set(assignments.map(a=>a.sku)).size!==lines.length)throw Error('请为每个 SKU 确认供应商');
-  for(const x of lines){const category=state.skus.find(s=>s.sku===x.sku)?.category,a=assignments.find(a=>a.sku===x.sku);if(!a||!providers.some(p=>p.sku===x.sku&&p.supplierId===a.supplierId&&p.supplierStatus==='正常'))throw Error(`SKU ${x.sku} 的供应商未启用或未获该品类授权`);const origin=a.origin||'国内发货',price=prices.find(p=>p.supplier_id===a.supplierId&&p.sku===x.sku&&p.origin===origin);if(!price)throw Error(`SKU ${x.sku} 的${origin}采购价未设置，请先维护价格`);const freight=shipping.find(r=>r.supplier_id===a.supplierId&&r.origin===origin);if(!freight)throw Error(`该供应商的${origin}运费未设置，请联系管理员在供应商管理中配置`);if(freight.currency!==price.currency)throw Error('采购单价与供应商运费须使用同一币种');if(!shippingRows.some(r=>r.supplier_id===freight.supplier_id&&r.origin===freight.origin))shippingRows.push(freight);priceRows.push(price);x.supplierPurchaseSnapshot={supplierId:a.supplierId,origin,currency:price.currency,unitCents:price.unit_cents,priceVersion:price.version,shipping:{cents:freight.shipping_cents,currency:freight.currency,version:freight.version}};if(!groups.has(a.supplierId))groups.set(a.supplierId,[]);groups.get(a.supplierId).push(x);}
+ const permission=supplierDispatchScope(state,lines),denied=await missingSkuOwnerError(env,permission);
+ if(denied)throw Error(denied);
+ const [providers,priceResult,shippingResult]=await Promise.all([supplierCatalog(env,state),
+   env.DB.prepare('SELECT * FROM supplier_purchase_prices').all(),env.DB.prepare('SELECT * FROM supplier_shipping_rates').all()]);
+ const owners=new Map(providers.map(p=>[p.sku,p]));
+ if(assignments!==undefined && (!Array.isArray(assignments)||assignments.length!==lines.length||
+    new Set(assignments.map(a=>a?.sku)).size!==lines.length))throw Error('请为每个 SKU 确认供应商');
+ for(const x of lines){
+   const owner=owners.get(x.sku),a=assignments?.find(item=>item?.sku===x.sku);
+   if(!owner?.supplierId||owner.supplierStatus!=='正常')throw Error(`SKU ${x.sku} 缺少有效的履约供应商，请管理员核对归属`);
+   if(assignments && a?.supplierId!==owner.supplierId)throw Error(`SKU ${x.sku} 的供应商归属已变化，请刷新后核对`);
+   const supplierId=owner.supplierId,origin=a?.origin || x.supplierPurchaseSnapshot?.origin || '国内发货';
+   const price=priceResult.results.find(r=>r.supplier_id===supplierId && r.sku===x.sku && r.origin===origin);
+   if(!price)throw Error(`SKU ${x.sku} 的${origin}采购价未设置，请先维护价格`);
+   const freight=shippingResult.results.find(r=>r.supplier_id===supplierId && r.origin===origin);
+   if(!freight)throw Error(`${owner.supplierName}的${origin}运费未设置，请联系管理员在供应商管理中配置`);
+   if(freight.currency!==price.currency)throw Error('采购单价与供应商运费须使用同一币种');
+   if(!shippingRows.includes(freight))shippingRows.push(freight);
+   priceRows.push({...price,category:owner.category});
+   x.supplierPurchaseSnapshot={supplierId,origin,currency:price.currency,unitCents:price.unit_cents,priceVersion:price.version,
+     shipping:{cents:freight.shipping_cents,currency:freight.currency,version:freight.version}};
+   if(!groups.has(supplierId))groups.set(supplierId,[]);
+   groups.get(supplierId).push(x);
  }
  for(const group of groups.values())if(new Set(group.map(x=>x.supplierPurchaseSnapshot.currency)).size>1||new Set(group.map(x=>x.supplierPurchaseSnapshot.origin)).size>1)throw Error('同一供应商的单笔订单须使用同一发货地点与币种');
  return {orderNo:lines[0].orderNo,tasks,groups,mode,priceRows,shippingRows,permission};
 }
 function supplierRoutingGuard(plan){
  if(!plan)return {sql:'',args:[]};
+ const ownerSql=(plan.priceRows||[]).map(()=> " AND EXISTS(SELECT 1 FROM supplier_accounts a WHERE a.id=? AND a.status='正常' AND a.id=COALESCE((SELECT supplier_id FROM supplier_sku_bindings WHERE sku=?),(SELECT supplier_id FROM supplier_categories WHERE category=?)))").join('');
+ const ownerArgs=(plan.priceRows||[]).flatMap(p=>[p.supplier_id,p.sku,p.category]);
  const priceSql=(plan.priceRows||[]).map(()=> ' AND EXISTS(SELECT 1 FROM supplier_purchase_prices WHERE supplier_id=? AND sku=? AND origin=? AND version=?)').join(''),priceArgs=(plan.priceRows||[]).flatMap(p=>[p.supplier_id,p.sku,p.origin,p.version]);
  const freightSql=(plan.shippingRows||[]).map(()=> ' AND EXISTS(SELECT 1 FROM supplier_shipping_rates WHERE supplier_id=? AND origin=? AND version=?)').join(''),freightArgs=(plan.shippingRows||[]).flatMap(p=>[p.supplier_id,p.origin,p.version]);
- return {sql:(plan.permission?.sql||'')+priceSql+freightSql+' AND NOT EXISTS(SELECT 1 FROM supplier_bill_payments p JOIN supplier_tasks t ON t.id=p.task_id WHERE t.order_no=?) AND (SELECT COUNT(*) FROM supplier_tasks WHERE order_no=?)=?'+plan.tasks.map(()=> ' AND EXISTS(SELECT 1 FROM supplier_tasks WHERE id=? AND version=?)').join(''),args:[...(plan.permission?.args||[]),...priceArgs,...freightArgs,plan.orderNo,plan.orderNo,plan.tasks.length,...plan.tasks.flatMap(t=>[t.id,t.version])]};
+ return {sql:(plan.permission?.sql||'')+ownerSql+priceSql+freightSql+' AND NOT EXISTS(SELECT 1 FROM supplier_bill_payments p JOIN supplier_tasks t ON t.id=p.task_id WHERE t.order_no=?) AND (SELECT COUNT(*) FROM supplier_tasks WHERE order_no=?)=?'+plan.tasks.map(()=> ' AND EXISTS(SELECT 1 FROM supplier_tasks WHERE id=? AND version=?)').join(''),args:[...(plan.permission?.args||[]),...ownerArgs,...priceArgs,...freightArgs,plan.orderNo,plan.orderNo,plan.tasks.length,...plan.tasks.flatMap(t=>[t.id,t.version])]};
 }
 function supplierRoutingWrites(env,plan,state,u,stamp,version,writer){
  if(!plan)return [];
@@ -403,9 +419,7 @@ async function supplierCatalogApi(req,env,u,url,state){
   const costs=self?new Map((await env.DB.prepare('SELECT sku,unit_cents / 100.0 AS unitPrice,currency,version FROM supplier_reference_costs WHERE supplier_id=?').bind(u.supplierId).all()).results.map(({sku,...cost})=>[sku,cost])):null;
   const inventoryBySupplier=new Map();
   const products=rows.map(s=>{
-   if(s.supplierId && s.inventoryMode!=='external' && !inventoryBySupplier.has(s.supplierId))
-    inventoryBySupplier.set(s.supplierId,serverInventory(supplierStockView(state,s.supplierId,[])));
-   const availableQty=s.supplierId && s.inventoryMode!=='external'?(inventoryBySupplier.get(s.supplierId)[s.sku]?.available??0):null;
+   const availableQty=supplierAvailableQuantity(state,inventoryBySupplier,s.sku,s.supplierId,s.inventoryMode);
    const product=u.role==='supplier'?Object.fromEntries(['sku','name','category','specType','classifications','currency','supplyPrice','hasImage','imageUpdatedAt','inventoryMode'].map(k=>[k,s[k]])):s;
    return {...product,...(self?{referenceCost:costs.get(s.sku)||null}:{}),availableQty,originPrices:prices.get(JSON.stringify([s.supplierId,s.sku]))||{}};
   });

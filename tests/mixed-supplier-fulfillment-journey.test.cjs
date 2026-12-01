@@ -11,7 +11,7 @@ async function run(origin,password){
   const {state}=await admin('state'),customer=state.customers[0];
   await setupCategoryAccess(admin,state,categories,customer);
   for(const v of vendors){
-    const account=await admin('suppliers',{name:v.name,username:v.username,password,inventoryMode:v.mode,categories:[v.category]});
+    const account=await admin('suppliers',{name:v.name,username:v.username,password,inventoryMode:v.mode,supplierType:v===platform?'self_operated':'external',categories:[v.category]});
     v.id=account.id;
     v.api=await signIn(origin,v.username,password);
     const request=await v.api('suppliers/sku-requests',{kind:'create',sku:v.sku,name:v.sku,category:v.category,currency:'USD',supplyPrice:v.unit,
@@ -28,6 +28,10 @@ async function run(origin,password){
     payment:{amount:92,method:'Bank Transfer',reference:'SPLIT-BUYER',proof:receipt,proofs:[receipt]}});
   assert.equal(orderNos.length,1);
   const [orderNo]=orderNos,action='orders/'+orderNo+'/actions/';
+  for(const source of ['warehouse','external']){
+    await ops(action+'review_order',{approved:true,source,operation:2,logistics:5},409);
+    assert.equal((await ops('supplier-tasks')).tasks.length,0);
+  }
   await ops(action+'review_order',{approved:true,operation:2,logistics:5,confirmPayment:false,source:'supplier',
     assignments:vendors.map(v=>({sku:v.sku,supplierId:v.id,origin:v.origin}))});
   await ops(action+'payment_review',{approved:true,paid:92,paymentReference:'SPLIT-BUYER'});

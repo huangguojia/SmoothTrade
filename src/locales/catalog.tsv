@@ -1705,3 +1705,15 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 返回审核列表	Back to reviews	Volver a revisiones
 返回选择	Back to selection	Volver a la selección
 0 条申请	0 requests	0 solicitudes
+供应商履约分配	Supplier fulfillment assignment	Asignación de proveedores para el envío
+履约分配	Fulfillment assignment	Asignación de envío
+分配履约供应商	Assign fulfillment supplier	Asignar proveedor de envío
+待分配履约供应商	Awaiting supplier assignment	Pendiente de asignación de proveedor
+按 SKU 归属供应商履约	Fulfillment by the supplier assigned to each SKU	Envío por el proveedor asignado a cada SKU
+供应商库存为 0，可下单	Supplier stock is 0; orders accepted	Stock del proveedor 0; se admiten pedidos
+按 SKU 所属供应商分配，收款通过或获准先发货后放行。	Tasks are assigned by SKU and released after payment approval or authorization to ship on credit.	Las tareas se asignan por SKU y se liberan al aprobar el pago o autorizar el envío anticipado.
+请管理员配置有效的 SKU 供应商	Ask an administrator to assign an active SKU supplier	Pida a un administrador que asigne un proveedor activo al SKU
+管理员需在供应商管理中配置该地点的运费。	An administrator must set the shipping rate for this origin.	El administrador debe configurar el flete para este origen.
+请核对采购价、发货地点及币种。	Check the purchase price, shipping origin and currency.	Compruebe el precio de compra, el origen del envío y la moneda.
+自营供应商	In-house supplier	Proveedor propio
+外部供应商	External supplier	Proveedor externo

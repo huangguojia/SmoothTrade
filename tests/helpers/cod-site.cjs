@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const {randomUUID} = require('node:crypto');
-const {signIn,proof,createWarehouse,setupCategoryAccess}=require('./local-site.cjs');
+const {signIn,proof,createWarehouse,setupCategoryAccess,configureTestOrigin,shipTestOrder}=require('./local-site.cjs');
 
 async function setupCodSite(origin,password) {
   const [admin,ops,buyer,finance]=await Promise.all(['admin','operations','distributor','finance'].map(u=>signIn(origin,u,password)));
@@ -13,6 +13,7 @@ async function setupCodSite(origin,password) {
   const expected=Object.fromEntries(['allowCod','codLimit','codOutstandingLimit','codShortfallCreditLimit','riskLevel','codEffectiveDate','codApprovalReason'].map(k=>[k,customer[k]??null]));
   await admin('customers/'+customer.id+'/cod-settings',{expected,reason:'Credit funding test',settings:{...expected,allowCod:true,codLimit:1000,codOutstandingLimit:2000,codShortfallCreditLimit:30,riskLevel:'正常',codEffectiveDate:date}});
   await ops('skus/import',{rows:[{sku,name:sku,category:'COD',currency:'USD',channel1:4,customerPrice:10,expected:null}]});
+  await configureTestOrigin(admin,warehouse,{[sku]:4});
   let opening=true;
   async function stock(poNo,qty,itemSku=sku,price=4) {
     if(opening)await admin('suppliers/sku-binding',{sku:itemSku,version:0,supplierId:(await warehouse('session')).user.supplierId});
@@ -24,13 +25,13 @@ async function setupCodSite(origin,password) {
   const read=async (no,account=buyer)=>(await account('state')).state.orders.find(x=>x.orderNo===no);
   const report=async no=>(await finance('finance/records')).records.find(x=>x.orderNo===no);
   const reconcile=(no,status)=>finance(endpoint(no,'finance_reconcile'),{},status);
-  const ship=(no,status)=>action(no,'shipment',{carrier:'UPS',trackingNo:'TEST-'+no},status);
+  const ship=(no,status)=>shipTestOrder(warehouse,no,'TEST-'+no,status);
   const available=async()=>(await buyer('state')).state.skus.find(s=>s.sku===sku).availableQty;
   async function create(ref,amount,paid=true,items=[{sku,qty:1}]) {
     const requestId=randomUUID(),body={requestId,order:{...address,date,referenceNo:ref,cod:amount>0,...(amount>0 ? {collectionAmount:amount,collectionMethod:'PayPal'} : {}),items}};
     if(paid)body.payment={amount,method:'PayPal',reference:'PAY-'+ref,proof:await buyer('order-draft-proof',proof(ref,requestId))};
     const no=(await buyer('orders/actions/create',body)).orderNos[0];
-    await action(no,'review_order',{approved:true,source:'warehouse',operation:2,logistics:3,confirmPayment:paid,paid:amount});
+    await action(no,'review_order',{approved:true,operation:2,logistics:3,confirmPayment:paid,paid:amount});
     return no;
   }
   async function submit(no,amount,ref,extra=false,status) {
@@ -41,6 +42,6 @@ async function setupCodSite(origin,password) {
     const r=await report(no);
     assert.deepEqual([r.settled,r.remaining],[settled,remaining],no);
   }
-  return {ops,buyer,finance,sku,date,stock,endpoint,action,read,report,reconcile,ship,available,create,submit,amounts};
+  return {ops,buyer,finance,warehouse,sku,date,stock,endpoint,action,read,report,reconcile,ship,available,create,submit,amounts};
 }
 module.exports={setupCodSite};

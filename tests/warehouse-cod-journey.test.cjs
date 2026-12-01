@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const {randomUUID} = require('node:crypto');
 const {join} = require('node:path');
 const {DatabaseSync} = require('node:sqlite');
-const {signIn,proof,runLocalSite,createWarehouse,setupCategoryAccess}=require('./helpers/local-site.cjs');
+const {signIn,proof,runLocalSite,createWarehouse,setupCategoryAccess,configureTestOrigin,shipTestOrder}=require('./helpers/local-site.cjs');
 
 async function verifyArchivedRefunds(root,finance,buyer,source,target) {
   const db=new DatabaseSync(join(root,'db','profitflow.db'));
@@ -111,6 +111,7 @@ async function run(origin,password,root) {
   await admin('suppliers',{name:'Test Supplier',username:'sup.warehouse',password,categories:['直发']});
   const warehouse=await createWarehouse(origin,admin,password,['仓库']);
   await ops('skus/import',{rows:[sku,other].map((code,i)=>({sku:code,name:code,category:categories[i],currency:'USD',channel1:4,customerPrice:10,expected:null}))});
+  await configureTestOrigin(admin,warehouse,{[sku]:4});
   async function restock(poNo,qty) {
     return warehouse('state/changes',{changes:[{field:'purchases',key:poNo,before:[],after:[{poNo,sku,qty,receivedQty:qty,damagedQty:0,price:4,status:'已入库',currency:'USD',date}]}],auditLogs:[]});
   }
@@ -128,11 +129,11 @@ async function run(origin,password,root) {
   const line=(data,no)=>data.state.orders.find(o=>o.orderNo===no);
   const read=async no=>line(await buyer('state'),no);
   const available=async()=>(await buyer('state')).state.skus.find(s=>s.sku===sku).availableQty;
-  const review=(no,extra={})=>ops(action(no,'review_order'),{approved:true,source:'warehouse',operation:2,logistics:3,...extra});
+  const review=(no,extra={})=>ops(action(no,'review_order'),{approved:true,operation:2,logistics:3,...extra});
   const askCancel=no=>buyer(action(no,'request_cancel'),{reason:'Test cancellation'});
   const approveCancel=no=>ops(action(no,'decide_cancel'),{approved:true,note:'Test approval'});
   const payment=(amount,reference)=>({amount,reference,method:'Bank Transfer',voucher:reference+'.pdf',note:'Test transfer'});
-  const shipment={source:'warehouse',carrier:'UPS',trackingNo:'MOCK-TRACK-WH'};
+  const ship=(no,status)=>shipTestOrder(warehouse,no,'MOCK-TRACK-WH',status);
   await admin('suppliers/sku-binding',{sku,version:0,supplierId:(await warehouse('session')).user.supplierId});
   await restock('OPEN',1);
   await admin('suppliers/sku-binding',{sku,version:1,supplierId:''});
@@ -144,21 +145,21 @@ async function run(origin,password,root) {
   const corrected=line(await buyer(action(a,'update_rejected'),{...address,items:[{sku,qty:3}],cod:true,collectionMethod:'PayPal',collectionAmount:60}),a);
   assert.deepEqual([corrected.fulfillmentMode,corrected.paymentStatus,corrected.paymentProofKey],['supplier','审核中',original]);
   await review(a,{confirmPayment:true,paid:60});
-  assert.equal((await read(a)).fulfillmentStatus,'待采购');
-  await ops(action(a,'shipment'),shipment,409);
+  assert.equal((await read(a)).fulfillmentStatus,'待发货');
+  await ship(a,409);
   assert.equal(await available(),1);
   await askCancel(a);
   await restock('ONE-MORE',1);
-  await ops(action(a,'shipment'),shipment,409);
+  await ship(a,409);
   await ops(action(a,'decide_cancel'),{approved:false,note:'可补货，继续履约'});
-  const stocked=await restock('THREE-MORE',3);
-  assert.equal(line(stocked,a).fulfillmentStatus,'已锁库');
-  assert.equal(await available(),2);
+  await restock('THREE-MORE',3);
+  assert.equal((await read(a)).fulfillmentStatus,'待发货');
+  assert.equal(await available(),5);
   await ops(action(a,'refund'),payment(21,'OUT-EARLY'),409);
-  await ops(action(a,'shipment'),shipment);
+  await ship(a);
   assert.equal(await available(),2);
   await ops(action(a,'delivery'),{});
-  await ops(action(a,'shipment'),shipment,409);
+  await ship(a,409);
   assert.equal((await read(a)).fulfillmentStatus,'已签收');
   await buyer(action(a,'request_cancel'),{reason:'Late'},409);
   assert.equal((await read(a)).refundAmount,21);
@@ -191,8 +192,8 @@ async function run(origin,password,root) {
   assert.equal(await available(),start);
   await approveCancel(b);
   assert.equal((await read(b)).cancellationRefundAmount,20);
-  assert.equal((await read(c)).fulfillmentStatus,'已锁库');
-  assert.equal(await available(),0);
+  assert.equal((await read(c)).fulfillmentStatus,'待发货');
+  assert.equal(await available(),2);
   const pay1=payment(7,'CN-1'),pay2=payment(13,'CN-2');
   await Promise.all([ops(action(b,'cancel_refund'),pay1),ops(action(b,'cancel_refund'),pay1)]);
   await ops(action(b,'cancel_refund'),{...pay1,amount:8},409);
@@ -239,7 +240,7 @@ async function run(origin,password,root) {
   await askCancel(held); await approveCancel(held);
   await ops(action(held,'cancel_refund'),payment(70,'CN-5'));
   const zero=await create('ZERO-NET',sku,1,16.84,16.84);
-  await ops(action(zero,'review_order'),{approved:true,source:'warehouse',operation:2,logistics:3,confirmPayment:true,paid:16.83},422);
+  await ops(action(zero,'review_order'),{approved:true,operation:2,logistics:3,confirmPayment:true,paid:16.83},422);
   await review(zero,{confirmPayment:true,paid:16.84});
   assert.deepEqual([(await read(zero)).refundAmount,(await read(zero)).settlementStatus],[0,'无需返款']);
   await askCancel(zero); await approveCancel(zero);

@@ -21,7 +21,7 @@ assert.equal((await c.performOrderAction(env,ops,'O','review_order',body)).statu
 await c.releaseSupplierTasks(env);assert.equal(db.prepare('SELECT status FROM supplier_tasks').get().status,'待放行');
 let s=get();s.orders[0].paymentStatus='已付款';s.orders[0].guaranteeStatus='已担保';put(s);await c.releaseSupplierTasks(env);t=db.prepare('SELECT * FROM supplier_tasks').get();assert.equal(t.status,'待接单');const version=t.version;await c.releaseSupplierTasks(env);assert.equal(db.prepare('SELECT version FROM supplier_tasks').get().version,version);
 // An accept that occurs after the operator reads the plan invalidates the plan CAS.
-let row=db.prepare('SELECT payload,version FROM app_state').get();s=JSON.parse(row.payload);const plan=await c.prepareSupplierRouting(env,s,s.orders,ops,'external',[]);
+let row=db.prepare('SELECT payload,version FROM app_state').get();s=JSON.parse(row.payload);const plan=await c.prepareSupplierRouting(env,s,s.orders,ops,'supplier',body.assignments);
 assert.equal((await call('supplier-tasks/'+t.id+'/action',supplier,{version:t.version,action:'accept'})).status,200);assert.equal(await c.commitSupplierRouting(env,row,s,s.orders,ops,plan,'{}','race'),false);
 r=await c.performOrderAction(env,ops,'O','set_fulfillment_source',{source:'external',reason:'change'});assert.equal(r.status,409);
 t=db.prepare('SELECT * FROM supplier_tasks').get();assert.equal((await call('supplier-tasks/'+t.id+'/action',ops,{version:t.version,action:'withdraw',note:'Change supplier routing'})).status,200);assert.equal(db.prepare('SELECT status FROM supplier_tasks').get().status,'已撤回');assert.equal((await call('supplier-tasks',supplier)).data.tasks.length,0);

@@ -14,7 +14,7 @@ const state = {
 const legacy = {sku,qty:9,date:'2026-11-28',fulfillmentStatus:'待采购'};
 const direct = {...legacy,fulfillmentMode:'supplier',fulfillmentSource:'external'};
 const lines = new Map([
-  ['SPLIT',[direct]], ['ARCHIVE',[legacy]], ['NO-TASK',[direct]],
+  ['SPLIT',[direct]], ['ARCHIVE',[{...legacy,qty:1,fulfillmentStatus:'已签收',trackingNo:'ARCHIVED'}]], ['NO-TASK',[direct]],
   ['OTHER',[{...legacy,fulfillmentMode:'external',fulfillmentSource:'external'}]],
   ['HIDDEN',[legacy,{...legacy,sku:'SOAP'}]], ['CLOSED',[{...direct,cancellationStatus:'已退款'}]],
 ]);
@@ -40,11 +40,12 @@ assert.equal(rows.find(r=>r.taskId==='C').exception,'物流异常');
 assert.equal(rows.find(r=>r.orderNo==='NO-TASK').progress,'待分配');
 assert.equal(rows.find(r=>r.orderNo==='CLOSED').progress,'已终止');
 assert.equal(rows.find(r=>r.orderNo==='CLOSED').exception,'');
-assert(!rows.some(r=>['OTHER','HIDDEN'].includes(r.orderNo)));
+assert(!rows.some(r=>r.orderNo==='HIDDEN'));
+assert.equal(rows.find(r=>r.orderNo==='OTHER').progress,'待分配');
 const old = rows.find(r=>r.orderNo==='ARCHIVE');
 assert.equal(old.supplierId,own);
-assert.equal(old.progress,'待补货');
-assert.deepEqual(old.shortages,[{sku,required:9,available:7,missing:2}]);
+assert.equal(old.progress,'已签收');
+assert.deepEqual(old.shortages,[]);
 
 const listeners = {}, elements = new Map();
 const ui = vm.createContext({
@@ -60,7 +61,7 @@ vm.runInContext('supplierCache.fulfillment=exampleRows',ui);
 const opts={group:'order',supplier:'',issue:'',progress:'',exactOrder:''};
 const matches=(query,fields)=>Array.from(ui.fulfillmentRowsForFilters(rows,query,{...opts,...fields}),r=>r.taskId||r.orderNo);
 assert.deepEqual(matches('ups-109',{}),['C']);
-assert.deepEqual(matches('bean',{issue:'缺货'}),['B','ARCHIVE']);
+assert.deepEqual(matches('bean',{issue:'缺货'}),['B']);
 assert.deepEqual(matches('同名',{issue:'物流异常',supplier:partner}),['C']);
 assert.deepEqual(matches('',{exactOrder:'SPLIT',supplier:own}),['A']);
 assert.match(ui.supplierOperationsContent(),/SPLIT\s*<small>2 个供货方/);

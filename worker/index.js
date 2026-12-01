@@ -1093,14 +1093,22 @@ async function missingSkuOwnerError(env,guard) {
   if(row?.restricted)return 'SKU '+row.sku+' 的供应商不在该分销商可采购范围内';
   return row?'SKU '+row.sku+' 缺少供应商绑定，请管理员配置品类默认供应商或指定 SKU 供应商':'';
 }
+function supplierAvailableQuantity(state,cache,sku,supplierId,inventoryMode) {
+  if(!supplierId || inventoryMode==='external')return null;
+  if(!cache.has(supplierId))cache.set(supplierId,serverInventory(supplierStockView(state,supplierId,[])));
+  return cache.get(supplierId)[sku]?.available ?? 0;
+}
 async function buyerCatalogState(env,state,u) {
   const view=publicState(state,u);
   if(u.role!=='distributor'||!view.skus.length)return view;
   const guard=skuOwnerGuard(view.skus,buyerSupplierScopes(state,view.customers[0]));
-  const rows=(await env.DB.prepare(`SELECT json_extract(p.value,'$.sku') AS sku,a.inventory_mode FROM json_each(?) p
+  const rows=(await env.DB.prepare(`SELECT json_extract(p.value,'$.sku') AS sku,a.id AS supplierId,a.inventory_mode AS inventoryMode FROM json_each(?) p
     JOIN supplier_accounts a ON ${permittedSkuOwnerSql}`).bind(...guard.args).all()).results;
-  const modes=new Map(rows.map(p=>[p.sku,p.inventory_mode]));
-  view.skus=view.skus.filter(p=>modes.has(p.sku)).map(p=>modes.get(p.sku)==='external'?{...p,inventoryMode:'external',availableQty:null}:p);
+  const owners=new Map(rows.map(p=>[p.sku,p])),inventory=new Map();
+  view.skus=view.skus.filter(p=>owners.has(p.sku)).map(p=>{
+    const {supplierId,inventoryMode}=owners.get(p.sku);
+    return {...p,inventoryMode,availableQty:supplierAvailableQuantity(state,inventory,p.sku,supplierId,inventoryMode)};
+  });
   return view;
 }
 async function orderResponseState(env,state,u) {
@@ -1193,17 +1201,8 @@ function applyFulfillmentSource(lines, source, reason, username, stamp, mode = s
     if(["待采购","已锁库"].includes(x.fulfillmentStatus) && x.paymentStatus === "已付款") x.fulfillmentStatus = "待发货";
   return null;
 }
-async function applyDefaultSupplierRouting(env,state,lines,u,stamp) {
-  if (!lines.length) return;
-  const bindings = await env.DB.prepare("SELECT c.category FROM supplier_categories c JOIN supplier_accounts a ON a.id=c.supplier_id WHERE a.status='正常'").all();
-  const skuBindings = await env.DB.prepare("SELECT b.sku,a.status FROM supplier_sku_bindings b JOIN supplier_accounts a ON a.id=b.supplier_id").all();
-  const activeBySku = new Map((skuBindings.results || []).map(b => [b.sku,b.status === '正常']));
-  const activeCategories = new Set((bindings.results || []).map(b => b.category));
-  const categoryBySku = new Map(state.skus.map(s => [s.sku,s.category]));
-  for (const line of lines) {
-    if (activeBySku.get(line.sku) ?? activeCategories.has(categoryBySku.get(line.sku)))
-      applyFulfillmentSource([line], 'external', '品类绑定供应商直发', u.username, stamp, 'supplier');
-  }
+function applyDefaultSupplierRouting(lines,u,stamp) {
+  applyFulfillmentSource(lines,'external','按 SKU 归属供应商履约',u.username,stamp,'supplier');
 }
 function validate(state, previous = null, orderNos = null) {
   const errors = [];
@@ -2469,7 +2468,7 @@ async function performOrderCollectionAction(env, u, action, body) {
     try{for(const entry of created)await applyOrderFx(env,state,state.orders.filter(x=>x.orderNo===entry.orderNo));}catch(error){return {error:error.message,status:503};}
     const createdNos = new Set(created.map(entry => entry.orderNo));
     const newLines = state.orders.filter(x => createdNos.has(x.orderNo));
-    await applyDefaultSupplierRouting(env,state,newLines,u,stamp);
+    applyDefaultSupplierRouting(newLines,u,stamp);
     const previous = JSON.parse(row.payload);
     const errors = [...validate(state,previous,createdNos), ...validateOrderStateMachine({orders:newLines})];
     if (errors.length) return { error: errors[0], status: 422 };
@@ -2559,7 +2558,7 @@ function updateCodFulfillment(state, lines, paid) {
   for (const line of lines) {
     line.fulfillmentStatus = !paid ? "待锁库" : reserved ? line.fulfillmentStatus : needsStock ? "待采购" : "已锁库";
     line.status = !paid ? "待补差额" : needsStock ? "已付款 / 待采购" : "已付款 / 待发货";
-    if (paid && !reserved && !needsStock) line.unitCostSnapshot = Number(inv[line.sku]?.avg || 0);
+    if (line.fulfillmentMode!=='supplier' && paid && !reserved && !needsStock) line.unitCostSnapshot = Number(inv[line.sku]?.avg || 0);
   }
 }
 function settleCodShortfall(state, lines, u, stamp, mode, note, shortage, retry = false) {
@@ -2789,9 +2788,9 @@ function applyPaymentReview(state, lines, u, body, stamp) {
                       refundStatus: refund > 0 ? "待返款" : "无需返款",
                     }
                   : {}),
-                unitCostSnapshot: guaranteed
+                ...(x.fulfillmentMode!=='supplier' ? {unitCostSnapshot: guaranteed
                   ? Number(x.unitCostSnapshot ?? inv[x.sku]?.avg ?? 0)
-                  : Number(inv[x.sku]?.avg || 0),
+                  : Number(inv[x.sku]?.avg || 0)} : {}),
               }),
             );
             if (guaranteed) updateCodFulfillment(state,lines,true);
@@ -2852,10 +2851,18 @@ async function performOrderAction(env, u, orderNo, action, body) {
     } else if (action === "set_fulfillment_source") {
       if(u.role!=='operations')return {error:'仅运营可修改发货来源',status:403};
       if(!String(body.reason||'').trim())return {error:'请填写修改原因',status:422};
-      try{supplierPlan=await prepareSupplierRouting(env,state,lines,u,body.source,body.assignments);}catch(e){return {error:e.message,status:409};}
-      const error=applyFulfillmentSource(lines,body.source==='supplier'?'external':body.source,body.reason,u.username,stamp,body.source);if(error)return {error,status:422};
-      if(body.source==='supplier'){try{await applySupplierPurchaseCosts(env,lines);}catch(e){return {error:e.message,status:503};}}
-      detail=body.source+'；'+body.reason;
+      if(lines.some(x=>x.orderReviewStatus!=='已确认'))return {error:'请在审核订单时确认履约供应商',status:409};
+      if(!supplierScope(u,state,lines))return {error:'订单包含未授权的品类',status:403};
+      const priorAssignments=lines.map(x=>x.supplierPurchaseSnapshot);
+      try{supplierPlan=await prepareSupplierRouting(env,state,lines,u,body.source ?? 'supplier',body.assignments);}catch(e){return {error:e.message,status:409};}
+      const active=supplierPlan.tasks.filter(t=>t.status!=='已撤回');
+      if(active.length===supplierPlan.groups.size && lines.every((x,i)=>
+        priorAssignments[i]?.supplierId===x.supplierPurchaseSnapshot.supplierId && priorAssignments[i].origin===x.supplierPurchaseSnapshot.origin &&
+        active.some(t=>t.supplier_id===priorAssignments[i].supplierId && supplierTaskPayload(t).items.some(item=>item.sku===x.sku && item.qty===Number(x.qty)))))
+        return {error:'该履约分配已保存，请勿重复提交',status:409};
+      applyFulfillmentSource(lines,'external',body.reason,u.username,stamp,'supplier');
+      try{await applySupplierPurchaseCosts(env,lines);}catch(e){return {error:e.message,status:503};}
+      detail='供应商履约；'+body.reason;
     } else if (action === "review_order") {
       if (u.role !== "operations")
         return { error: "仅运营可以审核订单", status: 403 };
@@ -2881,20 +2888,13 @@ async function performOrderAction(env, u, orderNo, action, body) {
         return { error: "操作费和物流费不能为负数", status: 422 };
       if (approved && expedited && !shippingFeeNote)
         return { error: "加急物流需要填写渠道或费用说明", status: 422 };
-      const defaultDirect = lines.some(x => x.fulfillmentMode === 'supplier' || (!x.fulfillmentMode && x.fulfillmentSourceReason === '品类绑定供应商直发'));
-      const source = body.source || (defaultDirect ? 'supplier' : null);
-      if(approved && source){
-        try {
-          let assignments = body.assignments;
-          if (!body.source && !assignments) {
-            const catalog = await supplierCatalog(env,state);
-            assignments = lines.map(x => ({sku:x.sku, supplierId:catalog.find(p => p.sku === x.sku)?.supplierId, origin:x.supplierPurchaseSnapshot?.origin || '国内发货'}));
-          }
-          supplierPlan = await prepareSupplierRouting(env,state,lines,u,source,assignments);
-        } catch(e) { return {error:e.message,status:409}; }
-        applyFulfillmentSource(lines,source==='supplier'?'external':source,'运营审核确定发货安排',u.username,stamp,source);
+      if (approved) {
+        try {supplierPlan = await prepareSupplierRouting(env,state,lines,u,body.source ?? 'supplier',body.assignments);}
+        catch(e) {return {error:e.message,status:409};}
+        applyDefaultSupplierRouting(lines,u,stamp);
+        try {await applyOrderFx(env,state,lines,true,body.expectedFx);await applySupplierPurchaseCosts(env,lines);}
+        catch(error){return {error:error.message,code:error.code,status:error.status||503};}
       }
-      if(approved){try{await applyOrderFx(env,state,lines,true,body.expectedFx);if(supplierPlan?.mode==='supplier')await applySupplierPurchaseCosts(env,lines);}catch(error){return {error:error.message,code:error.code,status:error.status||503};}}
       const inv = serverInventory(state),
         shortage = lines.some(
           (x) => x.fulfillmentSource !== "external" && Number(inv[x.sku]?.available || 0) < Number(x.qty || 0),
@@ -2965,7 +2965,7 @@ async function performOrderAction(env, u, orderNo, action, body) {
               ? "已付款 / 待发货"
               : o.paymentProofKey ? "付款审核中" : "待提交付款资料"
             : "审核驳回",
-          ...(covered
+          ...(covered && x.fulfillmentMode!=='supplier'
             ? { unitCostSnapshot: Number(inv[x.sku]?.avg || 0) }
             : {}),
         }),
@@ -3052,7 +3052,7 @@ async function performOrderAction(env, u, orderNo, action, body) {
         settlementStatus: "代收待到账",
         refundStatus: "代收待到账",
         status: shortage ? "担保发货 / 待采购" : "担保发货 / 待发货",
-        ...(!shortage ? {unitCostSnapshot:Number(inv[x.sku]?.avg || 0)} : {}),
+        ...(!shortage && x.fulfillmentMode!=='supplier' ? {unitCostSnapshot:Number(inv[x.sku]?.avg || 0)} : {}),
       }));
       detail = `${mode === "balance" ? "代收可用余额" : "授信额度"}担保 ${amount}；${note}`;
       guaranteeEvent = { eventType: "lock", source: mode, amount, note };
@@ -3354,41 +3354,7 @@ async function performOrderAction(env, u, orderNo, action, body) {
       );
       detail = JSON.stringify({amount,method,reference,voucher,note,totalPaid,remaining:orderMoney(expected-totalPaid)});
     } else if (action === "shipment") {
-      if(await env.DB.prepare("SELECT id FROM supplier_tasks WHERE order_no=? AND status!='已撤回' LIMIT 1").bind(orderNo).first())return {error:'请在供应商履约中跟进各供货方的发货记录',status:409};
-      if (u.role !== "operations")
-        return { error: "仅运营可以上传物流", status: 403 };
-      if (
-        o.cancellationStatus === "待运营审核" ||
-        ["待退款", "已取消", "已退款"].includes(o.cancellationStatus)
-      )
-        return { error: "订单正在取消流程中，不能发货", status: 409 };
-      if (o.paymentStatus !== "已付款")
-        return { error: "付款审核通过后才能上传物流", status: 409 };
-      if (lines.some(x => ['已发货','已签收','已取消'].includes(x.fulfillmentStatus)))
-        return {error:'订单已发货或已关闭，请刷新后核对物流',status:409};
-      const carrier = String(body.carrier || "").trim(),
-        trackingNo = String(body.trackingNo || "").trim(),
-        note = String(body.note || "").trim();
-      if (!carrier || !trackingNo)
-        return { error: "请填写承运商和物流跟踪号", status: 422 };
-      if (body.source && body.source !== (o.fulfillmentSource || "warehouse")) {
-        const error = applyFulfillmentSource(lines, body.source, note, u.username, stamp);
-        if(error) return {error,status:422};
-      }
-      if (lines.some(x => x.fulfillmentSource !== 'external' && x.fulfillmentStatus === '待采购'))
-        return {error:'本仓库存不足或尚未锁库，请完成补货后再发货',status:409};
-      lines.forEach((x) =>
-        Object.assign(x, {
-          carrier,
-          trackingNo,
-          shippingNote: note,
-          shippedAt: stamp,
-          fulfillmentStatus: "已发货",
-          orderStatus: "履约中",
-          status: "已发货",
-        }),
-      );
-      detail = `${carrier} · ${trackingNo}`;
+      return {error:'首次发货由接单供应商登记，请在订单管理中确认供应商履约分配',status:409};
     } else if (action === "delivery") {
       if (u.role !== "operations")
         return { error: "仅运营可以确认签收", status: 403 };
@@ -3539,6 +3505,10 @@ async function performOrderAction(env, u, orderNo, action, body) {
       if (line.fulfillmentSource === 'external' && line.fulfillmentStatus === '已锁库')
         line.fulfillmentStatus = '待发货';
     }
+    for(const line of lines){
+      if(line.fulfillmentMode==='supplier' && line.paymentStatus==='已付款' && ['已锁库','待采购'].includes(line.fulfillmentStatus))
+        line.fulfillmentStatus='待发货';
+    }
     const labels = {
         correct_collection: "运营更正订单类型及代收资料",
         set_fulfillment_source: "运营修改发货来源",
@@ -3562,11 +3532,6 @@ async function performOrderAction(env, u, orderNo, action, body) {
         finance_refund: "财务完成返款复核",
       },
       errors = [...validateStockChange(state, JSON.parse(row.payload)), ...validateOrderStateMachine(state)];
-    if (action === "shipment" || (action === "set_fulfillment_source" && body.source === "warehouse")) {
-      const inv=serverInventory(state);
-      for(const x of lines) if(x.fulfillmentSource !== "external" && Number(inv[x.sku]?.available || 0)<0)
-        errors.push(`SKU ${x.sku} 本仓库存不足，请补货或选择其他渠道发货`);
-    }
     if (errors.length) return { error: errors[0], status: 422 };
     state.auditLogs = [
       {
@@ -3709,12 +3674,11 @@ async function performRejectedOrderAction(env, u, orderNo, action, body) {
         const line = {...(original || o),sku:sku.sku,qty:item.qty,sourceCurrency:booked?.currency||sku.currency||'USD',sourceUnitPrice:unit,paymentDue:0};
         if (!original) {
           delete line.supplierPurchaseSnapshot;
-          applyFulfillmentSource([line],'warehouse','更换商品后重新匹配发货来源',u.username,stamp);
           newItems.push(line);
         }
         replacement.push(line);
       }
-      await applyDefaultSupplierRouting(env,state,newItems,u,stamp);
+      applyDefaultSupplierRouting(newItems,u,stamp);
       state.orders=state.orders.filter(x=>x.orderNo!==orderNo).concat(replacement);
       lines.splice(0,lines.length,...replacement);
       let preset = { rate: 0, fixed: 0 };
@@ -5147,13 +5111,17 @@ async function api(req, env, url, ctx) {
         seedSkusPurgeV109: oldState.dataCorrections.seedSkusPurgeV109,
       };
     }
-    if (oldState && (next.orders || []).some(n => {
-      const old=(oldState.orders || []).find(o=>o.orderNo===n.orderNo && o.sku===n.sku);
-      return (n.fulfillmentSource || "warehouse") !== (old?.fulfillmentSource || "warehouse");
-    })) return json({error:"请通过订单发货来源操作保存，不能通过整份数据修改"},403);
-    if(oldState){
+    if(oldState && body.changes?.some(c=>c.field==='orders')){
       const supplierOrders=new Set(((await env.DB.prepare("SELECT DISTINCT order_no FROM supplier_tasks WHERE status!='已撤回'").all()).results||[]).map(t=>t.order_no));
-      if((next.orders||[]).some(n=>{const old=(oldState.orders||[]).find(o=>o.orderNo===n.orderNo&&o.sku===n.sku);return old&&supplierOrders.has(n.orderNo)&&['carrier','trackingNo','fulfillmentStatus','deliveredAt'].some(k=>String(n[k]||'')!==String(old[k]||''));}))return json({error:'供应商订单的物流与完成状态请通过独立订单操作保存'},403);
+      const originals=new Map(oldState.orders.map(o=>[JSON.stringify([o.orderNo,o.sku]),o]));
+      for(const n of next.orders||[]){
+        const old=originals.get(JSON.stringify([n.orderNo,n.sku]));
+        if(!old || ['fulfillmentMode','fulfillmentSource','orderReviewStatus'].some(k=>(n[k]||'')!==(old[k]||'')))
+          return json({error:'请通过订单创建、审核或履约分配操作保存'},403);
+        const trackingChanged=['carrier','trackingNo','fulfillmentStatus','deliveredAt'].some(k=>String(n[k]||'')!==String(old[k]||''));
+        if(trackingChanged && (supplierOrders.has(n.orderNo) || !old.trackingNo || n.fulfillmentStatus!==old.fulfillmentStatus))
+          return json({error:'供应商订单的物流与完成状态请通过独立订单操作保存'},403);
+      }
     }
     if (row && !secureAuditLogs(oldState, next, u))
       return json({ error: "审计记录只能由系统追加，不能修改或删除" }, 403);

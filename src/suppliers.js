@@ -93,7 +93,7 @@ function fulfillmentTableRow(row,bySupplier){
  const issue=row.exception?status(esc(row.exception),'red'):'';
  const missing=row.shortages.map(s=>`<small>${esc(s.sku)} · 需 ${esc(s.required)}，可用 ${esc(s.available)}，缺 ${esc(s.missing)}</small>`).join('');
  const progress=status(esc(row.progress),supplierProgressTone(row.progress));
- const action=row.taskId?`<button class="action-button" data-supplier-task="${esc(row.taskId)}">跟进任务</button>`:'';
+ const action=row.taskId?`<button class="action-button" data-supplier-task="${esc(row.taskId)}">跟进任务</button>`:row.progress==='待分配'?`<button class="action-button" data-fulfillment-source="${esc(row.orderNo)}">履约分配</button>`:'';
  return `<tr><td><strong>${esc(bySupplier?row.orderNo:row.supplierName)}</strong>
   ${row.inventoryMode==='external'?'<small>外部系统管理库存</small>':''}${row.route==='legacy'?'<small>原本仓履约</small>':''}${bySupplier&&row.date?`<small>${esc(row.date)}</small>`:''}</td>
   <td>${row.items.map(i=>`<small>${esc(i.sku)} × ${esc(i.qty)}</small>`).join('')}</td>
@@ -209,21 +209,32 @@ document.addEventListener('click',async e=>{const b=e.target.closest('button');i
 let supplierRoutingContext=null;
 async function mountSupplierRouting(orderNo,hostId){
  const host=byId(hostId);if(!host)return;host.textContent='正在读取发货来源与供应商…';supplierRoutingContext=null;
- try{const [a,t,p]=await Promise.all([supplierRequest('suppliers'),readSupplierTasks(true),supplierRequest('suppliers/prices')]);if(host!==byId(hostId))return;
- const lines=db.orders.filter(x=>x.orderNo===orderNo),o=lines[0],tasks=t.tasks.filter(x=>x.order_no===orderNo&&x.status!=='已撤回');
- const mode=o.fulfillmentMode||(tasks.length||String(o.fulfillmentSourceReason||'').includes('供应商')?'supplier':o.fulfillmentSource||'warehouse');
- supplierRoutingContext={orderNo,hostId,lines,accounts:a.accounts,tasks,prices:p.products};
- host.innerHTML=`<h4>发货安排</h4><label>发货来源<select data-routing-mode><option value="warehouse" ${mode==='warehouse'?'selected':''}>原本仓履约</option><option value="supplier" ${mode==='supplier'?'selected':''}>供应商直发</option><option value="external" ${mode==='external'?'selected':''}>其他渠道发货</option></select></label><div data-routing-items></div><p class="drawer-help">审核时保存分配；付款确认或获准先发货后自动放行。平台管理库存的供应商在首次发货时扣减本方库存。</p>`;
+ try{const [a,p]=await Promise.all([supplierRequest('suppliers'),supplierRequest('suppliers/prices')]);if(host!==byId(hostId))return;
+ const lines=db.orders.filter(x=>x.orderNo===orderNo);
+ supplierRoutingContext={orderNo,hostId,lines,accounts:a.accounts,prices:p.products};
+ host.innerHTML=`<h4>供应商履约分配</h4><div data-routing-items></div><p class="drawer-help">按 SKU 所属供应商分配，收款通过或获准先发货后放行。</p>`;
  renderSupplierRoutingItems();
  }catch(e){host.textContent=e.message+'，请重新打开重试';}
 }
-function renderSupplierRoutingItems(){const c=supplierRoutingContext;if(!c)return;const host=byId(c.hostId);if(!host)return;const box=host.querySelector('[data-routing-items]'),mode=host.querySelector('[data-routing-mode]').value;const stock=byId('review-warehouse-stock');if(stock)stock.hidden=mode!=='warehouse';
- if(mode!=='supplier'){if(c.hostId==='review-supplier-routing')updateReviewFxRequirement(c.orderNo,c.lines,null);box.innerHTML=`<p class="drawer-help">${mode==='warehouse'?'按原本仓台账锁库与发货；需要供应商接单结算时请选择供应商直发。':'人工登记其他发货渠道，不向供应商下发任务。'}</p>`;return;}
- const locked=c.tasks.some(t=>!['待放行','待接单'].includes(t.status));
- box.innerHTML=(locked?'<p class="history-warning">供应商任务已进入处理，请先在供应商履约中撤回整单任务后再修改分配。</p>':'')+c.lines.map(x=>{const category=db.skus.find(s=>s.sku===x.sku)?.category,options=c.accounts.filter(a=>a.status==='正常'&&(a.skuIds?a.skuIds.includes(x.sku):a.categories.includes(category))),prior=c.tasks.find(t=>t.payload.items.some(i=>i.sku===x.sku))?.supplier_id;return `<label>${esc(category)} · ${esc(x.sku)} × ${x.qty}<select data-routing-sku="${esc(x.sku)}"><option value="">${options.length?'选择供应商':'该品类未绑定正常供应商'}</option>${options.map(a=>`<option value="${esc(a.id)}" ${prior===a.id||(!prior&&options.length===1)?'selected':''}>${esc(a.name)}</option>`).join('')}</select></label><label>发货地点<select data-routing-origin="${esc(x.sku)}"><option ${x.supplierPurchaseSnapshot?.origin!=='国外发货'?'selected':''}>国内发货</option><option ${x.supplierPurchaseSnapshot?.origin==='国外发货'?'selected':''}>国外发货</option></select></label><p class="drawer-help" data-routing-price="${esc(x.sku)}"></p>`;}).join('');renderRoutingPrices();
+function renderSupplierRoutingItems(){
+ const c=supplierRoutingContext,box=byId(c.hostId)?.querySelector('[data-routing-items]');if(!box)return;
+ box.innerHTML=c.lines.map(x=>{
+   const owner=c.accounts.find(a=>a.status==='正常' && a.skuIds?.includes(x.sku));
+   const origins=c.prices.find(p=>p.sku===x.sku && p.supplierId===owner?.id)?.prices||[];
+   const origin=x.supplierPurchaseSnapshot?.origin || (origins.length===1?origins[0].origin:'国内发货');
+   return `<div class="detail-row"><strong>${esc(x.sku)} × ${x.qty}</strong><span>${owner?esc(owner.name)+' · '+(owner.supplierType==='self_operated'?'自营供应商':'外部供应商'):'请管理员配置有效的 SKU 供应商'}</span></div>
+     <input type="hidden" data-routing-sku="${esc(x.sku)}" value="${esc(owner?.id||'')}">
+     <label>发货地点<select data-routing-origin="${esc(x.sku)}">${['国内发货','国外发货'].map(v=>`<option ${v===origin?'selected':''}>${v}</option>`).join('')}</select></label><p class="drawer-help" data-routing-price="${esc(x.sku)}"></p>`;
+ }).join('');renderRoutingPrices();
 }
-function supplierRoutingBody(hostId,orderNo){const c=supplierRoutingContext,host=byId(hostId);if(!c||c.hostId!==hostId||c.orderNo!==orderNo||!host?.querySelector('[data-routing-mode]'))throw Error('请等待供应商分配加载完成，失败时重新打开');const source=host.querySelector('[data-routing-mode]').value,assignments=source==='supplier'?[...host.querySelectorAll('[data-routing-sku]')].map(e=>({sku:e.dataset.routingSku,supplierId:e.value,origin:[...host.querySelectorAll('[data-routing-origin]')].find(o=>o.dataset.routingOrigin===e.dataset.routingSku)?.value})):[];if(source==='supplier'&&assignments.some(x=>!x.supplierId))throw Error('请为所有 SKU 选择供应商，缺少绑定时请联系管理员');return {source,assignments};}
-document.addEventListener('change',e=>{if(e.target.hasAttribute('data-routing-mode'))renderSupplierRoutingItems();if(e.target.matches('[data-routing-origin],[data-routing-sku]'))renderRoutingPrices();});
+function supplierRoutingBody(hostId,orderNo){
+ const c=supplierRoutingContext,host=byId(hostId);
+ if(!c||c.hostId!==hostId||c.orderNo!==orderNo||!host?.querySelector('[data-routing-items]'))throw Error('请等候履约分配加载完成');
+ const assignments=Array.from(host.querySelectorAll('[data-routing-sku]'),(el,i)=>({sku:el.dataset.routingSku,supplierId:el.value,origin:host.querySelectorAll('[data-routing-origin]')[i].value}));
+ if(!assignments.length||assignments.some(a=>!a.supplierId))throw Error('请管理员配置有效的 SKU 供应商');
+ return {source:'supplier',assignments};
+}
+document.addEventListener('change',e=>{if(e.target.matches('[data-routing-origin]'))renderRoutingPrices();});
 
 let supplierProducts=[],supplierSkuBindingRows=[];
 const supplierPortalFilters={products:{query:'',category:'',classification:''},orders:{query:'',status:'',billStatus:'',from:'',to:''}};
@@ -591,7 +602,7 @@ function renderRoutingPrices(){const c=supplierRoutingContext,host=c&&byId(c.hos
  const key=id||sku;if(!groups.has(key))groups.set(key,{name:product?.supplierName||'未选供应商',origin,currency:price?.currency,goods:0,freight,valid:true});const g=groups.get(key);g.valid=g.valid&&!!price&&!!freight&&freight.currency===price.currency&&g.origin===origin&&g.currency===price.currency;if(price)g.goods+=price.unit_cents*qty;
  }
  if (c.hostId === 'review-supplier-routing') updateReviewFxRequirement(c.orderNo, c.lines, [...groups.values()].some(g => g.currency === 'CNY'));
- let box=host.querySelector('[data-routing-summary]');if(!box){box=document.createElement('div');box.dataset.routingSummary='';host.querySelector('[data-routing-items]')?.appendChild(box);}box.innerHTML=[...groups.values()].map(g=>g.valid?`<div class="drawer-section"><strong>${esc(g.name)} · ${esc(g.origin)}</strong><div class="detail-row"><span>采购货款</span><strong>${money(g.goods/100,g.currency)}</strong></div><div class="detail-row"><span>供应商运费（本单一次）</span><strong>${money(g.freight.shipping_cents/100,g.currency)}</strong></div><div class="detail-row"><span>应付供应商合计</span><strong>${money((g.goods+g.freight.shipping_cents)/100,g.currency)}</strong></div></div>`:`<p class="history-warning">${esc(g.name)}：请补齐单价与运费，并确保同一供应商的发货地点和币种一致。</p>`).join('');}
+ let box=host.querySelector('[data-routing-summary]');if(!box){box=document.createElement('div');box.dataset.routingSummary='';host.querySelector('[data-routing-items]')?.appendChild(box);}box.innerHTML=[...groups.values()].map(g=>g.valid?`<div class="drawer-section"><strong>${esc(g.name)} · ${esc(g.origin)}</strong><div class="detail-row"><span>采购货款</span><strong>${money(g.goods/100,g.currency)}</strong></div><div class="detail-row"><span>供应商运费（本单一次）</span><strong>${money(g.freight.shipping_cents/100,g.currency)}</strong></div><div class="detail-row"><span>应付供应商合计</span><strong>${money((g.goods+g.freight.shipping_cents)/100,g.currency)}</strong></div></div>`:`<p class="history-warning">${esc(g.name)}：${g.freight?'请核对采购价、发货地点及币种。':'管理员需在供应商管理中配置该地点的运费。'}</p>`).join('');}
 let shippingRuleSuppliers=[];
 document.addEventListener('click',async e=>{
  const b=e.target.closest('[data-shipping-rules]');if(!b||currentRole!=='admin')return;

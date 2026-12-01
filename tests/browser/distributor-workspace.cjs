@@ -146,7 +146,7 @@ async function run(origin, password) {
     await write(page, '/update_rejected', loc('[data-save-rejected-order]'));
     await loc('#action-drawer.show').waitFor({state:'hidden'});
     assert.equal((await site.read(no)).orderReviewStatus, '待运营审核');
-    await site.action(no, 'review_order', {approved:true,source:'warehouse',operation:2,logistics:3,confirmPayment:false});
+    await site.action(no, 'review_order', {approved:true,operation:2,logistics:3,confirmPayment:false});
     await reloadOrders();
     await loc('#dist-order-search').fill('UI-QUOTED');
     assert.equal(await loc('#dist-order-results tbody tr').count(), 1);

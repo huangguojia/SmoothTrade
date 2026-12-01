@@ -88,6 +88,18 @@ async function createWarehouse(origin, admin, password, categories=[]) {
   await admin('suppliers/'+id+'/legacy-stock',{});
   return signIn(origin,username,password);
 }
+async function configureTestOrigin(admin,supplier,prices) {
+  const {supplierId}= (await supplier('session')).user;
+  const config={supplierId,origin:'国内发货',currency:'USD',version:0};
+  await admin('suppliers/shipping-rates',{...config,shipping:0});
+  for(const [sku,unitPrice] of Object.entries(prices))await admin('suppliers/prices',{...config,sku,unitPrice});
+}
+async function shipTestOrder(supplier,orderNo,trackingNo,expectedStatus) {
+  const task=(await supplier('supplier-tasks')).tasks.find(t=>t.order_no===orderNo);
+  if(!task){assert.equal(expectedStatus,409,'Expected a released task for '+orderNo);return;}
+  return supplier('supplier-tasks/'+task.id+'/action',{action:'ship',version:task.version,carrier:'UPS',trackingNo},expectedStatus);
+}
+
 async function grantCustomerCategories(admin,customer,visibleCategories,supplierScope=[]) {
   const expected={visibleCategories:customer.visibleCategories || [],supplierScope:customer.supplierScope || []};
   return admin('customers/'+customer.id+'/purchase-scope',{expected,visibleCategories,supplierScope});
@@ -104,4 +116,4 @@ async function setupCategoryAccess(admin,state,categories,customer) {
   if(customer)await grantCustomerCategories(admin,customer,categories);
 }
 
-module.exports = {signIn,proof,runLocalSite,createWarehouse,setupCategoryAccess,grantCustomerCategories};
+module.exports = {signIn,proof,runLocalSite,createWarehouse,setupCategoryAccess,grantCustomerCategories,configureTestOrigin,shipTestOrder};

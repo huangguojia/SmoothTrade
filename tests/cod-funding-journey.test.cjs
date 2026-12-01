@@ -5,7 +5,7 @@ const {proof,runLocalSite} = require('./helpers/local-site.cjs');
 const {setupCodSite} = require('./helpers/cod-site.cjs');
 
 async function journey(origin,password,root) {
-  const {ops,buyer,sku,date,stock,endpoint,action,read,reconcile,ship,available,create,submit,amounts}=await setupCodSite(origin,password);
+  const {ops,warehouse,buyer,sku,date,stock,endpoint,action,read,reconcile,ship,available,create,submit,amounts}=await setupCodSite(origin,password);
   await stock('OPEN',5);
   const source=await create('SOURCE',30), full=await create('FULL',10), partial=await create('PARTIAL',8);
   assert.equal((await read(full)).codShortfallCovered,6.50);
@@ -26,7 +26,8 @@ async function journey(origin,password,root) {
   const g=await create('GUARANTEED',10,false);
   await action(g,'guarantee_shipping',{mode:'credit',note:'先发货后核实'});
   await ship(g);await amounts(g,0,16.50);await reconcile(g,409);
-  const freeAfterShipping=await available(), originalCost=(await read(g,ops)).unitCostSnapshot;
+  const issuedCost=async no=>(await warehouse('state')).state.orders.find(x=>x.orderNo===no && x.taskId)?.costCents/100;
+  const freeAfterShipping=await available(), originalCost=await issuedCost(g);
   assert.equal(originalCost,4);
   // An incoming positive balance must remain available while there is only a shipping guarantee.
   const small=await create('SMALL-SOURCE',20);
@@ -39,10 +40,10 @@ async function journey(origin,password,root) {
   await action(g,'payment_review',{approved:true,paid:10,mode:'credit',note:'授信仅用于剩余缺口'});
   const released=await read(g,ops);
   assert.deepEqual([released.guaranteeStatus,released.guaranteeCreditUsed,released.creditDebt,released.codShortfallCovered],['已释放',0,3.5,3]);
-  assert.deepEqual([released.fulfillmentStatus,released.trackingNo,released.unitCostSnapshot],['已签收','TEST-'+g,originalCost]);
+  assert.deepEqual([released.fulfillmentStatus,released.trackingNo,await issuedCost(g)],['已签收','TEST-'+g,originalCost]);
   assert.notEqual(released.orderStatus,'已完成');
   assert(released.settlementRecordId);
-  assert.equal(await available(),freeAfterShipping-1);
+  assert.equal(await available(),freeAfterShipping);
   await amounts(g,13,3.5);await reconcile(g,409);
   const later=await create('LATER-SOURCE',25);
   const final=await read(g);
@@ -111,13 +112,13 @@ async function journey(origin,password,root) {
   } finally {db.close();}
 
   const second='COD-SECOND';
-  await ops('skus/import',{rows:[{sku:second,name:second,category:'COD',currency:'USD',channel1:7,customerPrice:10,expected:null}]});
+  await ops('skus/import',{rows:[{sku:second,name:second,category:'COD',currency:'USD',channel1:7,customerPrice:10,originPrices:{国内发货:{currency:'USD',unitPrice:7,version:0}},expected:null}]});
   const multi=await create('MULTI-HOLD',10,false,[{sku,qty:1},{sku:second,qty:1}]);
   await action(multi,'guarantee_shipping',{mode:'credit',note:'两件商品分别核成本'});
-  assert.equal((await read(multi)).fulfillmentStatus,'待采购');
+  assert.equal((await read(multi)).fulfillmentStatus,'待发货');
   await stock('SECOND-RESTOCK',1,second,7);
   await ops('state');await ship(multi);
-  const costs=async()=>(await ops('state')).state.orders.filter(o=>o.orderNo===multi).map(o=>[o.sku,o.unitCostSnapshot]);
+  const costs=async()=>(await warehouse('state')).state.orders.filter(o=>o.orderNo===multi && o.taskId).map(o=>[o.sku,o.costCents/100]);
   assert.deepEqual(await costs(),[[sku,4],[second,7]]);
   await submit(multi,10,'MULTI-COLLECT');await action(multi,'payment_review',{approved:true,paid:10});
   assert.deepEqual(await costs(),[[sku,4],[second,7]]);

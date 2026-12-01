@@ -280,7 +280,8 @@ async function trade(origin, password,supplierType,externalInventory=false) {
     assert.equal(final.events.filter(e=>e.action==='pay').length,3);
     assert(final.events.some(e=>e.action==='issue'&&JSON.parse(e.detail).note===issueNote));
   }
-  assert.equal((await buyer('state')).state.skus.find(s => s.sku === sku).availableQty, 0);
+  assert.equal((await buyer('state')).state.skus.find(s => s.sku === sku).availableQty,
+    (await supplier('suppliers/catalog')).products.find(s=>s.sku===sku).availableQty);
 
   // Earlier order clients omit the routing field. A supplier-bound order still needs a real, gated task.
   async function freshOrder(ref) {

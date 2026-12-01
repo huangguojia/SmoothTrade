@@ -1171,11 +1171,17 @@ function orderFulfillmentRoute(o) {
   if (!o.fulfillmentMode && ["品类绑定供应商直发", "供应商直接发货"].includes(o.fulfillmentSourceReason)) return "supplier";
   return "external";
 }
+function needsSupplierAssignment(o) {
+  return o.orderReviewStatus==='已确认' && orderFulfillmentRoute(o)!=='supplier' && !isVoidedOrder(o) &&
+    !o.trackingNo && !o.shippedAt && !['已发货','已签收'].includes(o.fulfillmentStatus);
+}
 function fulfillmentSourceLabel(o) {
-  return { warehouse:"本仓发货", supplier:"供应商直发", external:"其他渠道发货" }[orderFulfillmentRoute(o)];
+  if(needsSupplierAssignment(o))return '待分配履约供应商';
+  return { warehouse:"本仓发货", supplier:"供应商履约", external:"其他渠道发货" }[orderFulfillmentRoute(o)];
 }
 function fulfillmentDisplayStatus(o,lines) {
   if (lines && !isVoidedOrder(o) && o.fulfillmentStatus!=='已签收' && isPartiallyShipped(lines)) return '部分发货';
+  if(needsSupplierAssignment(o))return "待分配履约供应商";
   const route = orderFulfillmentRoute(o);
   if (route !== "warehouse") {
     if (o.fulfillmentStatus === "待锁库") return "待放行";
@@ -1194,7 +1200,7 @@ function fulfillmentBadge(o,lines) {
         ? "purple"
         : ["已锁库", "待发货", "待供应商发货", "待外部发货"].includes(v)
           ? "blue"
-          : ["待采购","部分发货"].includes(v)
+          : ["待采购","部分发货","待分配履约供应商"].includes(v)
             ? "amber"
             : "gray",
   );
@@ -1209,6 +1215,7 @@ function isPartiallyShipped(lines) {
 function logisticsBadge(o,lines=[o]) {
   if (isVoidedOrder(o)) return status("已取消","gray");
   if (isPartiallyShipped(lines)) return status("部分发货","amber");
+  if (needsSupplierAssignment(o)) return status("待分配履约供应商","amber");
   if (o.fulfillmentStatus === "待采购") return status("待补货","amber");
   return o.fulfillmentStatus === "已签收"
     ? status("已签收", "green")
@@ -1820,17 +1827,9 @@ function orderReviewItems(lines) {
 }
 function openOrderReview(orderNo) {
   const lines = db.orders.filter((o) => o.orderNo === orderNo),
-    o = lines[0],
-    inv = inventory();
+    o = lines[0];
   if (!o) return;
-  const stock = lines
-      .map((x) => {
-        const available = Number(inv[x.sku]?.available || 0),
-          short = Math.max(0, Number(x.qty) - available);
-        return `<div class="detail-row"><span>${esc(x.sku)} × ${x.qty}</span><strong class="${short ? "negative" : ""}">可用 ${available}${short ? ` · 缺 ${short}` : " · 充足"}</strong></div>`;
-      })
-      .join(""),
-    operation = Number(
+  const operation = Number(
       o.warehouseProfitSnapshot ?? o.operationFeeSnapshot ?? 0,
     ),
     logistics = Number(
@@ -1843,7 +1842,7 @@ function openOrderReview(orderNo) {
   showDrawer(
     "ORDER REVIEW",
     `订单审核 · ${orderNo}`,
-    `${collectionTypeBanner(o)}${o.fxPending?orderFxDetail(lines):''}${reviewFxPanel(orderNo,lines)}<div class="drawer-section"><h4>收件与商品核对</h4><div class="detail-row"><span>分销商</span><strong>${esc(o.distributor)}</strong></div>${orderRecipientSection(o)}${orderReviewItems(lines)}<div id="review-warehouse-stock"><h4>本仓库存核对</h4>${stock}</div></div><div class="drawer-section" id="review-supplier-routing"></div><div class="drawer-section"><h4>单笔费用确认</h4><div class="payment-amounts"><label>操作费<input id="review-operation-fee" type="number" min="0" step="0.01" value="${operation.toFixed(2)}"></label><label>物流费<input id="review-logistics-fee" type="number" min="0" step="0.01" value="${logistics.toFixed(2)}"></label></div><label class="check-row"><input id="review-expedited" type="checkbox" ${o.expedited ? "checked" : ""}><span>加急物流渠道</span></label><label>物流渠道/费用说明<input id="review-shipping-note" value="${esc(o.shippingFeeNote || "")}" placeholder="例如 UPS Next Day Air"></label><div class="detail-row"><span>订单类型</span><strong>${o.cod ? "代收 · 从代收款扣除全部费用" : "非代收 · 实际余额足额抵扣或凭证审核通过后发货"}</strong></div>${!o.cod ? `<div class="detail-row"><span>待返净余额（负数待冲抵）</span><strong>${money(balance)}</strong></div>` : ""}<label>审核备注<textarea id="order-review-note" placeholder="驳回时必须填写原因"></textarea></label></div><div class="drawer-actions"><button class="reject" data-review-order="${esc(orderNo)}" data-decision="reject">驳回修改</button><button class="approve" data-review-order="${esc(orderNo)}" data-decision="approve">确认订单与费用</button></div>`,
+    `${collectionTypeBanner(o)}${o.fxPending?orderFxDetail(lines):''}${reviewFxPanel(orderNo,lines)}<div class="drawer-section"><h4>收件与商品核对</h4><div class="detail-row"><span>分销商</span><strong>${esc(o.distributor)}</strong></div>${orderRecipientSection(o)}${orderReviewItems(lines)}</div><div class="drawer-section" id="review-supplier-routing"></div><div class="drawer-section"><h4>单笔费用确认</h4><div class="payment-amounts"><label>操作费<input id="review-operation-fee" type="number" min="0" step="0.01" value="${operation.toFixed(2)}"></label><label>物流费<input id="review-logistics-fee" type="number" min="0" step="0.01" value="${logistics.toFixed(2)}"></label></div><label class="check-row"><input id="review-expedited" type="checkbox" ${o.expedited ? "checked" : ""}><span>加急物流渠道</span></label><label>物流渠道/费用说明<input id="review-shipping-note" value="${esc(o.shippingFeeNote || "")}" placeholder="例如 UPS Next Day Air"></label><div class="detail-row"><span>订单类型</span><strong>${o.cod ? "代收 · 从代收款扣除全部费用" : "非代收 · 实际余额足额抵扣或凭证审核通过后发货"}</strong></div>${!o.cod ? `<div class="detail-row"><span>待返净余额（负数待冲抵）</span><strong>${money(balance)}</strong></div>` : ""}<label>审核备注<textarea id="order-review-note" placeholder="驳回时必须填写原因"></textarea></label></div><div class="drawer-actions"><button class="reject" data-review-order="${esc(orderNo)}" data-decision="reject">驳回修改</button><button class="approve" data-review-order="${esc(orderNo)}" data-decision="approve">确认订单与费用</button></div>`,
   );
   if(o.paymentProofKey){
     byId('order-review-note').closest('.drawer-section').insertAdjacentHTML('beforeend',`<div class="drawer-section"><h4>随订单提交的收款资料</h4>${proofActions(o)}<p>${esc(o.paymentMethod||'')} · ${esc(o.paymentNote||'')}</p><div class="payment-amounts"><label>核实到账金额（USD）<input id="combined-paid" type="number" min="0.01" step="0.01" value="${Number(o.paidAmount||0)}"></label><label>交易流水号<input id="combined-reference" value="${esc(o.paymentReference||'')}"></label></div><label>本次审核<select id="combined-decision"><option value="confirm">确认订单与收款</option><option value="pending">订单通过，付款待核实</option></select></label>${o.cod?'<label>待返余额抵扣后仍有差额时<select id="combined-mode"><option value="topup">等待补付剩余差额后放行</option><option value="credit">剩余差额使用授信（需填写审核原因）</option></select></label>':''}<p class="field-hint">按本次审核锁定后的费用核销。金额不符保留凭证并标记付款异常，不会自动放行或重复抵扣待返余额。</p></div>`);
@@ -1961,43 +1960,14 @@ async function reviewOrder(orderNo, approved) {
   );
   renderRole("operations", 6);
 }
-function fulfillmentSourcePicker(o, id) {
-  return `<label>发货来源<select id="${id}"><option value="warehouse" ${o.fulfillmentSource !== "external" ? "selected" : ""}>本仓发货（扣本仓库存）</option><option value="external" ${o.fulfillmentSource === "external" ? "selected" : ""}>其他渠道发货（不扣本仓库存）</option></select></label>`;
-}
 function openFulfillmentSource(orderNo){const o=db.orders.find(x=>x.orderNo===orderNo);if(!o||currentRole!=='operations')return;
- showDrawer('FULFILLMENT SOURCE',`发货来源 · ${esc(orderNo)}`,`<div class="drawer-section" id="source-supplier-routing"></div><label>修改原因<textarea id="fulfillment-source-reason" placeholder="填写分配或变更原因"></textarea></label><div class="drawer-actions one"><button class="approve" data-save-fulfillment-source="${esc(orderNo)}">保存发货安排</button></div>`);mountSupplierRouting(orderNo,'source-supplier-routing');
+ showDrawer('FULFILLMENT SOURCE',`供应商履约分配 · ${esc(orderNo)}`,`<div class="drawer-section" id="source-supplier-routing"></div><label>修改原因<textarea id="fulfillment-source-reason" placeholder="填写分配或变更原因"></textarea></label><div class="drawer-actions one"><button class="approve" data-save-fulfillment-source="${esc(orderNo)}">保存发货安排</button></div>`);mountSupplierRouting(orderNo,'source-supplier-routing');
 }
 async function saveFulfillmentSource(orderNo){const reason=byId('fulfillment-source-reason').value.trim();if(!reason)return toast('请填写修改原因');let routing;try{routing=supplierRoutingBody('source-supplier-routing',orderNo);}catch(e){return toast(e.message);}
  if(!await persistOrderAction(orderNo,'set_fulfillment_source',{...routing,reason}))return;closeDrawer();renderRole('operations',6);toast('发货安排已保存，满足发货条件后自动放行');}
 async function openTrackingEditor(orderNo) {
   if(await openSupplierOrderTracking(orderNo))return;
-  const o = db.orders.find((x) => x.orderNo === orderNo);
-  if (!o) return;
-  if (o.paymentStatus !== "已付款")
-    return toast("付款审核通过后才能上传物流单号");
-  showDrawer(
-    "SHIPMENT",
-    `上传物流 · ${orderNo}`,
-    `<div class="drawer-section"><h4>物流信息</h4>${fulfillmentSourcePicker(o,"tracking-source")}<label>承运商<select id="tracking-carrier">${fulfillmentCarrierOptions(o.carrier)}</select></label><label>物流跟踪号<input id="tracking-number" value="${esc(o.trackingNo || "")}" placeholder="必填"></label><label>发货备注<textarea id="tracking-note" placeholder="选填"></textarea></label></div><div class="drawer-actions one"><button class="approve" data-save-tracking="${esc(orderNo)}">确认发货并保存</button></div>`,
-  );
-}
-async function saveTracking(orderNo) {
-  const carrier = byId("tracking-carrier").value,
-    trackingNo = byId("tracking-number").value.trim(),
-    note = byId("tracking-note").value.trim();
-  if (!trackingNo) return toast("请填写物流跟踪号");
-  if (
-    !(await persistOrderAction(orderNo, "shipment", {
-      carrier,
-      trackingNo,
-      note,
-      source: byId("tracking-source").value,
-    }))
-  )
-    return;
-  closeDrawer();
-  toast("物流单号已保存，订单已发货");
-  renderRole("operations", 6);
+  openFulfillmentSource(orderNo);
 }
 function operationsEditRights(o) {
   const preReview =
@@ -2185,8 +2155,8 @@ function operationsOrderNextStep(o) {
     return { label: "等待分销商付款", tone: "blue", flow: "payment_review" };
   if (o.cod && o.settlementStatus === "返款异常")
     return { label: "返款异常待处理", tone: "red", flow: "exception" };
-  if (o.fulfillmentStatus === "待采购")
-    return { label: "待采购入库", tone: "amber", flow: "fulfillment" };
+  if (!["已发货","已签收"].includes(o.fulfillmentStatus) && orderFulfillmentRoute(o)!=="supplier")
+    return { label: "待分配履约供应商", tone: "amber", flow: "fulfillment" };
   if (orderFulfillmentRoute(o) === "supplier" && !["已发货", "已签收"].includes(o.fulfillmentStatus))
     return { label: "待供应商发货", tone: "amber", flow: "fulfillment" };
   if (!o.trackingNo)
@@ -2298,11 +2268,10 @@ function operationsOrdersTable(groups) {
                         ? `<button class="action-button" data-guarantee-shipping="${esc(o.orderNo)}">担保发货</button>`
                       : o.paymentStatus !== "已付款"
                         ? ""
-                        : ((o.fulfillmentStatus === "待采购" && orderFulfillmentRoute(o) === "warehouse") ||
-                            (orderFulfillmentRoute(o) === "supplier" && !["已发货", "已签收"].includes(o.fulfillmentStatus)))
-                          ? `<button class="action-button" data-follow-fulfillment="${esc(o.orderNo)}">跟进供应商履约</button>`
-                          : !o.trackingNo
-                            ? `<button class="action-button" data-upload-tracking="${esc(o.orderNo)}">上传物流</button>`
+                        : !["已发货","已签收"].includes(o.fulfillmentStatus) && orderFulfillmentRoute(o) !== "supplier"
+                          ? `<button class="action-button" data-fulfillment-source="${esc(o.orderNo)}">分配履约供应商</button>`
+                          : !["已发货","已签收"].includes(o.fulfillmentStatus)
+                            ? `<button class="action-button" data-follow-fulfillment="${esc(o.orderNo)}">跟进供应商履约</button>`
                             : o.fulfillmentStatus !== "已签收"
                               ? `<button class="action-button" data-confirm-delivery="${esc(o.orderNo)}">确认签收</button>`
                               : o.cod &&
@@ -2319,7 +2288,7 @@ function operationsOrdersTable(groups) {
         `<div class="ops-review-payment"><span>审核</span>${reviewBadge(review)}<span>付款</span>${orderPaymentBadge(o)}</div>`,
         `<div class="order-state-stack">${fulfillmentBadge(o,g)}${logisticsBadge(o,g)}</div>${tracking}${orderFulfillmentRoute(o) !== "warehouse" ? status(fulfillmentSourceLabel(o),"blue") : ""}`,
         `${refund}${refundNotePreview(o)}`,
-        `<div class="order-next-step">${status(next.label, next.tone)}<div class="inline-actions"><button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看明细</button><button class="action-button secondary" data-view-payment-proofs="${esc(o.orderNo)}">付款凭证</button><button class="action-button secondary" data-edit-operations-order="${esc(o.orderNo)}">修改订单</button>${!isVoidedOrder(o) ? `<button class="action-button secondary" data-fulfillment-source="${esc(o.orderNo)}">发货来源</button>` : ""}${action}</div></div>`,
+        `<div class="order-next-step">${status(next.label, next.tone)}<div class="inline-actions"><button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看明细</button><button class="action-button secondary" data-view-payment-proofs="${esc(o.orderNo)}">付款凭证</button><button class="action-button secondary" data-edit-operations-order="${esc(o.orderNo)}">修改订单</button>${review==="已确认" && (orderFulfillmentRoute(o)==="supplier" || o.paymentStatus!=="已付款") && !isVoidedOrder(o) && !g.some(x=>x.trackingNo||["已发货","已签收"].includes(x.fulfillmentStatus)) ? `<button class="action-button secondary" data-fulfillment-source="${esc(o.orderNo)}">履约分配</button>` : ""}${action}</div></div>`,
       ];
     }),
     "distributor-order-scroll operations-order-scroll",
@@ -2503,7 +2472,7 @@ function filteredDistributorProducts() {
 }
 function distributorSupplyLabel(s,available) {
   if (s.inventoryMode === "external") return "外部系统管理库存，可下单";
-  if (available <= 0) return "本仓无现货，可下单";
+  if (available <= 0) return "供应商库存为 0，可下单";
   return available <= s.lowStock ? "库存紧张" : "可下单";
 }
 function distributorProductResults() {
@@ -2513,7 +2482,7 @@ function distributorProductResults() {
     rows = products.map((s) => {
       const available = inv[s.sku]?.available || 0,
         supply = distributorSupplyLabel(s,available),
-        label = status(supply, supply === "本仓无现货，可下单" || supply === "库存紧张" ? "amber" : "green");
+        label = status(supply, supply === "供应商库存为 0，可下单" || supply === "库存紧张" ? "amber" : "green");
       return [
         s.sku,
         skuProductCell(s),
@@ -2905,9 +2874,9 @@ function distributorOrderNextStep(o, lines = [o]) {
   if (isPartiallyShipped(lines))
     return {label:"部分发货",tone:"blue",flow:"fulfillment"};
   if (o.fulfillmentStatus === "待采购")
-    return { label: "待采购", tone: "amber", flow: "fulfillment" };
+    return { label: "待分配履约供应商", tone: "amber", flow: "fulfillment" };
   if (["已锁库", "待发货", "待锁库"].includes(o.fulfillmentStatus))
-    return { label: orderFulfillmentRoute(o) === "warehouse" ? "待运营发货" : fulfillmentDisplayStatus(o), tone: "blue", flow: "fulfillment" };
+    return { label: orderFulfillmentRoute(o) === "warehouse" ? "待分配履约供应商" : fulfillmentDisplayStatus(o), tone: "blue", flow: "fulfillment" };
   if (o.cod && o.settlementStatus === "待返款")
     return { label: "待运营返款", tone: "amber", flow: "refund" };
   if (o.fulfillmentStatus === "已发货")
@@ -7056,8 +7025,6 @@ byId("action-drawer").addEventListener("click", (e) => {
       review.dataset.reviewOrder,
       review.dataset.decision === "approve",
     );
-  const tracking = e.target.closest("[data-save-tracking]");
-  if (tracking) return saveTracking(tracking.dataset.saveTracking);
 });
 byId("workspace-content").addEventListener(
   "change",
@@ -7260,7 +7227,7 @@ byId("action-drawer").addEventListener("click", (e) => {
   if (e.target.closest("[data-submit-password]")) return changePassword();
 });
 function orderSkuPreview(lines) {
-  const supplierOrder = lines.some(x=>orderFulfillmentRoute(x)==="supplier");
+  const supplierOrder = lines.some(x=>orderFulfillmentRoute(x)==="supplier" || needsSupplierAssignment(x));
   const inv = currentRole === "operations" && !supplierOrder ? inventory() : null;
   return `<div class="sku-preview">${lines
     .slice(0, 2)
