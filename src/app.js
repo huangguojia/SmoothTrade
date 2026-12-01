@@ -770,11 +770,12 @@ function save() {
     if(!saveConflict)persistState();
   }, 120);
 }
-async function hydrateState() {
+async function hydrateState(acceptResult = () => true) {
   if(saveConflict)throw Error("有未保存的冲突草稿，请先处理底部提示");
   const res = await fetch("/api/state"),
     data = await res.json();
   if (!res.ok) throw Error(data.error || "读取数据库失败");
+  if (!acceptResult()) return false;
   serverVersion = data.version || 0;
   PFLocale.setUser(sessionUser?.username, data.state);
   if (data.state) {
@@ -812,6 +813,7 @@ async function hydrateState() {
     );
   } else if (sessionUser?.role === "admin") await persistState();
   else throw Error("数据库尚未初始化，请先使用管理员账号登录");
+  return true;
 }
 async function refreshCurrentTable(button) {
   if (syncing) return toast("数据正在同步，请稍候");
@@ -924,15 +926,15 @@ function generateOrderNo(date) {
   } while (used.has(id));
   return id;
 }
-function generatePurchaseNo(date) {
+function nextPurchaseBatch(date) {
   const prefix = `PO-${String(date).replaceAll("-", "")}-`,
     used = new Set(db.purchases.map((p) => p.poNo || p.batch));
-  let id;
+  let id, sequence = Number(db.purchaseSequence || 0);
   do {
-    db.purchaseSequence = Number(db.purchaseSequence || 0) + 1;
-    id = prefix + String(db.purchaseSequence).padStart(4, "0");
+    sequence++;
+    id = prefix + String(sequence).padStart(4, "0");
   } while (used.has(id));
-  return id;
+  return {id, sequence};
 }
 function visibleSkus() {
   const customerSku = new Set(customerOrders().map((o) => o.sku));
@@ -1810,7 +1812,7 @@ function supplierInventoryPage(page) {
     setTimeout(loadSupplierStockPanel,0);
     return heading+'<div id="supplier-valued-inventory" aria-live="polite">正在读取库存台账…</div>';
   }
-  const actions = '<button class="action-button secondary" data-template="purchase">下载采购模板</button>' + importButton("purchase", "导入采购");
+  const actions = '<button class="action-button secondary" data-template="purchase">下载采购模板</button><button class="primary-button" data-purchase-import>⇧ 导入采购</button>';
   return opHeader("采购入库", externallyManaged ? "当前库存由外部系统管理，发货无需在此登记采购入库。" : "登记本供应商采购批次、成本、实收及破损数量。", actions, {hideCustomer:true}) + purchaseBatchPanel();
 }
 function orderReviewState(o) {
@@ -4788,7 +4790,77 @@ function expandWideOrderRows(input) {
     return items.map(([, item]) => ({ ...row, sku: item.sku, qty: item.qty }));
   });
 }
+async function savePurchaseReceipt(rows, sequence) {
+  if (syncing || saveConflict) throw Error('请先完成当前保存或处理页面上的保存提示');
+  const user = sessionUser, batches = new Map();
+  for (const r of rows) {
+    const key = r.poNo || r.batch;
+    if (!batches.has(key)) batches.set(key, []);
+    batches.get(key).push({...r, poNo:key, supplier:r.supplier || r.channel, status:r.status || '已入库',
+      qty:Number(r.qty), receivedQty:Number(r.receivedQty === '' ? r.qty : r.receivedQty),
+      damagedQty:Number(r.damagedQty), price:Number(r.price), domesticFreight:Number(r.domesticFreight),
+      internationalFreight:Number(r.internationalFreight), tax:Number(r.tax), otherCost:Number(r.otherCost)});
+  }
+  const changes = [...batches].map(([key,after])=>({field:'purchases',key,before:[],after}));
+  if (sequence !== undefined) changes.push({field:'purchaseSequence',before:db.purchaseSequence??0,after:sequence});
+  syncing = true;
+  try {
+    const result = await supplierRequest('state/changes', {changes, auditLogs:[]});
+    if (sessionUser !== user) return;
+    db = result.state;
+    stateSaveBase = structuredClone(db);
+    serverVersion = result.version;
+    if (currentRole === 'supplier' && currentPage === 5) {
+      currentCategory = 'ALL';
+      applyPreset('all');
+      renderRole(currentRole,currentPage);
+    }
+    return `导入完成：${batches.size} 个采购批次，${rows.length} 条 SKU 明细。采购单号：${[...batches.keys()].join('、')}`;
+  } catch (error) {
+    if (!error.status || error.status >= 500) throw Error(`未能确认保存结果，请先核对采购批次 ${[...batches.keys()].join('、')}`);
+    throw error;
+  } finally {
+    syncing = false;
+  }
+}
+let purchaseImportInProgress=false;
+function openPurchaseImport() {
+  if (currentRole !== 'supplier') return;
+  if (purchaseImportInProgress) return toast('正在导入采购文件，请稍候');
+  showDrawer('采购入库','导入采购',`<div class="drawer-section" id="purchase-import-area">
+    <label>选择采购文件<input id="file-purchase" type="file" accept=".csv,.xlsx,.xls"></label>
+    <p class="drawer-help">选择或拖入采购表格，校验通过后会登记入库。</p>
+    <p id="purchase-import-result" role="status" aria-live="polite">等待选择文件</p></div>`);
+  const area=byId('purchase-import-area'), input=byId('file-purchase'), result=byId('purchase-import-result');
+  if (!area || !input) return;
+  async function receive(file) {
+    if (!file || input.disabled || purchaseImportInProgress) return;
+    purchaseImportInProgress=true;
+    input.disabled=true;
+    result.textContent=`正在导入 ${file.name}…`;
+    try {
+      if (!/\.(csv|xlsx?)$/i.test(file.name)) throw Error('请选择 CSV、XLSX 或 XLS 采购文件');
+      const message=await importFile('purchase',file);
+      if (!message) return;
+      result.textContent=file.name+' · '+message;
+      toast(message);
+    } catch (error) {
+      result.textContent=file.name+' · '+(error.message||'导入失败');
+      input.disabled=false;
+      input.value='';
+      toast(error.message||'导入失败');
+    } finally {
+      purchaseImportInProgress=false;
+    }
+  }
+  input.addEventListener('change',()=>receive(input.files[0]));
+  area.addEventListener('dragover',e=>e.preventDefault());
+  area.addEventListener('drop',e=>{e.preventDefault();if(e.dataTransfer.files.length===1)receive(e.dataTransfer.files[0]);
+    else if(!input.disabled)result.textContent='请每次选择一份采购文件';});
+  input.click();
+}
 async function importFile(type, file) {
+  const importUser=sessionUser;
   if (type === "purchase" && currentRole !== "supplier") throw Error("请使用供应商账号登记采购入库");
   if (syncing) throw Error("数据正在保存，请稍候再导入");
   if (syncTimer) {
@@ -4802,6 +4874,7 @@ async function importFile(type, file) {
   if(['sku','supplier-sku'].includes(type))throw Error('当前账号不能使用此导入入口');
   const sourceType = type === "distorder" ? "order" : type;
   const inputRows = await readRows(file, sourceType);
+  if (type==='purchase' && (sessionUser!==importUser || currentRole!=='supplier')) throw Error('登录账号已改变，请重新选择采购文件');
   const wideOrder =
     sourceType === "order" &&
     inputRows.some((r) =>
@@ -4857,6 +4930,7 @@ async function importFile(type, file) {
     return;
   }
   if (type === "purchase") {
+    let sequence;
     const isSimpleTemplate =
       rows.some(
         (r) =>
@@ -4881,8 +4955,7 @@ async function importFile(type, file) {
       ])
         if (!rows.some((r) => r[key] !== ""))
           throw Error(`必须填写${label}，金额为 0 时请填写 0`);
-      const date = new Date().toISOString().slice(0, 10),
-        batch = generatePurchaseNo(date),
+      const date = localISO(new Date()),
         seen = new Set(),
         batchValue = rows.reduce(
           (sum, r) => sum + Number(r.price) * Number(r.qty),
@@ -4944,10 +5017,12 @@ async function importFile(type, file) {
         throw Error(
           `总运费应为 ${calculatedFreight.toFixed(2)}（运费 + 超件费用 + 指定渠道费用）`,
         );
+      const next = nextPurchaseBatch(date);
+      sequence = next.sequence;
       rows.forEach((r) =>
         Object.assign(r, {
-          poNo: batch,
-          batch,
+          poNo: next.id,
+          batch: next.id,
           date,
           supplier: "采购模板导入",
           currency: db.skus.find((s) => s.sku === r.sku)?.currency || "USD",
@@ -4996,6 +5071,7 @@ async function importFile(type, file) {
         lineKeys.add(lineKey);
       }
     }
+    return savePurchaseReceipt(rows, sequence);
   }
   if (sourceType === "order") {
     const groups = new Map(),
@@ -5207,25 +5283,6 @@ async function importFile(type, file) {
       }
     });
   }
-  if (sourceType === "purchase")
-    rows.forEach((r) => {
-      const item = {
-        ...r,
-        poNo: r.poNo || r.batch,
-        supplier: r.supplier || r.channel,
-        status: r.status || "已入库",
-        qty: +r.qty || 0,
-        receivedQty: r.receivedQty !== "" ? +r.receivedQty : +r.qty || 0,
-        damagedQty: +r.damagedQty || 0,
-        price: +r.price || 0,
-        domesticFreight: +r.domesticFreight || 0,
-        internationalFreight: +r.internationalFreight || 0,
-        tax: +r.tax || 0,
-        otherCost: +r.otherCost || 0,
-      };
-      db.purchases.push(item);
-      added++;
-    });
   if (sourceType === "order") {
     const pending = new Map(),
       orderItems = [],
@@ -5294,18 +5351,11 @@ async function importFile(type, file) {
   const message =
     sourceType === "order"
       ? `导入完成：系统生成 ${new Set(rows.map((r) => r.orderNo)).size} 个订单号，新增 ${added} 条 SKU 明细`
-      : sourceType === "purchase"
-        ? `导入完成：${new Set(rows.map((r) => r.poNo || r.batch)).size} 个采购批次，新增 ${added} 条 SKU 明细`
-        : `导入完成：新增 ${added}，更新 ${updated}`;
+      : `导入完成：新增 ${added}，更新 ${updated}`;
   if (sourceType === "sku") {
     currentCategory = "ALL";
     currentCustomer = "ALL";
     currentPage = 3;
-  }
-  if (sourceType === "purchase") {
-    currentCustomer = "ALL";
-    currentPage = 5;
-    applyPreset("all");
   }
   if (sourceType === "order") {
     try {
@@ -6733,6 +6783,7 @@ byId("workspace-content").addEventListener("click", (e) => {
   if (b.dataset.editSku) return openSkuEditor(b.dataset.editSku);
   if (b.dataset.purchaseDetail)
     return openPurchaseDetail(b.dataset.purchaseDetail);
+  if (b.hasAttribute('data-purchase-import')) return openPurchaseImport();
   if (b.dataset.import) byId(`file-${b.dataset.import}`).click();
   if (b.dataset.template) {
     if (["order", "distorder"].includes(b.dataset.template))

@@ -1724,3 +1724,9 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 基础报价适用于国内和国外发货。某地另填专价时，仅在该地优先使用。	The base price applies to both origins. An origin-specific price takes precedence at that origin.	El precio base se aplica a ambos orígenes. El precio específico de un origen tiene prioridad allí.
 收款通过或获准先发货后，供应商可查看本方任务。	Suppliers see their tasks after payment approval or early shipment authorization.	Cada proveedor ve sus tareas tras aprobar el pago o el envío anticipado.
 正在读取 SKU 归属和报价…	Loading SKU suppliers and prices…	Cargando proveedores y precios de los SKU…
+选择采购文件	Choose a purchase file	Seleccionar un archivo de compras
+等待选择文件	Waiting for a file	Esperando un archivo
+选择或拖入采购表格，校验通过后会登记入库。	Choose or drop a purchase file. Valid receipts are added to stock.	Seleccione o arrastre un archivo de compras. Las recepciones válidas se registran en el inventario.
+请每次选择一份采购文件	Choose one purchase file at a time	Seleccione un archivo de compras a la vez
+请选择 CSV、XLSX 或 XLS 采购文件	Choose a CSV, XLSX or XLS purchase file	Seleccione un archivo de compras CSV, XLSX o XLS
+正在导入采购文件，请稍候	Importing the purchase file. Please wait.	Se está importando el archivo de compras. Espere.

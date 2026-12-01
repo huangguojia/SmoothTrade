@@ -607,7 +607,15 @@ window.addEventListener('focus',async()=>{
  if(supplierFocusRefreshing||document.hidden||byId('action-drawer')?.classList.contains('show')||document.activeElement?.matches('input,textarea,select'))return;
  const role=currentRole,page=currentPage;if(byId('supplier-earnings'))return loadSupplierEarnings();if(byId('settlement-bill-list'))return loadSettlementBills(false);if(byId('settlement-content')){await loadSettlementCenter(false);return;}if(!sessionUser||!(role==='supplier'||(role==='operations'&&[6,9].includes(page))))return;
  supplierFocusRefreshing=true;const scroll=[...document.querySelectorAll('.supplier-table-scroll,.operations-order-scroll')].map(el=>({selector:el.classList.contains('supplier-table-scroll')?'.supplier-table-scroll':'.operations-order-scroll',top:el.scrollTop}));
- try{if(byId('supplier-content'))await loadSupplierWorkspace();else{await hydrateState();if(currentRole===role&&currentPage===page&&!byId('action-drawer')?.classList.contains('show'))renderRole(role,page);}for(const s of scroll){const el=document.querySelector(s.selector);if(el)el.scrollTop=s.top;}}catch(e){}finally{supplierFocusRefreshing=false;}
+ try{
+   if(byId('supplier-content'))await loadSupplierWorkspace();
+   else{
+     const version=serverVersion;
+     const stillViewing=()=>currentRole===role && currentPage===page && !syncing && serverVersion===version && !byId('action-drawer')?.classList.contains('show');
+     if(await hydrateState(stillViewing))renderRole(role,page);
+   }
+   for(const s of scroll){const el=document.querySelector(s.selector);if(el)el.scrollTop=s.top;}
+ }catch(e){}finally{supplierFocusRefreshing=false;}
 });
 
 function renderRoutingPrices(){
