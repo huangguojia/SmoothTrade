@@ -1,5 +1,5 @@
 const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict'),{DatabaseSync}=require('node:sqlite');
-const db=new DatabaseSync(':memory:');for(const f of ['0000_profitflow_core.sql','0001_login_rate_limit.sql','0002_order_events.sql','0011_supplier_direct.sql','0012_supplier_sku_bindings.sql','0013_supplier_finance.sql','0014_supplier_prices.sql','0015_supplier_shipping.sql','0028_self_operated_suppliers.sql','0032_supplier_inventory_mode.sql'])db.exec(fs.readFileSync('drizzle/'+f,'utf8'));
+const db=new DatabaseSync(':memory:');for(const f of ['0000_profitflow_core.sql','0001_login_rate_limit.sql','0002_order_events.sql','0011_supplier_direct.sql','0012_supplier_sku_bindings.sql','0013_supplier_finance.sql','0014_supplier_prices.sql','0015_supplier_shipping.sql','0028_self_operated_suppliers.sql','0032_supplier_inventory_mode.sql','0033_supplier_category_memberships.sql'])db.exec(fs.readFileSync('drizzle/'+f,'utf8'));
 const state={categories:['A','B'],assignedCategories:['A','B'],skus:[{sku:'A1',name:'Product A',category:'A'},{sku:'B1',name:'Product B',category:'B'}],customers:[],systemUsers:[],orders:['A1','B1'].map(sku=>({orderNo:'O1',sku,qty:2,orderReviewStatus:'已确认',paymentStatus:'已付款',fulfillmentStatus:'待发货',recipientName:'Buyer',address1:'1 Road',city:'Town',state:'CA',postalCode:'12345',country:'US',distributorPrice:99,collectionAmount:1000,distributor:'secret'}))};
 db.prepare('INSERT INTO app_state VALUES(1,?,1,?,?)').run(JSON.stringify(state),'now','test');
 const env={DB:{prepare(sql){return {sql,args:[],bind(...a){this.args=a;return this},async first(){return db.prepare(sql).get(...this.args)||null},async all(){return {results:db.prepare(sql).all(...this.args)}},async run(){return {meta:{changes:db.prepare(sql).run(...this.args).changes}}}}},async batch(stmts){db.exec('BEGIN');try{const r=[];for(const s of stmts)r.push(await s.run());db.exec('COMMIT');return r;}catch(e){db.exec('ROLLBACK');throw e;}}}};
@@ -20,7 +20,13 @@ const before=JSON.stringify(db.prepare('SELECT * FROM app_state').get());
 const a=await call('suppliers',admin,{name:'Supplier A',username:'sup.a1',password:'Testing!2026',categories:['A']}),b=await call('suppliers',admin,{name:'Supplier B',username:'sup.b1',password:'Testing!2026',categories:['B']});assert.equal(a.status,200,JSON.stringify(a));assert.equal(b.status,200);
 assert.equal(before,JSON.stringify(db.prepare('SELECT * FROM app_state').get()));
 assert.equal((await call('suppliers',ops,{name:'bad'})).status,403);
-assert.equal((await call('suppliers',admin,{name:'duplicate',username:'sup.c1',password:'Testing!2026',categories:['A']})).status,409);assert.equal(db.prepare('SELECT count(*) n FROM supplier_accounts').get().n,2);
+const shared=await call('suppliers',admin,{name:'Supplier C',username:'sup.c1',password:'Testing!2026',categories:['A']});
+assert.equal(shared.status,200);
+assert.equal((await call('suppliers',admin,{name:'duplicate login',username:'sup.c1',password:'Testing!2026',categories:['A']})).status,409);
+assert.equal(db.prepare('SELECT count(*) n FROM supplier_accounts').get().n,3);
+const directory=(await call('suppliers',admin)).data.accounts;
+assert.deepEqual(directory.filter(x=>x.categories.includes('A')).map(x=>x.id).sort(),[a.data.id,shared.data.id].sort());
+assert.deepEqual(directory.filter(x=>x.defaultCategories.includes('A')).map(x=>x.id),[a.data.id]);
 assert.equal((await call('supplier-tasks/dispatch',{...ops,categories:['A']},{orderNo:'O1'})).status,404);
 assert.equal((await call('supplier-tasks/dispatch',ops,{orderNo:'O1'})).data.count,2);
 db.exec("INSERT INTO supplier_purchase_prices(supplier_id,sku,origin,currency,unit_cents,updated_at,updated_by) SELECT a.id,json_extract(s.value,'$.sku'),'国内发货','USD',300,'now','test' FROM supplier_accounts a,app_state r,json_each(r.payload,'$.skus') s;");
@@ -40,7 +46,7 @@ assert.equal((await call('supplier-tasks/'+ta.id+'/action',ops,{version:3,action
 assert(JSON.parse(db.prepare('SELECT payload FROM app_state').get().payload).orders.every(x=>x.fulfillmentStatus==='已发货'));
 assert.equal((await call('supplier-tasks/'+tb.id+'/action',ops,{version:3,action:'confirm'})).status,422);
 const shipped=JSON.parse(db.prepare('SELECT payload FROM app_state').get().payload).orders;assert(shipped.every(x=>x.fulfillmentStatus==='已发货'));assert.notEqual(shipped[0].trackingNo,shipped[1].trackingNo);
-assert.equal(db.prepare('SELECT count(*) n FROM supplier_events').get().n,8);
+assert.equal(db.prepare('SELECT count(*) n FROM supplier_events').get().n,9);
 // Uploaded logistics does not need approval; exceptions still block completion.
 let currentTask=db.prepare('SELECT * FROM supplier_tasks WHERE id=?').get(ta.id);
 assert.equal(currentTask.status,'已发货');assert.equal((await call('supplier-tasks/'+ta.id+'/action',ua,{version:currentTask.version,action:'ship',carrier:'UPS',trackingNo:'CHANGE'})).status,422);

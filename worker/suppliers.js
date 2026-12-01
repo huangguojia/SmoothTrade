@@ -50,6 +50,12 @@ function supplierBlocked(lines){return !lines.length||lines.some(x=>x.orderRevie
 function supplierPublicPayload(state,lines){const h=lines[0];return {recipientName:h.recipientName||'',address1:h.address1||'',address2:h.address2||'',city:h.city||'',state:h.state||'',postalCode:h.postalCode||'',country:h.country||'',phone:h.phone||h.recipientPhone||'',items:lines.map(x=>{const s=state.skus.find(s=>s.sku===x.sku);return {sku:x.sku,name:s?.name||x.sku,qty:Number(x.qty),category:s?.category||''};})};}
 function supplierScope(u,state,lines){return u.role==='admin'||(u.role==='operations'&&lines.length>0&&lines.every(x=>(u.categories||state.assignedCategories||[]).includes(state.skus.find(s=>s.sku===x.sku)?.category)));}
 function supplierEvent(env,u,id,action,detail,stamp,guard='',args=[],eventId=crypto.randomUUID()){return env.DB.prepare('INSERT INTO supplier_events(id,object_id,username,action,detail,created_at) SELECT ?,?,?,?,?,?'+(guard?' WHERE '+guard:'')).bind(eventId,id,u.username,action,detail,stamp,...args);}
+function supplierDispatchScope(state,lines){
+ const customer=state.customers?.find(c=>c.name===lines[0].distributor);
+ const scopes=buyerSupplierScopes(state,customer);
+ const skus=new Set(lines.map(x=>x.sku));
+ return skuOwnerGuard(scopes.length?state.skus.filter(p=>skus.has(p.sku)):[],scopes);
+}
 // Return one follow-up row per supplier task, plus order lines still on an older route.
 function operationsFulfillmentRows(state,user,ordersByNo,tasks,legacyOwnerName){
  const rows=[], covered=new Map(), inventoryByOwner=new Map();
@@ -147,9 +153,11 @@ async function suppliersApi(req,env,u,url){
  if(path==='/api/suppliers'&&method==='GET'){
   if(u.role==='supplier')return json({error:'无权访问供应商目录'},403);
   const accounts=(await env.DB.prepare('SELECT id,username,name,status,contact,version,supplier_type AS supplierType,inventory_mode AS inventoryMode FROM supplier_accounts ORDER BY created_at DESC').all()).results||[];
-  const bindings=(await env.DB.prepare('SELECT * FROM supplier_categories').all()).results||[];
+  const bindings=(await env.DB.prepare(`SELECT category,supplier_id,1 is_default FROM supplier_categories
+    UNION ALL SELECT m.category,m.supplier_id,0 FROM supplier_category_memberships m
+    WHERE NOT EXISTS (SELECT 1 FROM supplier_categories d WHERE d.category=m.category AND d.supplier_id=m.supplier_id)`).all()).results||[];
   const catalog=await supplierCatalog(env,state);
-  return json({legacyWarehouseSupplierId:state.legacyWarehouseSupplierId||null,accounts:accounts.map(x=>({...x,skuIds:catalog.filter(s=>s.supplierId===x.id).map(s=>s.sku),categories:bindings.filter(b=>b.supplier_id===x.id).map(b=>b.category)}))});
+  return json({legacyWarehouseSupplierId:state.legacyWarehouseSupplierId||null,accounts:accounts.map(x=>({...x,skuIds:catalog.filter(s=>s.supplierId===x.id).map(s=>s.sku),categories:bindings.filter(b=>b.supplier_id===x.id).map(b=>b.category),defaultCategories:bindings.filter(b=>b.supplier_id===x.id && b.is_default).map(b=>b.category)}))});
  }
  if(path==='/api/suppliers'&&method==='POST'){
   if(u.role!=='admin')return json({error:'仅管理员可以创建供应商'},403);
@@ -160,7 +168,7 @@ async function suppliersApi(req,env,u,url){
   if(password.length<10||password.length>128||!/[a-z]/.test(password)||!/[A-Z]/.test(password)||!/[0-9]/.test(password)||!/[\W_]/.test(password))return json({error:'密码需10–128位，包含大小写字母、数字、特殊字符'},422);
   if(stateUser(state,username))return json({error:'登录账号已被使用'},409);
   const id=crypto.randomUUID(),hash=await strongHash(password);
-  await env.DB.batch([env.DB.prepare('INSERT INTO supplier_accounts(id,username,name,password_hash,contact,created_at,updated_at,supplier_type,inventory_mode) VALUES(?,?,?,?,?,?,?,?,?)').bind(id,username,name,hash,String(b.contact||'').slice(0,160),stamp,stamp,supplierType,inventoryMode),...categories.map(c=>env.DB.prepare('INSERT INTO supplier_categories(category,supplier_id) VALUES(?,?)').bind(c,id)),supplierEvent(env,u,id,'创建供应商',JSON.stringify({name,categories,supplierType,inventoryMode}),stamp)]);
+  await env.DB.batch([env.DB.prepare('INSERT INTO supplier_accounts(id,username,name,password_hash,contact,created_at,updated_at,supplier_type,inventory_mode) VALUES(?,?,?,?,?,?,?,?,?)').bind(id,username,name,hash,String(b.contact||'').slice(0,160),stamp,stamp,supplierType,inventoryMode),...categories.map(c=>env.DB.prepare('INSERT INTO supplier_category_memberships(category,supplier_id) VALUES(?,?)').bind(c,id)),supplierEvent(env,u,id,'创建供应商',JSON.stringify({name,categories,supplierType,inventoryMode}),stamp)]);
   return json({ok:true,id});
  }
  if(/^\/api\/suppliers\/[^/]+\/account$/.test(path)&&method==='POST'){
@@ -190,8 +198,10 @@ async function suppliersApi(req,env,u,url){
     env.DB.prepare('UPDATE supplier_accounts SET status=?,password_hash=?,inventory_mode=?,version=version+1,updated_at=? WHERE id=? AND '+changed).bind(status,passwordHash,inventoryMode,stamp,id,...proof),
     env.DB.prepare('DELETE FROM supplier_sessions WHERE supplier_id=? AND '+changed).bind(id,...proof)];
   if(inventoryMode!==a.inventory_mode)changes.push(supplierEvent(env,u,id,'调整库存管理方式',JSON.stringify({before:a.inventory_mode,after:inventoryMode}),stamp,changed,proof));
-  if(categoryArgs.length)changes.push(env.DB.prepare('DELETE FROM supplier_categories WHERE supplier_id=? AND '+changed).bind(id,...proof),
-    ...categories.map(c=>env.DB.prepare('INSERT INTO supplier_categories(category,supplier_id) SELECT ?,? WHERE '+changed).bind(c,id,...proof)),
+  if(categoryArgs.length)changes.push(
+    env.DB.prepare('DELETE FROM supplier_categories WHERE supplier_id=? AND category NOT IN (SELECT value FROM json_each(?)) AND '+changed).bind(...categoryArgs,...proof),
+    env.DB.prepare('DELETE FROM supplier_category_memberships WHERE supplier_id=? AND category NOT IN (SELECT value FROM json_each(?)) AND '+changed).bind(...categoryArgs,...proof),
+    ...categories.map(c=>env.DB.prepare('INSERT INTO supplier_category_memberships(category,supplier_id) SELECT ?,? WHERE '+changed+' ON CONFLICT(category,supplier_id) DO NOTHING').bind(c,id,...proof)),
     supplierEvent(env,u,id,'调整供应商品类',JSON.stringify(categories),stamp,changed,proof));
   const result=await env.DB.batch(changes);
   if(result[0].meta.changes)return json({ok:true});
@@ -220,10 +230,12 @@ async function suppliersApi(req,env,u,url){
   if(supplierBlocked(lines)||lines.some(x=>['已发货','已签收'].includes(x.fulfillmentStatus)))return json({error:'仅审核和付款通过、未发货且未申请取消的订单可派单'},409);
   if(await env.DB.prepare("SELECT id FROM supplier_tasks WHERE order_no=? AND status!='已撤回' LIMIT 1").bind(lines[0].orderNo).first())return json({error:'该订单已分配，请勿重复派单'},409);
   const bindings=await supplierCatalog(env,state),groups=new Map();
+  const permission=supplierDispatchScope(state,lines), denied=await missingSkuOwnerError(env,permission);
+  if(denied)return json({error:denied},422);
   for(const x of lines){const category=state.skus.find(s=>s.sku===x.sku)?.category,id=bindings.find(c=>c.sku===x.sku&&c.supplierStatus==='正常')?.supplierId;if(!id)return json({error:`品类 ${category||x.sku} 尚未绑定正常供应商`},422);if(!groups.has(id))groups.set(id,[]);groups.get(id).push(x);}
   applyFulfillmentSource(lines,'external','供应商直接发货',u.username,stamp,'supplier');
   const writer=u.username+':supplier:'+crypto.randomUUID(),guard='EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)',args=[row.version+1,writer];
-  const changes=[env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?').bind(JSON.stringify(state),stamp,writer,row.version)];
+  const changes=[env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?'+permission.sql).bind(JSON.stringify(state),stamp,writer,row.version,...permission.args)];
   for(const [id,items] of groups){const taskId=crypto.randomUUID();changes.push(env.DB.prepare('INSERT INTO supplier_tasks(id,order_no,supplier_id,payload,created_at,updated_at) SELECT ?,?,?,?,?,? WHERE '+guard).bind(taskId,lines[0].orderNo,id,JSON.stringify(supplierPublicPayload(state,items)),stamp,stamp,...args),supplierEvent(env,u,taskId,'分配直发任务','按品类分派，发货时扣减承担履约的供应商库存',stamp,guard,args));}
   const result=await env.DB.batch(changes);return result[0].meta.changes?json({ok:true,count:groups.size}):json({error:'订单已更新，请刷新重试'},409);
  }
@@ -307,19 +319,22 @@ async function prepareSupplierRouting(env,state,lines,u,mode,assignments){
  if(tasks.some(t=>!['待放行','待接单','已撤回'].includes(t.status)))throw Error('供应商已接单，请先在供应商履约中撤回整单任务，再修改分配');
  if(await env.DB.prepare('SELECT p.task_id FROM supplier_bill_payments p JOIN supplier_tasks t ON t.id=p.task_id WHERE t.order_no=? LIMIT 1').bind(lines[0].orderNo).first())throw Error('订单已登记供应商付款，不能直接重新分配');
  const groups=new Map(),priceRows=[],shippingRows=[];
+ const permission=mode==='supplier'?supplierDispatchScope(state,lines):{sql:'',args:[]};
  if(mode==='supplier'){
+  const denied=await missingSkuOwnerError(env,permission);
+  if(denied)throw Error(denied);
   const providers=await supplierCatalog(env,state),prices=(await env.DB.prepare('SELECT * FROM supplier_purchase_prices').all()).results||[],shipping=(await env.DB.prepare('SELECT * FROM supplier_shipping_rates').all()).results||[];
   if(!Array.isArray(assignments)||assignments.length!==lines.length||new Set(assignments.map(a=>a.sku)).size!==lines.length)throw Error('请为每个 SKU 确认供应商');
   for(const x of lines){const category=state.skus.find(s=>s.sku===x.sku)?.category,a=assignments.find(a=>a.sku===x.sku);if(!a||!providers.some(p=>p.sku===x.sku&&p.supplierId===a.supplierId&&p.supplierStatus==='正常'))throw Error(`SKU ${x.sku} 的供应商未启用或未获该品类授权`);const origin=a.origin||'国内发货',price=prices.find(p=>p.supplier_id===a.supplierId&&p.sku===x.sku&&p.origin===origin);if(!price)throw Error(`SKU ${x.sku} 的${origin}采购价未设置，请先维护价格`);const freight=shipping.find(r=>r.supplier_id===a.supplierId&&r.origin===origin);if(!freight)throw Error(`该供应商的${origin}运费未设置，请联系管理员在供应商管理中配置`);if(freight.currency!==price.currency)throw Error('采购单价与供应商运费须使用同一币种');if(!shippingRows.some(r=>r.supplier_id===freight.supplier_id&&r.origin===freight.origin))shippingRows.push(freight);priceRows.push(price);x.supplierPurchaseSnapshot={supplierId:a.supplierId,origin,currency:price.currency,unitCents:price.unit_cents,priceVersion:price.version,shipping:{cents:freight.shipping_cents,currency:freight.currency,version:freight.version}};if(!groups.has(a.supplierId))groups.set(a.supplierId,[]);groups.get(a.supplierId).push(x);}
  }
  for(const group of groups.values())if(new Set(group.map(x=>x.supplierPurchaseSnapshot.currency)).size>1||new Set(group.map(x=>x.supplierPurchaseSnapshot.origin)).size>1)throw Error('同一供应商的单笔订单须使用同一发货地点与币种');
- return {orderNo:lines[0].orderNo,tasks,groups,mode,priceRows,shippingRows};
+ return {orderNo:lines[0].orderNo,tasks,groups,mode,priceRows,shippingRows,permission};
 }
 function supplierRoutingGuard(plan){
  if(!plan)return {sql:'',args:[]};
  const priceSql=(plan.priceRows||[]).map(()=> ' AND EXISTS(SELECT 1 FROM supplier_purchase_prices WHERE supplier_id=? AND sku=? AND origin=? AND version=?)').join(''),priceArgs=(plan.priceRows||[]).flatMap(p=>[p.supplier_id,p.sku,p.origin,p.version]);
  const freightSql=(plan.shippingRows||[]).map(()=> ' AND EXISTS(SELECT 1 FROM supplier_shipping_rates WHERE supplier_id=? AND origin=? AND version=?)').join(''),freightArgs=(plan.shippingRows||[]).flatMap(p=>[p.supplier_id,p.origin,p.version]);
- return {sql:priceSql+freightSql+' AND NOT EXISTS(SELECT 1 FROM supplier_bill_payments p JOIN supplier_tasks t ON t.id=p.task_id WHERE t.order_no=?) AND (SELECT COUNT(*) FROM supplier_tasks WHERE order_no=?)=?'+plan.tasks.map(()=> ' AND EXISTS(SELECT 1 FROM supplier_tasks WHERE id=? AND version=?)').join(''),args:[...priceArgs,...freightArgs,plan.orderNo,plan.orderNo,plan.tasks.length,...plan.tasks.flatMap(t=>[t.id,t.version])]};
+ return {sql:(plan.permission?.sql||'')+priceSql+freightSql+' AND NOT EXISTS(SELECT 1 FROM supplier_bill_payments p JOIN supplier_tasks t ON t.id=p.task_id WHERE t.order_no=?) AND (SELECT COUNT(*) FROM supplier_tasks WHERE order_no=?)=?'+plan.tasks.map(()=> ' AND EXISTS(SELECT 1 FROM supplier_tasks WHERE id=? AND version=?)').join(''),args:[...(plan.permission?.args||[]),...priceArgs,...freightArgs,plan.orderNo,plan.orderNo,plan.tasks.length,...plan.tasks.flatMap(t=>[t.id,t.version])]};
 }
 function supplierRoutingWrites(env,plan,state,u,stamp,version,writer){
  if(!plan)return [];

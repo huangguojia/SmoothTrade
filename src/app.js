@@ -3992,7 +3992,7 @@ function adminAccountsPage() {
         `<div class="inline-actions"><button class="action-button" data-edit-cod-access="${esc(c.id)}">代收设置</button><button class="action-button secondary" data-reset-customer-password="${esc(c.id)}">重置密码</button><button class="action-button secondary" data-toggle-distributor-user="${esc(c.id)}">${c.status === "正常" ? "停用" : "启用"}</button></div>`,
       ];
     });
-  return `${adminHeader("账号与角色", "管理内部岗位账号、分销商登录身份以及代收权限与额度。", "<button class='primary-button' data-new-system-user='1'>＋ 新建内部账号</button>")}${panel("内部账号", `${systemRows.length} 个内部岗位账号`, table(["账号ID", "姓名", "登录账号", "角色", "数据范围", "状态", "操作"], systemRows))}<div style="height:15px"></div>${panel("分销商登录账号", `${distRows.length} 个外部业务账号 · 新账号默认不开通代收`, table(["分销商ID", "公司", "登录账号", "联系方式", "可见品类", "代收权限", "代收额度", "风险等级", "状态", "操作"], distRows))}`;
+  return `${adminHeader("账号与角色", "管理内部岗位账号、分销商登录身份以及代收权限与额度。", "<button class='primary-button' data-new-system-user='1'>＋ 新建内部账号</button>")}${panel("内部账号", `${systemRows.length} 个内部岗位账号`, table(["账号ID", "姓名", "登录账号", "角色", "数据范围", "状态", "操作"], systemRows))}<div style="height:15px"></div>${panel("分销商登录账号", `${distRows.length} 个外部业务账号 · 新账号默认不开通代收`, table(["分销商ID", "公司", "登录账号", "联系方式", "可见品类", "代收权限", "代收额度", "风险等级", "状态", "操作"], distRows), "<button class='action-button' data-new-customer='1'>开设分销商账号</button>")}`;
 }
 function adminPermissionsPage() {
   const categories = db.categories || [];
@@ -5640,12 +5640,28 @@ async function reportRefundIssue(orderNo) {
   toast("返款问题已提交运营处理");
   renderRole("distributor", 5);
 }
-function openNewCustomer() {
+async function openNewCustomer() {
   showDrawer(
     "DISTRIBUTOR ACCOUNT",
     "开设分销商账号",
-    `<label>分销商名称<input id="new-customer-name" placeholder="例如：Pacific Retail"></label><label>登录账号<input id="new-customer-account" placeholder="例如：pacific.client"></label><label>联系方式<input id="new-customer-contact" placeholder="邮箱或电话"></label><label>初始密码<input id="new-customer-password" value="Welcome@2026" type="text"></label><div class="drawer-section"><p class="drawer-help">该账号属于分销商。订单中的收件人属于分销商的最终客户，不创建运营端账号。</p></div><div class="drawer-actions one"><button class="approve" data-save-customer="1">创建分销商账号</button></div>`,
+    `<label>分销商名称<input id="new-customer-name" placeholder="例如：Pacific Retail"></label><label>登录账号<input id="new-customer-account" placeholder="例如：pacific.client"></label><label>联系方式<input id="new-customer-contact" placeholder="邮箱或电话"></label><label>初始密码<input id="new-customer-password" value="Welcome@2026" type="text"></label><div class="drawer-section" id="customer-supplier-scope"><h4>按品类选择可采购供应商</h4><p>正在读取可选供应商…</p></div><div class="drawer-actions one"><button class="approve" data-save-customer="1" disabled>创建分销商账号</button></div>`,
   );
+  const host = byId("customer-supplier-scope"), button = document.querySelector("[data-save-customer]");
+  try {
+    const {accounts} = await supplierRequest("suppliers");
+    if (!host.isConnected) return;
+    const categories = (currentRole==="operations" && db.systemUsers.find(x=>x.username===sessionUser.username)?.categories) || db.assignedCategories || [];
+    const categoryBySku = new Map(db.skus.map(s=>[s.sku,s.category]));
+    const rows = categories.map(category=>{
+      const choices = accounts.filter(a=>a.status==="正常" && (a.categories.includes(category) || a.skuIds.some(code=>categoryBySku.get(code)===category)));
+      if (!choices.length) return "";
+      return `<details><summary>${esc(category)}</summary>${choices.map(a=>`<label class="check-row"><input type="checkbox" data-buy-category="${esc(category)}" value="${esc(a.id)}"><span>${esc(a.name)} · ${esc(a.username)}</span></label>`).join("")}</details>`;
+    });
+    host.innerHTML = '<h4>按品类选择可采购供应商</h4><p class="drawer-help">展开品类可勾选一家或多家。品类下留空时，可以采购该品类全部供货方的商品。</p>'+rows.join("");
+    button.disabled = false;
+  } catch (e) {
+    host.textContent = e.message || "读取供应商失败，请重新打开表单";
+  }
 }
 let skuEditExpected = null, skuEditProduct = null;
 function openNewSku(mode = "single") {
@@ -5802,7 +5818,13 @@ async function saveCustomer() {
     const res = await fetch("/api/customers", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name, account, contact, password }),
+        body: JSON.stringify({ name, account, contact, password, supplierScope:Array.from(
+          document.querySelectorAll("#customer-supplier-scope [data-buy-category]:checked"), x=>[x.dataset.buyCategory,x.value],
+        ).reduce((list,[category,id])=>{
+          let row=list.find(r=>r.category===category);
+          if(!row){row={category,supplierIds:[]};list.push(row);}
+          row.supplierIds.push(id);return list;
+        },[]) }),
       }),
       data = await res.json();
     if (!res.ok) throw Error(data.errors?.[0] || data.error || "账号创建失败");
@@ -5810,7 +5832,7 @@ async function saveCustomer() {
     await hydrateState();
     closeDrawer();
     toast(`分销商账号 ${account} 已创建`);
-    renderRole("operations", 1);
+    renderRole(currentRole, 1);
   } catch (err) {
     toast(err.message || "账号创建失败，请重试");
     button.disabled = false;

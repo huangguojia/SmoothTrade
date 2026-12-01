@@ -1034,24 +1034,35 @@ function publicState(state, u) {
 const skuOwnerIdSql = `COALESCE(
     (SELECT supplier_id FROM supplier_sku_bindings WHERE sku=json_extract(p.value,'$.sku')),
     (SELECT supplier_id FROM supplier_categories WHERE category=json_extract(p.value,'$.category')))`;
-const missingSkuOwnerSql = `SELECT json_extract(p.value,'$.sku') AS sku FROM json_each(?) p
-  WHERE NOT EXISTS (SELECT 1 FROM supplier_accounts a WHERE a.id=${skuOwnerIdSql})`;
-function skuOwnerGuard(products) {
+const permittedSkuOwnerSql = `a.id=${skuOwnerIdSql} AND (json_type(p.value,'$.allowed') IS NULL OR
+  (a.status='正常' AND a.id IN (SELECT value FROM json_each(p.value,'$.allowed'))))`;
+const missingSkuOwnerSql = `SELECT json_extract(p.value,'$.sku') AS sku,json_type(p.value,'$.allowed') AS restricted FROM json_each(?) p
+  WHERE NOT EXISTS (SELECT 1 FROM supplier_accounts a WHERE ${permittedSkuOwnerSql})`;
+function buyerSupplierScopes(state,customer) {
+  const parentId=state.channelProgram?.links?.find(l=>l.childId===customer?.id)?.parentId;
+  const parent=parentId && state.customers.find(c=>c.id===parentId);
+  return [customer?.supplierScope,parent?.supplierScope].filter(Boolean);
+}
+function skuOwnerGuard(products,scopes=[]) {
   const pairs=new Map(products.map(p=>[p.sku,p.category]));
-  const args=pairs.size?[JSON.stringify(Array.from(pairs,([sku,category])=>({sku,category})))]:[];
+  const args=pairs.size?[JSON.stringify(Array.from(pairs,([sku,category])=>{
+    const lists=scopes.map(scope=>scope.find(r=>r.category===category)?.supplierIds).filter(Boolean);
+    return lists.length ? {sku,category,allowed:lists[0].filter(id=>lists.every(ids=>ids.includes(id)))} : {sku,category};
+  }))]:[];
   return {args,sql:args.length?' AND NOT EXISTS ('+missingSkuOwnerSql+')':''};
 }
 async function missingSkuOwnerError(env,guard) {
   if(!guard.args.length)return '';
   const row=await env.DB.prepare(missingSkuOwnerSql+' LIMIT 1').bind(...guard.args).first();
+  if(row?.restricted)return 'SKU '+row.sku+' 的供应商不在该分销商可采购范围内';
   return row?'SKU '+row.sku+' 缺少供应商绑定，请管理员配置品类默认供应商或指定 SKU 供应商':'';
 }
 async function buyerCatalogState(env,state,u) {
   const view=publicState(state,u);
   if(u.role!=='distributor'||!view.skus.length)return view;
-  const guard=skuOwnerGuard(view.skus);
+  const guard=skuOwnerGuard(view.skus,buyerSupplierScopes(state,view.customers[0]));
   const rows=(await env.DB.prepare(`SELECT json_extract(p.value,'$.sku') AS sku,a.inventory_mode FROM json_each(?) p
-    JOIN supplier_accounts a ON a.id=${skuOwnerIdSql}`).bind(...guard.args).all()).results;
+    JOIN supplier_accounts a ON ${permittedSkuOwnerSql}`).bind(...guard.args).all()).results;
   const modes=new Map(rows.map(p=>[p.sku,p.inventory_mode]));
   view.skus=view.skus.filter(p=>modes.has(p.sku)).map(p=>modes.get(p.sku)==='external'?{...p,inventoryMode:'external',availableQty:null}:p);
   return view;
@@ -2442,7 +2453,7 @@ async function performOrderCollectionAction(env, u, action, body) {
     ].slice(0, 1000);
     const now=new Date().toISOString(),writer=u.username+':create:'+crypto.randomUUID();
     const guard=' WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)';
-    const ownership=skuOwnerGuard(orderProducts);
+    const ownership=skuOwnerGuard(orderProducts,buyerSupplierScopes(state,customer));
     const stored = {...state,orders:[...previous.orders,...newLines]};
     const statements=[env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?'+ownership.sql).bind(JSON.stringify(stored),now,writer,row.version,...ownership.args)];
     for(const entry of created){
@@ -3739,7 +3750,7 @@ async function performRejectedOrderAction(env, u, orderNo, action, body) {
       action === "delete_rejected"
         ? JSON.stringify({ deleted: true })
         : orderEventSnapshot(lines[0]);
-    const ownership=skuOwnerGuard(orderProducts);
+    const ownership=skuOwnerGuard(orderProducts,buyerSupplierScopes(state,customer));
     const result = await env.DB.prepare(
       "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?"+ownership.sql,
     )
@@ -3985,6 +3996,11 @@ async function skuImageApi(req,env,u,code){
   const write=req.method==='POST';
   const supplierAccess=u.role==='supplier'&&!write&&req.method==='GET'&&(await supplierCatalog(env,state)).some(s=>s.sku===code&&s.supplierId===u.supplierId);
   if(!supplierAccess&&!canAccessSkuImage(state,u,sku,write))return json({error:'无权访问产品图片'},403);
+  if(u.role==='distributor'){
+    const scopes=buyerSupplierScopes(state,state.customers.find(c=>c.id===u.distributorId));
+    if(scopes.length && await missingSkuOwnerError(env,skuOwnerGuard([sku],scopes)))
+      return json({error:'商品不在可采购供应商范围内'},403);
+  }
   if(req.method==='GET'){
     if(!sku.imageKey)return json({error:'暂无产品图片'},404);
     const variant=new URL(req.url).searchParams.get('view');
@@ -4649,7 +4665,17 @@ async function api(req, env, url, ctx) {
       "SELECT payload,version FROM business_state WHERE id=1",
     ).first();
     if (!row) return json({ error: "数据库尚未初始化" }, 409);
-    const state = normalizeState(JSON.parse(row.payload));
+    const state = JSON.parse(row.payload);
+    const visibleCategories = (u.role==='operations' && state.systemUsers.find(x=>x.username===u.username)?.categories) || state.assignedCategories || [];
+    const scope = body.supplierScope ?? [];
+    if (!Array.isArray(scope) || scope.some(r=>!r || !visibleCategories.includes(r.category) ||
+        !Array.isArray(r.supplierIds) || !r.supplierIds.length || !r.supplierIds.every(id=>typeof id==='string' && id.length>0) ||
+        new Set(r.supplierIds).size!==r.supplierIds.length) || new Set(scope.map(r=>r.category)).size!==scope.length)
+      return json({error:'请选择可见品类下有效的供应商'},422);
+    const options = scope.flatMap(r=>r.supplierIds.map(id=>({category:r.category,id})));
+    const invalidOption = `SELECT 1 FROM json_each(?) p WHERE NOT EXISTS (
+      SELECT 1 FROM supplier_category_options c JOIN supplier_accounts a ON a.id=c.supplier_id AND a.status='正常'
+      WHERE c.category=json_extract(p.value,'$.category') AND c.supplier_id=json_extract(p.value,'$.id'))`;
     if (
       (state.customers || []).some(
         (c) => String(c.account).toLowerCase() === account,
@@ -4680,7 +4706,8 @@ async function api(req, env, url, ctx) {
         passwordHash: await strongHash(password, 60000),
         contact,
         phone: "—",
-        visibleCategories: [...(state.assignedCategories || [])],
+        visibleCategories: [...visibleCategories],
+        ...(scope.length ? {supplierScope:scope.map(({category,supplierIds})=>({category,supplierIds}))} : {}),
         defaultPayment: "PayPal",
         defaultShipping: "Company Direct",
         allowCod: false,
@@ -4695,14 +4722,15 @@ async function api(req, env, url, ctx) {
         createdAt: new Date().toISOString().slice(0, 10),
       };
     state.customers.push(customer);
-    const errors = validate(state, JSON.parse(row.payload));
-    if (errors.length) return json({ error: "数据验证失败", errors }, 422);
     const now = new Date().toISOString(),
       result = await env.DB.prepare(
-        "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?",
+        "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?"+
+          (options.length?' AND NOT EXISTS ('+invalidOption+')':''),
       )
-        .bind(JSON.stringify(state), now, u.username, row.version)
+        .bind(JSON.stringify(state), now, u.username, row.version,...(options.length?[JSON.stringify(options)]:[]))
         .run();
+    if(!result.meta.changes && options.length && await env.DB.prepare(invalidOption+' LIMIT 1').bind(JSON.stringify(options)).first())
+      return json({error:'所选供应商已停用或不供应该品类，请重新选择'},422);
     if (!result.meta.changes)
       return json(
         { error: "数据已被其他用户更新，请重试", code: "VERSION_CONFLICT" },
@@ -5024,6 +5052,8 @@ async function api(req, env, url, ctx) {
       for(const key of ['imageKey','imageName','imageType','imageUpdatedAt','specType','classifications']){if(old?.[key]!==undefined)sku[key]=old[key];else delete sku[key];}
     }
     if(oldState && (next.customers||[]).some(c=>{const old=oldState.customers.find(x=>x.id===c.id);return old && JSON.stringify(codSettings(c))!==JSON.stringify(codSettings(old));})) return json({error:'请通过代收权限独立接口修改额度，刷新页面后重试'},409);
+    if(oldState && (next.customers||[]).some(c=>!equal(c.supplierScope,oldState.customers.find(x=>x.id===c.id)?.supplierScope)))
+      return json({error:'请通过分销商账号入口设置可采购供应商'},403);
     if(oldState?.dataCorrections?.cus006ExternalV119) next.dataCorrections={...(next.dataCorrections||{}),cus006ExternalV119:oldState.dataCorrections.cus006ExternalV119};
     if (oldState?.dataCorrections?.seedCustomersPurgeV108) {
       next.dataCorrections = {
@@ -5059,15 +5089,25 @@ async function api(req, env, url, ctx) {
     const previousQuantities=new Map((oldState?.orders||[]).map(o=>[JSON.stringify([o.orderNo,o.sku]),Number(o.qty)]));
     const newOrderSkus=new Set((next.orders||[]).filter(o=>Number(o.qty)>(previousQuantities.get(JSON.stringify([o.orderNo,o.sku]))??0)).map(o=>o.sku));
     const ownership=skuOwnerGuard((next.skus||[]).filter(p=>newOrderSkus.has(p.sku)||!equal(previousSkus.get(p.sku),p)));
+    const purchaseGuards=[ownership];
+    for(const customer of next.customers || []){
+      const scopes=buyerSupplierScopes(next,customer);
+      if(!scopes.length)continue;
+      const products=(next.orders || []).filter(o=>o.distributor===customer.name &&
+        Number(o.qty)>(previousQuantities.get(JSON.stringify([o.orderNo,o.sku]))??0)).map(o=>previousSkus.get(o.sku) || next.skus.find(p=>p.sku===o.sku)).filter(Boolean);
+      if(products.length)purchaseGuards.push(skuOwnerGuard(products,scopes));
+    }
     if (row) {
       const result = await env.DB.prepare(
-        "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?"+ownership.sql,
+        "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?"+purchaseGuards.map(g=>g.sql).join(''),
       )
-        .bind(payload, now, u.username, row.version,...ownership.args)
+        .bind(payload, now, u.username, row.version,...purchaseGuards.flatMap(g=>g.args))
         .run();
       if (!result.meta.changes){
-        const error=await missingSkuOwnerError(env,ownership);
-        if(error)return json({error},422);
+        for(const guard of purchaseGuards){
+          const error=await missingSkuOwnerError(env,guard);
+          if(error)return json({error},422);
+        }
         if(scoped)continue;return json({ error: "并发更新冲突", code: "VERSION_CONFLICT" }, 409);}
     } else {
       const result=await env.DB.prepare(

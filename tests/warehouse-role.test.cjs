@@ -39,6 +39,11 @@ assert(legacy.prepare('SELECT inventory_mode FROM supplier_accounts').all().ever
 legacy.prepare("UPDATE supplier_accounts SET inventory_mode='external' WHERE id='ext'").run();
 assert.deepEqual(Array.from(Object.values(legacy.prepare("SELECT shipped_inventory_mode,tracking_no FROM supplier_tasks WHERE id='old'").get())),['platform','OLD-TRACK']);
 assert.throws(()=>legacy.prepare("UPDATE supplier_accounts SET inventory_mode='unknown'").run(),/CHECK/);
+legacy.exec(readFileSync('drizzle/0033_supplier_category_memberships.sql','utf8'));
+assert.equal(legacy.prepare("SELECT supplier_id FROM supplier_category_memberships WHERE category='Other'").get().supplier_id,'ext');
+legacy.prepare('INSERT INTO supplier_category_memberships VALUES(?,?)').run('Other','warehouse:WH');
+assert.equal(legacy.prepare("SELECT COUNT(*) n FROM supplier_category_options WHERE category='Other'").get().n,2);
+assert.equal(legacy.prepare("SELECT supplier_id FROM supplier_categories WHERE category='Other'").get().supplier_id,'ext');
 legacy.close();
 
 runLocalSite(async (origin,password,root)=>{

@@ -267,7 +267,15 @@ async function channelApi(req,env,u) {
     const state=normalizeState(JSON.parse(row.payload));
     if(u.role==='distributor' && channelCustomer(state,u.distributorId)?.status!=='正常') return json({error:'账号不可用'},403);
     try {
-      if(!b) return json(await channelView(state,u));
+      if(!b) {
+        const view=await channelView(state,u);
+        if(view.products.length && buyerSupplierScopes(state,channelCustomer(state,u.distributorId)).length){
+          const catalog=await buyerCatalogState(env,state,u);
+          const allowed=new Set(catalog.skus.map(s=>s.sku));
+          view.products=view.products.filter(s=>allowed.has(s.sku));
+        }
+        return json(view);
+      }
       const book=channelBook(state);
       channelCheck(/^[a-zA-Z0-9-]{16,80}$/.test(b.requestId||''),'缺少有效请求编号');
       const receipts=book.commands??=[], key=u.username+'/'+b.requestId;
@@ -275,6 +283,12 @@ async function channelApi(req,env,u) {
       if(command) {
         channelCheck(command.fingerprint===fingerprint,'请求编号已用于另一项操作',409);
         return json({ok:true});
+      }
+      if(b.action==='price' && u.role==='distributor' && b.scope==='sku'){
+        const product=state.skus.find(s=>s.sku===b.key), child=channelCustomer(state,b.childId);
+        const scopes=buyerSupplierScopes(state,child);
+        if(product && scopes.length && await missingSkuOwnerError(env,skuOwnerGuard([product],scopes)))
+          return json({error:'商品不在双方可采购的供应商范围内'},422);
       }
       await channelMutate(state,u,b);
       receipts.push({key,fingerprint});
