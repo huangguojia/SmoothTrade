@@ -10,7 +10,8 @@ function visibleSkuRequest(r,user,state) {
 function presentSkuRequest(r,user) {
   const proposed=JSON.parse(r.proposed),referenceCostChanged=Object.hasOwn(proposed,'referenceCost');
   if(user.role!=='supplier')delete proposed.referenceCost;
-  return {id:r.id,sku:r.sku,supplierName:r.supplier_name,status:r.status,
+  return {id:r.id,sku:r.sku,supplierId:r.supplier_id,supplierName:r.supplier_name,status:r.status,
+    importBatchId:r.import_batch_id,importBatchName:r.import_batch_name,
     original:r.original?JSON.parse(r.original):null,proposed,referenceCostChanged,hasImage:!!r.image,
     submittedBy:r.submitted_by,submittedAt:r.submitted_at,reviewedBy:r.reviewed_by,reviewedAt:r.reviewed_at,reason:r.reason};
 }
@@ -51,6 +52,11 @@ async function submitSkuRequest(req,env,u,state,version) {
   }catch{return json({error:'商品资料格式无效'},422);}
   const sku=String(b?.sku||'').trim().toUpperCase();
   if(!sku||sku.length>100||/[<>&"'\x00-\x1f]/.test(sku)||!['create','edit'].includes(b.kind))return json({error:'SKU 编码或申请类型无效'},422);
+  const batchId=b.importBatchId??null,batchName=b.importBatchName??null;
+  if(batchId!==null && (typeof batchId!=='string' || !/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(batchId)))
+    return json({error:'SKU 导入批次编号无效'},422);
+  if(batchName!==null && (!batchId || typeof batchName!=='string' || !batchName.trim() || batchName.length>255 || /[\\/\x00-\x1f]/.test(batchName)))
+    return json({error:'SKU 导入文件名无效'},422);
   const current=state.skus.find(s=>s.sku.toUpperCase()===sku);
   if(b.kind==='create' && current)return json({error:'此 SKU 已存在'},409);
   let original=null;
@@ -101,11 +107,11 @@ async function submitSkuRequest(req,env,u,state,version) {
     await env.FILES.put(image.key,file.stream(),{httpMetadata:{contentType:type}});
   }
   const args=[id,u.supplierId,current?.sku||sku,category,original?.category||category,original?JSON.stringify(original):null,
-    JSON.stringify(proposed),image?JSON.stringify(image):null,u.username,stamp,version];
+    JSON.stringify(proposed),image?JSON.stringify(image):null,u.username,stamp,batchId?.toLowerCase()??null,batchName,version];
   const guard=original?' AND '+skuOwnerMatches:'';
   if(original)args.push(current.sku,current.category,u.supplierId);
   try{
-    const written=await env.DB.prepare('INSERT INTO supplier_sku_requests(id,supplier_id,sku,category,original_category,original,proposed,image,submitted_by,submitted_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=?)'+guard+' ON CONFLICT DO NOTHING').bind(...args).run();
+    const written=await env.DB.prepare('INSERT INTO supplier_sku_requests(id,supplier_id,sku,category,original_category,original,proposed,image,submitted_by,submitted_at,import_batch_id,import_batch_name) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=?)'+guard+' ON CONFLICT DO NOTHING').bind(...args).run();
     if(written.meta.changes)return json({ok:true,id});
   }catch(error){
     // A lost response can follow a committed write. Keep any referenced attachment.

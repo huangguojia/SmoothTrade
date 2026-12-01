@@ -1,4 +1,21 @@
 const skuPriceOrigins = [['domestic','国内发货','国内'],['foreign','国外发货','国外']];
+function skuReviewPriceWithMarkup(unitPrice, percentString) {
+  const percent=String(percentString??'').trim();
+  if(!/^\d+(?:\.\d{1,2})?$/.test(percent) || !Number.isFinite(Number(percent)))
+    throw Error('请输入非负加价率，最多两位小数');
+  if(!Number.isFinite(unitPrice) || unitPrice<0)throw Error('该 SKU 缺少有效采购价');
+  // Keep the original purchase precision until the final half-up rounding to cents.
+  const [coefficient,exponent='0']=String(unitPrice).split('e');
+  const [whole,fraction='']=coefficient.split('.');
+  const [percentWhole,percentFraction='']=percent.split('.');
+  const basisPoints=BigInt(percentWhole)*100n+BigInt(percentFraction.padEnd(2,'0'));
+  const scale=fraction.length-Number(exponent);
+  const numerator=BigInt(whole+fraction)*(10000n+basisPoints)*10n**BigInt(Math.max(0,-scale));
+  const denominator=100n*10n**BigInt(Math.max(0,scale));
+  const cents=(2n*numerator+denominator)/(2n*denominator);
+  if(cents>BigInt(Number.MAX_SAFE_INTEGER))throw Error('计算后的默认分销价过大，请调整加价率');
+  return Number(cents)/100;
+}
 function skuOriginAmount(price) {
   return price ? esc(price.currency)+' '+Number(price.unitPrice).toFixed(2) : '未设置';
 }

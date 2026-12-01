@@ -151,7 +151,7 @@ async function openSupplierSkuImport(file){
     const rows=prepareSupplierSkuRows(sheet,supplierProducts,supplierCache.productCategories||[],pending);
     showDrawer('SKU','批量导入 SKU','<div id="supplier-sku-import"></div>');
     const host=byId('supplier-sku-import');if(!host)return;
-    supplierImportViews.set(host,{owner,filename:file.name,rows});
+    supplierImportViews.set(host,{owner,filename:file.name,importBatchId:crypto.randomUUID(),rows});
     renderSupplierSkuImport(host,false);
   }finally{supplierImportBusy=false;}
 }
@@ -186,7 +186,7 @@ async function submitSupplierSkuBatch(button){
       }catch(error){r.error=error.message;continue;}
       if(!active())break;
       try{
-        await sendSkuProposal(r.request,image);
+        await sendSkuProposal({...r.request,importBatchId:batch.importBatchId,importBatchName:batch.filename},image);
         r.submitted=true;
       }catch(error){
         r.error=error.message||'提交失败';
@@ -199,22 +199,185 @@ async function submitSupplierSkuBatch(button){
     if(active())renderSupplierSkuImport(host,true);
   }finally{supplierImportBusy=false;}
 }
-async function openSkuReviewList(filter){
-  const role=currentRole,user=sessionUser?.username;
+let skuReviewQueue=null,skuReviewLoad=0;
+function operationsSkuQueue(){
+  if(currentRole!=='operations'||!sessionUser)return null;
+  if(skuReviewQueue?.owner!==sessionUser)skuReviewQueue={owner:sessionUser,status:'待审核',supplier:'',batch:'',selected:new Set(),prices:new Map(),run:null};
+  return skuReviewQueue;
+}
+async function openSkuReviewList(filter,preserve=false){
+  const role=currentRole,user=sessionUser,seq=++skuReviewLoad;
+  const queue=operationsSkuQueue();
+  if(queue?.run?.busy)return showSkuBulkProgress(queue.run);
+  if(queue?.run?.results && !preserve)return showSkuBulkResults(queue.run);
   const data=await supplierRequest(skuRequestPath);
-  if(role!==currentRole||user!==sessionUser?.username)return;
+  if(role!==currentRole||user!==sessionUser||seq!==skuReviewLoad)return;
   skuRequestRows=data.requests;
-  renderSkuReviewList(filter??(role==='operations'?'待审核':''));
+  if(queue){
+    if(!preserve){queue.supplier='';queue.batch='';queue.selected.clear();queue.prices.clear();}
+    queue.run=null;
+  }
+  renderSkuReviewList(filter??(queue?(preserve?queue.status:'待审核'):''));
+}
+function skuReviewVisible(queue,filter){
+  return skuRequestRows.filter(r=>(!filter||r.status===filter)&&(!queue?.supplier||r.supplierId===queue.supplier)&&
+    (!queue?.batch||(r.importBatchId||'unbatched')===queue.batch));
+}
+function skuReviewOptions(options,chosen,all){
+  return '<option value="">'+all+'</option>'+Array.from(options,([value,label])=>
+    '<option value="'+esc(value)+'" '+(value===chosen?'selected':'')+'>'+esc(label)+'</option>').join('');
+}
+function skuReviewSupplierLabels(){
+  const names=new Map(skuRequestRows.map(r=>[r.supplierId,r.supplierName])),counts=new Map();
+  for(const name of names.values())counts.set(name,(counts.get(name)||0)+1);
+  for(const [id,name] of names)if(counts.get(name)>1)names.set(id,name+'（'+String(id).slice(-8)+'）');
+  return names;
+}
+function skuReviewFilters(queue,suppliers){
+  const batches=new Map();
+  for(const r of skuRequestRows){
+    if(queue.supplier && queue.supplier===r.supplierId){
+      const id=r.importBatchId||'unbatched';
+      if(!batches.has(id))batches.set(id,r.importBatchId?[r.importBatchName||'导入批次',r.submittedAt.slice(0,10),id.slice(-8)].join(' · '):'手工及历史申请');
+    }
+  }
+  return '<div class="sku-review-filters"><label>供应商<select id="sku-review-supplier">'+skuReviewOptions(suppliers,queue.supplier,'全部供应商')+'</select></label>'+
+    '<label>导入批次<select id="sku-review-batch" '+(queue.supplier?'':'disabled')+'>'+skuReviewOptions(batches,queue.batch,queue.supplier?'全部批次':'先选供应商')+'</select></label></div>';
+}
+function skuReviewChangeSummary(r){
+  const p=r.proposed,old=r.original,details=[];
+  const money=(n,c)=>n==null?'—':c+' '+(Math.round(n*100)/100===Number(n)?Number(n).toFixed(2):String(n));
+  const price=money(p.supplyPrice,p.currency),changed=old&&old.supplyPrice!==p.supplyPrice;
+  details.push('采购价 '+(changed?money(old.supplyPrice,old.currency)+' → ':'')+price);
+  for(const [,origin,region] of skuPriceOrigins){
+    const rate=p.originPrices?.[origin];
+    if(rate)details.push(region+'采购价 '+(rate.before?money(rate.before.unitPrice,rate.before.currency)+' → ':'')+money(rate.unitPrice,rate.currency));
+  }
+  if(old){
+    const value=v=>Array.isArray(v)?v.join('、')||'—':v||'—';
+    for(const [field,label] of Object.entries(skuReviewLabels)){
+      if(field!=='supplyPrice'&&JSON.stringify(old[field])!==JSON.stringify(p[field]))details.push(label+' '+value(old[field])+' → '+value(p[field]));
+    }
+  }else if(p.category)details.push(p.category);
+  if(r.hasImage)details.push('主图');
+  if(r.referenceCostChanged)details.push('内部成本变更');
+  return esc(details.join(' · '));
 }
 function renderSkuReviewList(filter){
-  const visible=skuRequestRows.filter(r=>!filter||r.status===filter);
-  const list=visible.map(r=>'<article class="sku-request-row"><div><strong>'+esc(r.sku)+' · '+esc(r.proposed.name)+'</strong><small>'+
-    esc([r.supplierName,r.original?'修改资料':'新品',r.submittedAt.slice(0,10)].join(' · '))+'</small></div><div>'+
+  const queue=operationsSkuQueue(),visible=skuReviewVisible(queue,filter),pending=visible.filter(r=>r.status==='待审核');
+  const suppliers=queue?skuReviewSupplierLabels():null;
+  if(queue){
+    queue.status=filter;
+    const eligible=new Set(pending.map(r=>r.id));
+    for(const id of queue.selected)if(!eligible.has(id))queue.selected.delete(id);
+  }
+  const list=visible.map(r=>'<article class="sku-request-row">'+(queue&&r.status==='待审核'?
+    '<input type="checkbox" data-sku-review-select="'+esc(r.id)+'" aria-label="选择 '+esc(r.sku)+'" '+(queue.selected.has(r.id)?'checked':'')+'>':'')+
+    '<div class="sku-review-product"><strong>'+esc(r.sku)+' · '+esc(r.proposed.name)+'</strong><small>'+
+    esc([suppliers?.get(r.supplierId)||r.supplierName,r.original?'修改资料':'新品',r.submittedAt.slice(0,10)].join(' · '))+'</small>'+
+    (queue?'<small>'+skuReviewChangeSummary(r)+'</small>':'')+'</div><div>'+
     status(r.status,r.status==='已通过'?'green':r.status==='已驳回'?'red':'amber')+
     ' <button class="action-button" data-sku-request="'+esc(r.id)+'">'+(currentRole==='operations'&&r.status==='待审核'?'审核':'查看')+'</button></div></article>').join('');
   showDrawer('SKU',currentRole==='supplier'?'申请记录':'SKU 审核','<label>审核状态<select id="sku-request-filter">'+
     ['','待审核','已通过','已驳回'].map(value=>'<option value="'+value+'" '+(filter===value?'selected':'')+'>'+(value||'全部状态')+'</option>').join('')+
-    '</select></label>'+ (list||'<p class="drawer-help">暂无符合条件的申请。</p>'));
+    '</select></label>'+(queue?skuReviewFilters(queue,suppliers):'')+
+    (queue&&pending.length?'<section class="sku-review-toolbar"><label><input type="checkbox" id="sku-review-select-all">全选当前待审（'+pending.length+'）</label>'+
+      '<span id="sku-review-selected"></span><button class="approve" data-sku-bulk-decision="approve">批量通过</button>'+
+      '<button class="reject" data-sku-bulk-decision="reject">批量驳回</button></section>':'')+ (list||'<p class="drawer-help">0 条申请</p>'));
+  if(queue)updateSkuReviewSelection(queue,pending.length);
+}
+function updateSkuReviewSelection(queue,count){
+  const all=byId('sku-review-select-all');
+  if(!all)return;
+  all.checked=!!count&&queue.selected.size===count;all.indeterminate=queue.selected.size>0&&!all.checked;
+  byId('sku-review-selected').textContent='已选 '+queue.selected.size+' 项';
+  for(const b of document.querySelectorAll('[data-sku-bulk-decision]'))b.disabled=!queue.selected.size;
+}
+function skuBulkPrice(value){
+  const text=String(value??'').trim(),n=Number(text);
+  return /^\d+(?:\.\d{1,2})?$/.test(text)&&Number.isSafeInteger(Math.round(n*100))?n:null;
+}
+function openSkuBulkConfirmation(decision){
+  const queue=operationsSkuQueue();
+  if(!queue||queue.run?.busy||!['approve','reject'].includes(decision))return;
+  const rows=skuReviewVisible(queue,queue.status).filter(r=>r.status==='待审核'&&queue.selected.has(r.id));
+  if(!rows.length)return;
+  const approve=decision==='approve',label=approve?'通过':'驳回';
+  queue.run={owner:sessionUser,rows,decision,busy:false,results:null};
+  const newItems=rows.filter(r=>!r.original),currencies=new Set(newItems.map(r=>r.proposed.currency));
+  const common=approve?Array.from(currencies,c=>{
+    const count=newItems.filter(r=>r.proposed.currency===c).length;
+    return '<fieldset class="sku-review-pricing"><legend>'+esc(c)+' · '+count+' 项新品</legend><div class="sku-review-common"><label>统一分销价<input type="number" step="0.01" min="0" data-sku-common-price="'+esc(c)+'"></label>'+
+      '<button class="action-button" data-sku-apply-price="'+esc(c)+'">应用统一价</button>'+
+      '<label>按采购价加价（%）<input type="number" step="any" min="0" data-sku-markup="'+esc(c)+'"></label>'+
+      '<button class="action-button" data-sku-apply-markup="'+esc(c)+'">应用加价率</button></div></fieldset>';
+  }).join(''):'';
+  const suppliers=skuReviewSupplierLabels();
+  const items=rows.map(r=>'<article class="sku-bulk-item"><strong>'+esc(r.sku)+' · '+esc(r.proposed.name)+'</strong><small>'+
+    esc(suppliers.get(r.supplierId))+' · '+(r.original?'修改资料':'新品')+'</small><small>'+skuReviewChangeSummary(r)+'</small>'+
+    (approve&&!r.original?'<label>默认分销价（'+esc(r.proposed.currency)+'）<input required type="number" min="0" step="0.01" data-sku-bulk-price="'+esc(r.id)+'" value="'+esc(queue.prices.get(r.id)||'')+'"></label>':'')+'</article>').join('');
+  showDrawer('SKU','确认批量'+label,'<section id="sku-bulk-confirm"><p>已选 '+rows.length+' 项 · 新品 '+newItems.length+' 项 · 修改 '+(rows.length-newItems.length)+' 项</p>'+
+    common+'<label>'+ (approve?'审核意见（选填）':'统一驳回原因（必填）')+
+    '<textarea id="sku-bulk-reason" maxlength="1000"></textarea></label>'+items+'<div class="sku-bulk-footer"><p id="sku-bulk-error" role="alert"></p><div class="drawer-actions">'+
+    '<button class="action-button" data-sku-bulk-cancel>返回选择</button><button class="'+(approve?'approve':'reject')+'" data-sku-bulk-submit>确认'+label+' '+rows.length+' 项</button></div></div></section>');
+}
+function showSkuBulkProgress(run){
+  showDrawer('SKU','正在处理 SKU','<div id="sku-bulk-progress" role="status">已处理 '+run.results.length+' / '+run.rows.length+' 项</div>'+
+    '<p class="drawer-help">请保持此标签页打开。如有中断，可从待审核列表继续。</p>');
+}
+function showSkuBulkResults(run){
+  const counts=new Map();
+  for(const row of run.results)counts.set(row.state,(counts.get(row.state)||0)+1);
+  const totals=['成功','失败','待核实','未提交'].filter(key=>key==='成功'||counts.has(key)).map(key=>key+' '+(counts.get(key)||0)+' 项').join(' · ');
+  showDrawer('SKU','批量审核结果','<section id="sku-bulk-results"><strong>'+totals+'</strong>'+
+    run.results.map(r=>'<article class="sku-bulk-item" data-sku-bulk-result="'+esc(r.id)+'"><strong>'+esc(r.sku)+'</strong><span>'+esc(r.message)+'</span></article>').join('')+
+    '<button class="action-button" data-sku-bulk-back>返回审核列表</button></section>');
+}
+async function submitSkuBulkDecision(){
+  const queue=operationsSkuQueue(),run=queue?.run;
+  if(!run||run.busy||run.results||!byId('sku-bulk-confirm'))return;
+  const reason=byId('sku-bulk-reason').value.trim(),error=byId('sku-bulk-error');
+  if(run.decision==='reject'&&!reason){error.textContent='请填写统一驳回原因';byId('sku-bulk-reason').focus();return;}
+  const prices=new Map();
+  for(const field of document.querySelectorAll('[data-sku-bulk-price]')){
+    const amount=skuBulkPrice(field.value);
+    if(amount===null){error.textContent='请为每项新品填写默认分销价，最多两位小数';field.focus();return;}
+    prices.set(field.dataset.skuBulkPrice,amount);
+    queue.prices.set(field.dataset.skuBulkPrice,field.value);
+  }
+  if(run.decision==='approve'&&run.rows.some(r=>!r.original&&!prices.has(r.id)))return;
+  run.busy=true;run.results=[];showSkuBulkProgress(run);
+  let stop=false;
+  const active=()=>currentRole==='operations'&&sessionUser===run.owner&&skuReviewQueue===queue;
+  for(const r of run.rows){
+    if(!active())return;
+    const outcome={id:r.id,sku:r.sku,state:'未提交',message:'未提交'};
+    if(!stop){
+      const body={decision:run.decision,reason};
+      if(prices.has(r.id))body.customerPrice=prices.get(r.id);
+      try{
+        await supplierRequest(skuRequestPath+'/'+encodeURIComponent(r.id)+'/review',body);
+        if(!active())return;
+        outcome.state='成功';outcome.message=run.decision==='approve'?'已通过':'已驳回';
+        queue.selected.delete(r.id);queue.prices.delete(r.id);r.status=outcome.message;
+      }catch(e){
+        if(!active())return;
+        if(!e.status||e.status>=500){outcome.state='待核实';outcome.message='结果待核实 · '+e.message;stop=true;}
+        else{outcome.state='失败';outcome.message='未处理 · '+e.message;stop=e.status===401||e.status===403;}
+      }
+    }
+    run.results.push(outcome);
+    const progress=byId('sku-bulk-progress');
+    if(progress)progress.textContent='已处理 '+run.results.length+' / '+run.rows.length+' 项';
+  }
+  if(!active())return;
+  try{
+    await hydrateState();
+    if(active()&&currentPage===3)renderRole('operations',3);
+  }catch(e){if(active())toast('商品列表刷新失败：'+e.message);}
+  if(!active())return;
+  run.busy=false;
+  if(byId('sku-bulk-progress')&&byId('action-drawer')?.classList.contains('show'))showSkuBulkResults(run);
 }
 function skuReviewDetail(id){
   const r=skuRequestRows.find(x=>x.id===id);
@@ -244,17 +407,60 @@ function skuReviewDetail(id){
     '<table class="supplier-table sku-review-diff"><thead><tr><th>字段</th>'+(r.original?'<th>申请前</th>':'')+'<th>申请内容</th></tr></thead><tbody>'+fields+originFields+costFields+'</tbody></table>'+
     (r.hasImage?'<h4>提交的主图</h4><img class="supplier-product-preview" alt="提交的主图" src="/api/'+skuRequestPath+'/'+encodeURIComponent(id)+'/image">':'')+
     controls+(currentRole==='supplier'&&r.status==='已驳回'?'<button class="action-button" data-sku-retry="'+esc(id)+'">修改后重提</button>':'')+
-    '<button class="action-button secondary" data-sku-review-list>返回申请列表</button>');
+    '<button class="action-button secondary" data-sku-review-list data-sku-review-back>返回申请列表</button>');
 }
 document.addEventListener('change',e=>{
-  if(e.target.id==='sku-request-filter')renderSkuReviewList(e.target.value);
+  const input=e.target;
+  if(input.id==='sku-request-filter'){
+    const queue=operationsSkuQueue();if(queue){queue.selected.clear();queue.prices.clear();}
+    return renderSkuReviewList(input.value);
+  }
+  if(!['sku-review-supplier','sku-review-batch','sku-review-select-all'].includes(input.id)&&!input.dataset.skuReviewSelect)return;
+  const queue=operationsSkuQueue();if(!queue||queue.run?.busy)return;
+  if(input.id==='sku-review-supplier'||input.id==='sku-review-batch'){
+    if(input.id==='sku-review-supplier'){queue.supplier=input.value;queue.batch='';}
+    else queue.batch=input.value;
+    queue.selected.clear();queue.prices.clear();
+    return renderSkuReviewList(queue.status);
+  }
+  const pending=skuReviewVisible(queue,queue.status).filter(r=>r.status==='待审核');
+  if(input.id==='sku-review-select-all'){
+    queue.selected=new Set(input.checked?pending.map(r=>r.id):[]);
+    for(const box of document.querySelectorAll('[data-sku-review-select]'))box.checked=queue.selected.has(box.dataset.skuReviewSelect);
+  }else if(pending.some(r=>r.id===input.dataset.skuReviewSelect)){
+    if(input.checked)queue.selected.add(input.dataset.skuReviewSelect);else queue.selected.delete(input.dataset.skuReviewSelect);
+  }
+  updateSkuReviewSelection(queue,pending.length);
 });
 document.addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b)return;
   try{
     if(b.hasAttribute('data-submit-sku-batch'))return await submitSupplierSkuBatch(b);
     if(b.hasAttribute('data-sku-propose'))return await openSkuProposal(b.dataset.skuPropose);
-    if(b.hasAttribute('data-sku-review-list'))return await openSkuReviewList();
+    if(b.hasAttribute('data-sku-review-list'))return await openSkuReviewList(undefined,b.hasAttribute('data-sku-review-back'));
+    if(b.dataset.skuBulkDecision)return openSkuBulkConfirmation(b.dataset.skuBulkDecision);
+    if(b.dataset.skuApplyPrice||b.dataset.skuApplyMarkup){
+      const run=operationsSkuQueue()?.run;
+      if(!run||run.busy||run.decision!=='approve')return;
+      const markup=!!b.dataset.skuApplyMarkup,currency=b.dataset.skuApplyMarkup||b.dataset.skuApplyPrice;
+      const field=b.parentElement.querySelector(markup?'[data-sku-markup]':'[data-sku-common-price]');
+      const error=byId('sku-bulk-error');
+      if(!markup&&skuBulkPrice(field.value)===null){error.textContent='请填写有效的统一分销价';field.focus();return;}
+      const values=new Map();
+      try{
+        for(const r of run.rows)if(!r.original&&r.proposed.currency===currency)values.set(r.id,
+          markup?skuReviewPriceWithMarkup(r.proposed.supplyPrice,field.value).toFixed(2):field.value);
+      }catch(e){error.textContent=e.message;field.focus();return;}
+      for(const el of document.querySelectorAll('[data-sku-bulk-price]'))if(values.has(el.dataset.skuBulkPrice))el.value=values.get(el.dataset.skuBulkPrice);
+      error.textContent='';return;
+    }
+    if(b.hasAttribute('data-sku-bulk-submit'))return await submitSkuBulkDecision();
+    if(b.hasAttribute('data-sku-bulk-back'))return await openSkuReviewList(undefined,true);
+    if(b.hasAttribute('data-sku-bulk-cancel')){
+      const queue=operationsSkuQueue();
+      if(!queue||queue.run?.busy)return;
+      queue.run=null;return renderSkuReviewList(queue.status);
+    }
     if(b.dataset.skuRequest)return skuReviewDetail(b.dataset.skuRequest);
     if(b.dataset.skuRetry){
       const previous=skuRequestRows.find(r=>r.id===b.dataset.skuRetry);

@@ -1676,3 +1676,27 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 请同时填写参考采购成本金额	Enter the reference purchase cost amount	Introduzca también el importe del coste de referencia
 参考采购成本和成本币种仅适用于自营供应商，请下载当前账号的 SKU 导入模板	These cost columns are for in-house suppliers. Download the SKU template for this account.	Estas columnas de coste son para proveedores propios. Descargue la plantilla de SKU de esta cuenta.
 参考采购成本须为非负金额，最多两位小数，成本币种限 CNY 或 USD	Enter a nonnegative reference cost with up to two decimals in CNY or USD.	Introduzca un coste no negativo con hasta dos decimales en CNY o USD.
+导入批次	Import batch	Lote de importación
+全部批次	All batches	Todos los lotes
+先选供应商	Select a supplier first	Seleccione primero un proveedor
+手工及历史申请	Manual and historical requests	Solicitudes manuales e históricas
+内部成本变更	Internal cost change	Cambio de coste interno
+批量通过	Approve selected	Aprobar selección
+批量驳回	Reject selected	Rechazar selección
+确认批量通过	Confirm batch approval	Confirmar aprobación por lote
+确认批量驳回	Confirm batch rejection	Confirmar rechazo por lote
+统一分销价	Common distributor price	Precio común de distribución
+按采购价加价（%）	Markup on purchase price (%)	Margen sobre el precio de compra (%)
+应用统一价	Apply common price	Aplicar precio común
+应用加价率	Apply markup	Aplicar margen
+审核意见（选填）	Review comment (optional)	Comentario de revisión (opcional)
+统一驳回原因（必填）	Reason for all rejections (required)	Motivo de todos los rechazos (obligatorio)
+请填写统一驳回原因	Enter a reason for rejecting these requests	Introduzca el motivo del rechazo de estas solicitudes
+请为每项新品填写默认分销价，最多两位小数	Enter a default distributor price with up to two decimals for each new SKU	Introduzca un precio de distribución con hasta dos decimales para cada SKU nuevo
+请填写有效的统一分销价	Enter a valid common distributor price	Introduzca un precio de distribución común válido
+正在处理 SKU	Processing SKUs	Procesando SKU
+请保持此标签页打开。如有中断，可从待审核列表继续。	Keep this tab open. If interrupted, continue from the pending review list.	Mantenga abierta esta pestaña. Si se interrumpe el proceso, continúe desde la lista de solicitudes pendientes.
+批量审核结果	Batch review results	Resultados de la revisión por lote
+返回审核列表	Back to reviews	Volver a revisiones
+返回选择	Back to selection	Volver a la selección
+0 条申请	0 requests	0 solicitudes

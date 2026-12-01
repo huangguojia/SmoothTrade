@@ -2,6 +2,19 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm');
 const {signIn,runLocalSite,setupCategoryAccess}=require('./helpers/local-site.cjs');
 const read=p=>fs.readFileSync(p,'utf8'),app=read('src/app.js');
+function checkLegacyBatchMigration(){
+  const {DatabaseSync}=require('node:sqlite'),db=new DatabaseSync(':memory:');
+  try{
+    db.exec("CREATE TABLE supplier_accounts(id TEXT PRIMARY KEY); INSERT INTO supplier_accounts VALUES('legacy')");
+    db.exec(read('drizzle/0030_supplier_sku_requests.sql'));
+    db.exec("INSERT INTO supplier_sku_requests(id,supplier_id,sku,category,original_category,proposed,submitted_by,submitted_at) VALUES('r1','legacy','OLD','纸品','纸品','{}','sup.legacy','2026-11-10')");
+    const original=db.prepare("SELECT * FROM supplier_sku_requests WHERE id='r1'").get();
+    db.exec(read('drizzle/0035_supplier_sku_import_batches.sql'));
+    const {import_batch_id,import_batch_name,...after}=db.prepare("SELECT * FROM supplier_sku_requests WHERE id='r1'").get();
+    assert.equal(import_batch_id,null);assert.equal(import_batch_name,null);
+    assert.deepEqual(after,{...original});
+  }finally{db.close();}
+}
 function client(){
   let workbook,filename,drawer,downloaded;
   const host={isConnected:true,closest:()=>host,querySelector:()=>({})};
@@ -84,8 +97,45 @@ async function connect(origin,user,password){
   const cookie=login.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ');
   return (url,opts={})=>fetch(origin+url,{...opts,headers:{...opts.headers,origin,cookie}});
 }
+async function importBatchHistory(origin,password,supplier,ops){
+  const {ctx,host}=client(),path='suppliers/sku-requests';
+  ctx.fetch=await connect(origin,'sup.test',password);
+  async function importCodes(codes){
+    await ctx.openSupplierSkuImport(csv(['SKU,产品名称,品类,币种,供货价',...codes.map(sku=>sku+',货盘,卡片,CNY,3')]));
+    await ctx.submitSupplierSkuBatch({closest:()=>host});
+  }
+  await importCodes(['BATCH-A','BATCH-B']);
+  await importCodes(['BATCH-C']);
+  const requests=async actor=>(await actor(path)).requests;
+  const mine=await requests(supplier),a=mine.find(r=>r.sku==='BATCH-A'),b=mine.find(r=>r.sku==='BATCH-B'),c=mine.find(r=>r.sku==='BATCH-C');
+  assert.match(a.importBatchId,/^[\da-f-]{36}$/);
+  assert.equal(a.importBatchName,'商品.csv');assert.equal(b.importBatchName,c.importBatchName);
+  assert.equal(a.importBatchId,b.importBatchId);assert.notEqual(a.importBatchId,c.importBatchId);
+  const manual=mine.find(r=>r.sku==='0003');
+  assert.equal(manual.importBatchId,null);assert.equal(manual.importBatchName,null);
+
+  // Identical client-supplied batch IDs from different suppliers remain distinct.
+  const own=await signIn(origin,'sup.self-import',password),other={kind:'create',sku:'BATCH-D',name:'隔离货盘',category:'卡片',currency:'CNY',supplyPrice:5};
+  for(const invalid of [{importBatchId:42},{importBatchId:'bad'},{importBatchName:'无批次.csv'},{importBatchId:a.importBatchId,importBatchName:'../bad.csv'}])
+    await own(path,{...other,...invalid},422);
+  await own(path,{...other,importBatchId:a.importBatchId,importBatchName:a.importBatchName});
+  const all=await requests(ops),d=all.find(r=>r.sku===other.sku);
+  assert(d.supplierId && a.supplierId && a.supplierId!==d.supplierId);
+  assert.deepEqual(all.filter(r=>r.supplierId===a.supplierId&&r.importBatchId===a.importBatchId).map(r=>r.id).sort(),[a.id,b.id].sort());
+  assert.deepEqual((await requests(own)).filter(r=>r.importBatchId===a.importBatchId).map(r=>r.id),[d.id]);
+  await own(path+'/'+a.id+'/review',{decision:'approve'},404);
+  await ops(path+'/'+a.id+'/review',{decision:'approve',customerPrice:6});
+  assert.equal((await requests(supplier)).find(r=>r.id===a.id).importBatchId,a.importBatchId);
+  await ops(path+'/'+a.id+'/review',{decision:'approve',customerPrice:6},409);
+}
 async function run(origin,password){
+  checkLegacyBatchMigration();
   const {ctx,host}=client();
+  for(const [base,rate,expected] of [[10.176,'20',12.21],[10.075,'0',10.08],[1,'0.5',1.01],[0,'25',0],[1e-7,'5',0],[178.08,'15.25',205.24]]){
+    assert.equal(ctx.skuReviewPriceWithMarkup(base,rate),expected);
+  }
+  for(const invalid of ['',null,'-2','10.123','abc'])assert.throws(()=>ctx.skuReviewPriceWithMarkup(8,invalid),/加价率/);
+  assert.throws(()=>ctx.skuReviewPriceWithMarkup(null,'10'),/采购价/);
   const admin=await signIn(origin,'admin',password),ops=await signIn(origin,'operations',password);
   const initial=(await admin('state')).state;
   await setupCategoryAccess(admin,initial,['卡片']);
@@ -213,5 +263,6 @@ async function run(origin,password){
   await ctx.submitSupplierSkuBatch({closest:()=>host});
   assert.match(host.innerHTML,/已提交 0 行，未提交 1 行，待核实 1 行/);
   await assert.rejects(ctx.readSkuImportSheet(csv([headers.join(','),...Array(2001).fill('X')]),'supplier-sku') ,/2000/);
+  await importBatchHistory(origin,password,supplier,ops);
 }
 runLocalSite(run).then(()=>console.log('PASS role-specific templates, operations import, supplier row preview, partial acceptance and retry')).catch(error=>{console.error(error);process.exitCode=1;});
