@@ -4101,6 +4101,7 @@ function prepareSkuImport(state,u,rows,uploads,preserveCode=false){
   const seen=new Set(),catalog=new Map((state.skus||[]).map(s=>[s.sku.toUpperCase(),s]));
   let added=0,updated=0;
   for(const r of rows){
+    if(r.referenceCost!=null || r.referenceUnitCost!=null || r.costCurrency!=null)throw Error('参考采购成本仅可由自营供应商提交');
     const rawCode=String(r.sku||'').trim(),code=preserveCode?rawCode:rawCode.toUpperCase();if(!code||code.length>100||seen.has(code))throw Error('SKU 为空、过长或重复');seen.add(code);
     const old=preserveCode?(state.skus||[]).find(s=>s.sku===code):catalog.get(code);
     if(old&&!canAccessSkuImage(state,u,old,true))throw Error(`无权修改 SKU ${code}`);

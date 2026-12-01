@@ -2,6 +2,25 @@ const skuRequestPath='suppliers/sku-requests';
 const skuReviewLabels={name:'产品名称',category:'品类',currency:'币种',supplyPrice:'供货价',specType:'规格类型',classifications:'分类'};
 let skuRequestRows=[],skuProposalBase=null;
 
+function skuReferenceCostChange(amount,code,base,skuCurrency){
+  const raw=String(amount??'').trim(),specified=String(code??'').trim().toUpperCase();
+  const previous=base?.referenceCost;
+  if(!raw){
+    if(specified && specified!==previous?.currency)throw Error('请同时填写参考采购成本金额');
+    return null;
+  }
+  const unitPrice=Number(raw),currency=specified||previous?.currency||skuCurrency;
+  if(!/^\d+(?:\.\d{1,2})?$/.test(raw) || unitPrice>10000000 || !['CNY','USD'].includes(currency))
+    throw Error('参考采购成本须为非负金额，最多两位小数，成本币种限 CNY 或 USD');
+  if(previous?.unitPrice===unitPrice && previous.currency===currency)return null;
+  return {unitPrice,currency,version:previous?.version||0};
+}
+function skuReferenceCostInputs(cost){
+  return '<div class="payment-amounts"><label>参考采购成本<input name="referenceUnitCost" type="number" min="0" max="10000000" step="0.01" value="'+esc(cost?.unitPrice??'')+'" placeholder="待补"></label>'+
+    '<label>成本币种<select name="costCurrency"><option value="">沿用原币种或商品币种</option>'+['CNY','USD'].map(c=>'<option '+(cost?.currency===c?'selected':'')+'>'+c+'</option>').join('')+'</select></label></div>'+
+    '<p class="drawer-help">每件商品的参考进货单价。实际入库成本按采购批次登记。</p>';
+}
+
 async function loadOperationsSkuStock(catalog){
   const isCurrent=()=>catalog===skuCatalog && catalog.source===db && catalog.account===sessionUser &&
     currentRole==='operations' && currentPage===3;
@@ -46,6 +65,7 @@ async function openSkuProposal(code='',retry=null){
     '<div class="payment-amounts"><label>品类<select name="category" required><option value="">请选择</option>'+categories.map(c=>'<option value="'+esc(c)+'" '+(value.category===c?'selected':'')+'>'+esc(c)+'</option>').join('')+'</select></label>'+
     '<label>币种<select name="currency" '+(p?'disabled':'')+'>'+['USD','CNY'].map(c=>'<option value="'+c+'" '+(value.currency===c?'selected':'')+'>'+c+'</option>').join('')+'</select></label></div>'+
     '<label>供货价<input name="supplyPrice" type="number" min="0" step="0.01" required value="'+esc(value.supplyPrice??'')+'"></label>'+
+    (selfOperatedSupplier()?skuReferenceCostInputs(value.referenceCost):'')+
     skuOriginInputs(p,'供货价',retry?.proposed?.originPrices)+'<label>规格类型<input name="specType" maxlength="80" value="'+esc(value.specType||'')+'"></label>'+
     '<label>分类<input name="classifications" maxlength="410" placeholder="多个分类用顿号分隔" value="'+esc((value.classifications||[]).join('、'))+'"></label>'+
     '<label>产品主图（选填）<input name="image" type="file" accept="image/jpeg,image/png,image/webp"></label>'+
@@ -69,6 +89,10 @@ async function submitSkuProposal(form){
   const request={kind:base?'edit':'create',sku:f.sku.value,name:f.name.value,category:f.category.value,
     currency:f.currency.value,supplyPrice:Number(f.supplyPrice.value),specType:f.specType.value,classifications:f.classifications.value};
   if(base)request.expected=skuProposalExpected(base);
+  if(selfOperatedSupplier()){
+    const cost=skuReferenceCostChange(f.referenceUnitCost.value,f.costCurrency.value,base,request.currency);
+    if(cost)request.referenceCost=cost;
+  }
   request.originPrices=skuFormOriginChanges(base,request.currency);
   await sendSkuProposal(request,f.image.files[0]);
   await openSkuReviewList();
@@ -90,7 +114,13 @@ function prepareSupplierSkuRows(sheet,products,categories,pending){
       classifications:text(fields.classifications)?[...new Set(text(fields.classifications).split(/[、,，;；|]/).map(s=>s.trim()).filter(Boolean))]:(base?.classifications||[])};
     if(base)request.expected=skuProposalExpected(base);
     let error='';
-    try{request.originPrices=skuOriginChanges(fields,base,request.currency);}catch(e){error=e.message;}
+    try{
+      request.originPrices=skuOriginChanges(fields,base,request.currency);
+      if(selfOperatedSupplier()){
+        const cost=skuReferenceCostChange(fields.referenceUnitCost,fields.costCurrency,base,request.currency);
+        if(cost)request.referenceCost=cost;
+      }
+    }catch(e){error=e.message;}
     if(!sku||sku.length>100||/[<>&"'\x00-\x1f]/.test(sku))error='请填写有效的 SKU 编码';
     else if(counts.get(sku)>1)error='表内编码重复';
     else if(pending.has(sku))error='此 SKU 已有待审核申请';
@@ -101,8 +131,8 @@ function prepareSupplierSkuRows(sheet,products,categories,pending){
     else if(!['USD','CNY'].includes(request.currency)||base&&base.currency!==request.currency)error='新品币种限 USD 或 CNY，已有 SKU 须保留原币种';
     else if(!Number.isFinite(request.supplyPrice)||request.supplyPrice<0)error='请填写有效的非负供货价';
     else if(request.specType.length>80||request.classifications.length>10||request.classifications.some(s=>s.length>40))error='规格最多 80 字，分类最多 10 个、每个最多 40 字';
-    else if(!error && base&&!image&&!Object.keys(request.originPrices).length&&Object.keys(skuReviewLabels).every(k=>JSON.stringify(request[k])===JSON.stringify(base[k])))error='与现有资料一致';
-    return {number,request,image,error,submitted:false};
+    else if(!error && base&&!image&&!request.referenceCost&&!Object.keys(request.originPrices).length&&Object.keys(skuReviewLabels).every(k=>JSON.stringify(request[k])===JSON.stringify(base[k])))error='与现有资料一致';
+    return {number,request,image,error,submitted:false,referenceCost:request.referenceCost||base?.referenceCost};
   });
 }
 const supplierImportViews=new WeakMap();
@@ -131,9 +161,10 @@ function renderSupplierSkuImport(host,finished){
   const uncertain=rows.filter(r=>r.uncertain).length;
   const summary=finished?'已提交 '+submitted+' 行，未提交 '+(rows.length-submitted-uncertain)+' 行'+(uncertain?'，待核实 '+uncertain+' 行':''):'可提交 '+ready+' 行，需检查 '+(rows.length-ready)+' 行';
   host.innerHTML='<p><strong>'+esc(filename)+'</strong> · '+esc(summary)+'</p><div class="sku-import-preview"><table class="supplier-table"><thead><tr>'+
-    ['表格行','SKU / 产品名称','币种','供货价','国内供货价','国外供货价','申请类型','校验 / 结果'].map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+
+    ['表格行','SKU / 产品名称','币种','供货价',...(selfOperatedSupplier()?['参考采购成本']:[]),'国内供货价','国外供货价','申请类型','校验 / 结果'].map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+
     rows.map(r=>'<tr><td>'+r.number+'</td><td><strong>'+esc(r.request.sku||'—')+'</strong><small>'+esc(r.request.name)+'</small></td><td>'+esc(r.request.currency||'—')+
       '</td><td>'+(Number.isFinite(r.request.supplyPrice)?esc(r.request.supplyPrice):'—')+'</td><td>'+
+      (selfOperatedSupplier()?(r.referenceCost?skuOriginAmount(r.referenceCost):'待补')+'</td><td>':'')+
       skuPriceOrigins.map(([,origin])=>r.request.originPrices?.[origin]?skuOriginAmount(r.request.originPrices[origin]):'—').join('</td><td>')+'</td><td>'+
       (r.request.kind==='edit'?'修改资料':'新品')+(r.image?' · 含主图':'')+'</td><td>'+esc(r.submitted?'已提交审核':r.error||(finished?'未提交':'可提交'))+'</td></tr>').join('')+
     '</tbody></table></div><p id="sku-batch-progress" class="drawer-help">'+(finished?'可在申请记录中查看结果。修正未提交的行后可重新导入。':'仅提交校验通过的行，每个 SKU 独立审核。提交期间请保持此窗口打开。')+'</p>'+
@@ -205,8 +236,12 @@ function skuReviewDetail(id){
     '<label>审核意见<textarea name="reason" maxlength="1000" placeholder="驳回时必填"></textarea></label><div class="drawer-actions">'+
     '<button class="approve" type="submit" value="approve">审核通过</button><button class="reject" type="submit" value="reject" formnovalidate>驳回</button></div></form>':
     r.reviewedAt?'<p>'+esc([r.reviewedBy,new Date(r.reviewedAt).toLocaleString(),r.reason].filter(Boolean).join(' · '))+'</p>':'';
+  const cost=r.proposed.referenceCost;
+  const costFields=!r.referenceCostChanged?'':currentRole==='supplier'&&cost?
+    '<tr><th>参考采购成本</th>'+(r.original?'<td>'+skuOriginAmount(cost.before)+'</td>':'')+'<td><strong>'+skuOriginAmount(cost)+'</strong></td></tr>':
+    '<tr><th>参考采购成本</th><td colspan="'+(r.original?2:1)+'">自营供应商已提交内部成本变更</td></tr>';
   showDrawer('SKU',r.sku+' · '+r.status,'<p>'+esc(r.supplierName)+' · '+esc(r.submittedBy)+' · '+esc(new Date(r.submittedAt).toLocaleString())+'</p>'+
-    '<table class="supplier-table sku-review-diff"><thead><tr><th>字段</th>'+(r.original?'<th>申请前</th>':'')+'<th>申请内容</th></tr></thead><tbody>'+fields+originFields+'</tbody></table>'+
+    '<table class="supplier-table sku-review-diff"><thead><tr><th>字段</th>'+(r.original?'<th>申请前</th>':'')+'<th>申请内容</th></tr></thead><tbody>'+fields+originFields+costFields+'</tbody></table>'+
     (r.hasImage?'<h4>提交的主图</h4><img class="supplier-product-preview" alt="提交的主图" src="/api/'+skuRequestPath+'/'+encodeURIComponent(id)+'/image">':'')+
     controls+(currentRole==='supplier'&&r.status==='已驳回'?'<button class="action-button" data-sku-retry="'+esc(id)+'">修改后重提</button>':'')+
     '<button class="action-button secondary" data-sku-review-list>返回申请列表</button>');

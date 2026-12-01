@@ -399,13 +399,15 @@ async function supplierCatalogApi(req,env,u,url,state){
  if(url.pathname==='/api/suppliers/catalog'&&req.method==='GET'){
   const catalog=await supplierCatalog(env,state),rows=catalog.filter(s=>u.role==='supplier'?s.supplierId===u.supplierId:u.role==='admin'||(u.categories||state.assignedCategories||[]).includes(s.category));
   const prices=await catalogOriginPrices(env,u.role==='supplier'?u.supplierId:null);
+  const self=u.role==='supplier' && u.supplierType==='self_operated';
+  const costs=self?new Map((await env.DB.prepare('SELECT sku,unit_cents / 100.0 AS unitPrice,currency,version FROM supplier_reference_costs WHERE supplier_id=?').bind(u.supplierId).all()).results.map(({sku,...cost})=>[sku,cost])):null;
   const inventoryBySupplier=new Map();
   const products=rows.map(s=>{
    if(s.supplierId && s.inventoryMode!=='external' && !inventoryBySupplier.has(s.supplierId))
     inventoryBySupplier.set(s.supplierId,serverInventory(supplierStockView(state,s.supplierId,[])));
    const availableQty=s.supplierId && s.inventoryMode!=='external'?(inventoryBySupplier.get(s.supplierId)[s.sku]?.available??0):null;
    const product=u.role==='supplier'?Object.fromEntries(['sku','name','category','specType','classifications','currency','supplyPrice','hasImage','imageUpdatedAt','inventoryMode'].map(k=>[k,s[k]])):s;
-   return {...product,availableQty,originPrices:prices.get(JSON.stringify([s.supplierId,s.sku]))||{}};
+   return {...product,...(self?{referenceCost:costs.get(s.sku)||null}:{}),availableQty,originPrices:prices.get(JSON.stringify([s.supplierId,s.sku]))||{}};
   });
   return json({products,categories:u.role==='supplier'?(state.categories||[]):undefined});
  }

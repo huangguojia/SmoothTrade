@@ -4678,6 +4678,8 @@ const {channel1: purchasePriceHeaders, ...otherSkuHeaders} = aliases.sku;
 aliases["supplier-sku"] = {
   ...otherSkuHeaders,
   supplyPrice: [...supplierPriceHeaders, ...purchasePriceHeaders],
+  referenceUnitCost: ["参考采购成本","采购成本","成本价","成本价格","参考成本价","Reference Unit Cost"],
+  costCurrency: ["成本币种","Cost Currency"],
 };
 for (const [type,label] of [['sku','采购价'],['supplier-sku','供货价']]) {
   for (const [key,region] of [['domestic','国内'],['foreign','国外']]) {

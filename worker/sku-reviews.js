@@ -7,9 +7,11 @@ function visibleSkuRequest(r,user,state) {
   const categories=user.categories||state.assignedCategories||[];
   return user.role==='operations' && categories.includes(r.category) && categories.includes(r.original_category);
 }
-function presentSkuRequest(r) {
+function presentSkuRequest(r,user) {
+  const proposed=JSON.parse(r.proposed),referenceCostChanged=Object.hasOwn(proposed,'referenceCost');
+  if(user.role!=='supplier')delete proposed.referenceCost;
   return {id:r.id,sku:r.sku,supplierName:r.supplier_name,status:r.status,
-    original:r.original?JSON.parse(r.original):null,proposed:JSON.parse(r.proposed),hasImage:!!r.image,
+    original:r.original?JSON.parse(r.original):null,proposed,referenceCostChanged,hasImage:!!r.image,
     submittedBy:r.submitted_by,submittedAt:r.submitted_at,reviewedBy:r.reviewed_by,reviewedAt:r.reviewed_at,reason:r.reason};
 }
 async function supplierSkuRequestsApi(req,env,u,url,state,version) {
@@ -19,7 +21,7 @@ async function supplierSkuRequestsApi(req,env,u,url,state,version) {
   if(!id && req.method==='GET'){
     const scoped=u.role==='supplier'?' WHERE r.supplier_id=?':'';
     const records=await env.DB.prepare(query+scoped+" ORDER BY (r.status='待审核') DESC,r.submitted_at DESC,r.id").bind(...(scoped?[u.supplierId]:[])).all();
-    return json({requests:records.results.filter(r=>visibleSkuRequest(r,u,state)).map(presentSkuRequest)});
+    return json({requests:records.results.filter(r=>visibleSkuRequest(r,u,state)).map(r=>presentSkuRequest(r,u))});
   }
   if(!id && req.method==='POST'){
     if(u.role!=='supplier')return json({error:'仅供应商可提交商品资料'},403);
@@ -66,6 +68,17 @@ async function submitSkuRequest(req,env,u,state,version) {
      (original && original.currency!==currency)||!Number.isFinite(price)||price<0||specType.length>80||
      classifications.length>10||classifications.some(s=>s.length>40))return json({error:'请核对名称、品类、供货价、币种和规格分类'},422);
   const proposed={name,category,currency,supplyPrice:price,specType,classifications};
+  if(b.referenceCost!=null){
+    if(u.supplierType!=='self_operated')return json({error:'仅自营供应商可填写参考采购成本'},403);
+    const cost=b.referenceCost;
+    if(!cost || typeof cost.unitPrice!=='number' || !/^\d+(?:\.\d{1,2})?$/.test(String(cost.unitPrice)) ||
+       cost.unitPrice>10000000 || !['CNY','USD'].includes(cost.currency) || !Number.isSafeInteger(cost.version) || cost.version<0)
+      return json({error:'参考采购成本须为非负金额，最多两位小数，成本币种限 CNY 或 USD'},422);
+    const before=await env.DB.prepare('SELECT unit_cents / 100.0 AS unitPrice,currency,version FROM supplier_reference_costs WHERE supplier_id=? AND sku=?').bind(u.supplierId,current?.sku||sku).first();
+    if((before?.version||0)!==cost.version)return json({error:'参考采购成本已变化，请刷新后重试'},409);
+    if(before?.unitPrice!==cost.unitPrice || before?.currency!==cost.currency)
+      proposed.referenceCost={unitPrice:cost.unitPrice,currency:cost.currency,version:cost.version,before};
+  }
   if(b.originPrices){
     const code=current?.sku||sku, product={sku:code,supplierId:u.supplierId};
     const prices=await catalogOriginPrices(env,u.supplierId);
@@ -116,7 +129,8 @@ async function decideSkuRequest(req,env,u,state,version,r) {
     return json({error:'正式商品已变化，请驳回后重新提交'},409);
   if(!original && (!Number.isFinite(b.customerPrice)||b.customerPrice<0))return json({error:'请为新品填写默认分销价'},422);
   const p=JSON.parse(r.proposed),image=r.image?JSON.parse(r.image):null;
-  const patch={...p,sku:r.sku,channel1:p.supplyPrice,expected:skuImportSnapshot(current),clearAttributes:true};
+  const {referenceCost,...catalogFields}=p;
+  const patch={...catalogFields,sku:r.sku,channel1:p.supplyPrice,expected:skuImportSnapshot(current),clearAttributes:true};
   if(!original)patch.customerPrice=b.customerPrice;
   if(image)patch.imageField='photo';
   try{prepareSkuImport(state,u,[patch],new Map(image?[['photo',image]]:[]),true);}
@@ -126,8 +140,12 @@ async function decideSkuRequest(req,env,u,state,version,r) {
   const pending="EXISTS(SELECT 1 FROM supplier_sku_requests r JOIN supplier_accounts a ON a.id=r.supplier_id WHERE r.id=? AND r.status='待审核' AND a.status='正常')";
   const changes=Object.entries(p.originPrices||{}).map(([origin,price])=>({sku:r.sku,supplierId:r.supplier_id,origin,currency:price.currency,cents:Math.round(price.unitPrice*100),version:price.version,before:price.before}));
   const prices=changes.length?skuPriceGuard(changes,false):{sql:'',args:[]};
-  const writes=[env.DB.prepare("UPDATE app_state SET payload=json_set(payload,'$.skus',json(?)),version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=? AND "+pending+(original?' AND '+skuOwnerMatches:'')+prices.sql)
-    .bind(JSON.stringify(state.skus),stamp,writer,version,r.id,...(original?[r.sku,original.category,r.supplier_id]:[]),...prices.args)];
+  const costGuard=referenceCost?' AND COALESCE((SELECT version FROM supplier_reference_costs WHERE supplier_id=? AND sku=?),0)=?':'';
+  const writes=[env.DB.prepare("UPDATE app_state SET payload=json_set(payload,'$.skus',json(?)),version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=? AND "+pending+(original?' AND '+skuOwnerMatches:'')+prices.sql+costGuard)
+    .bind(JSON.stringify(state.skus),stamp,writer,version,r.id,...(original?[r.sku,original.category,r.supplier_id]:[]),...prices.args,...(referenceCost?[r.supplier_id,r.sku,referenceCost.version]:[]))];
+  if(referenceCost)writes.push(env.DB.prepare('INSERT INTO supplier_reference_costs(supplier_id,sku,unit_cents,currency,version) SELECT ?,?,?,?,1 WHERE '+committed+
+    ' ON CONFLICT(supplier_id,sku) DO UPDATE SET unit_cents=excluded.unit_cents,currency=excluded.currency,version=supplier_reference_costs.version+1')
+    .bind(r.supplier_id,r.sku,Math.round(referenceCost.unitPrice*100),referenceCost.currency,...proof));
   if(changes.length)writes.push(...skuPriceWrites(env,changes,stamp,u.username,...proof));
   if(!original || original.category!==p.category){
     writes.push(env.DB.prepare('INSERT INTO supplier_sku_bindings(sku,supplier_id,version,updated_at,updated_by) SELECT ?,?,1,?,? WHERE '+committed+

@@ -10,6 +10,9 @@ const matrix=[['title'],['SKU','产品名称','品类','币种','渠道1采购�
 for(const method of [0,8]){const b=fs.readFileSync('tests/fixtures/sku-image-'+(method===0?'stored':'deflated')+'.zip'),buffer=b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength);let images=await c.extractSkuImages(buffer,matrix);assert.equal(images.size,1);assert.equal(images.get('A').type,'image/png');await assert.rejects(c.extractSkuImages(buffer,[...matrix.slice(0,3),[]]),/没有对应 SKU/);}
 const ops={role:'operations',username:'ops',categories:['C']};
 let row={sku:'A',expected:c.skuImportSnapshot(state.skus[0]),imageField:'image0'};
+const privateCost=await c.importSkuApi(request([{...row,referenceCost:{unitPrice:0,currency:'CNY'}}]),env,ops);
+assert.equal(privateCost.status,422);assert.match((await privateCost.json()).error,/参考采购成本/);
+assert.equal(writes,0);
 assert.equal((await c.importSkuApi(request([row]),env,{role:'distributor'})).status,403);
 let response=await c.importSkuApi(request([row,{sku:'NEW',expected:null}]),env,ops);assert.equal(response.status,422);assert.equal(writes,0);assert.equal(stored.size,0);assert.equal(state.skus[0].imageKey,'original');
 response=await c.importSkuApi(request([row]),env,ops);assert.equal(response.status,200);assert.equal(state.skus[0].name,'Old');assert.notEqual(state.skus[0].imageKey,'original');assert.equal((await response.json()).images,1);

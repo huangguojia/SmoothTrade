@@ -1666,3 +1666,13 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 结算说明	Settlement details	Detalle de liquidación
 到期日待核对	Due date to verify	Fecha de vencimiento por verificar
 已到期（含逾期）	Due today or overdue	Vencidos hoy o anteriormente
+自营供应商 SKU 导入模板	In-house supplier SKU import template	Plantilla de SKU para proveedor propio
+外部供应商 SKU 导入模板	External supplier SKU import template	Plantilla de SKU para proveedor externo
+参考采购成本	Reference purchase cost	Coste de compra de referencia
+成本币种	Cost currency	Moneda del coste
+沿用原币种或商品币种	Use previous or SKU currency	Usar la moneda anterior o la del SKU
+每件商品的参考进货单价。实际入库成本按采购批次登记。	Reference purchase cost per unit. Record the actual cost on each purchase receipt.	Coste de compra de referencia por unidad. Registre el coste real en cada lote recibido.
+自营供应商已提交内部成本变更	The in-house supplier submitted an internal cost change	El proveedor propio ha presentado un cambio de coste interno
+请同时填写参考采购成本金额	Enter the reference purchase cost amount	Introduzca también el importe del coste de referencia
+参考采购成本和成本币种仅适用于自营供应商，请下载当前账号的 SKU 导入模板	These cost columns are for in-house suppliers. Download the SKU template for this account.	Estas columnas de coste son para proveedores propios. Descargue la plantilla de SKU de esta cuenta.
+参考采购成本须为非负金额，最多两位小数，成本币种限 CNY 或 USD	Enter a nonnegative reference cost with up to two decimals in CNY or USD.	Introduzca un coste no negativo con hasta dos decimales en CNY o USD.
