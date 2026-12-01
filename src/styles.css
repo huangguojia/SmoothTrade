@@ -1215,3 +1215,10 @@ textarea,option{color:var(--ink);font-family:inherit}
 .channel-workspace [data-channel-allocation] {display:flex;align-items:baseline;gap:8px;white-space:nowrap}
 .channel-empty {padding:10px 16px;color:var(--muted)}
 .channel-workspace td .channel-form {padding:3px 0}
+.customer-category-grant {padding:10px 0;border-top:1px solid var(--line)}
+.customer-category-grant>label {display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0}
+.customer-category-grant>label strong {min-width:0;overflow-wrap:anywhere}
+.customer-category-grant>label select {width:auto;max-width:55%}
+.customer-category-grant fieldset {margin:8px 0 0;padding:8px 0 0;border:0}
+.customer-category-grant fieldset[hidden] {display:none}
+.customer-category-grant legend,.customer-category-grant small {color:var(--muted);font-size:var(--fs-1)}

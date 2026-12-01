@@ -1336,6 +1336,17 @@ SKU / 名称 / 规格 / 分类	SKU / name / specification / classification	SKU /
 按订单	By order	Por pedido
 按供应商	By supplier	Por proveedor
 全部供应商	All suppliers	Todos los proveedores
+采购授权	Purchasing access	Permisos de compra
+未授权采购	No purchasing access	Sin permiso de compra
+不授权此品类	No access to this category	Sin acceso a esta categoría
+指定供应商	Selected suppliers	Proveedores seleccionados
+品类与供应商授权	Category and supplier access	Acceso por categoría y proveedor
+可采购供应商（可多选）	Eligible suppliers (select one or more)	Proveedores permitidos (seleccione uno o más)
+选择「全部供应商」会包含此品类以后新增的供应商。	All suppliers includes future suppliers in this category.	Todos los proveedores incluye los que se añadan a esta categoría en el futuro.
+此品类暂无启用的供应商	This category has no active suppliers	Esta categoría no tiene proveedores activos
+账号开设后可以登录。管理员配置采购授权后，分销商即可查看货盘和下单。	The account can sign in immediately. An administrator must grant purchasing access before the distributor can view products or order.	La cuenta puede iniciar sesión de inmediato. Un administrador debe autorizar las compras para que el distribuidor pueda ver productos y hacer pedidos.
+保存采购授权	Save purchasing access	Guardar permisos de compra
+采购授权已保存	Purchasing access saved	Permisos de compra guardados
 所选供应商	Selected supplier	Proveedor seleccionado
 跟进事项	Follow-up items	Asuntos pendientes
 全部事项	All items	Todos los asuntos

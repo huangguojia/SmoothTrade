@@ -1038,6 +1038,37 @@ const permittedSkuOwnerSql = `a.id=${skuOwnerIdSql} AND (json_type(p.value,'$.al
   (a.status='正常' AND a.id IN (SELECT value FROM json_each(p.value,'$.allowed'))))`;
 const missingSkuOwnerSql = `SELECT json_extract(p.value,'$.sku') AS sku,json_type(p.value,'$.allowed') AS restricted FROM json_each(?) p
   WHERE NOT EXISTS (SELECT 1 FROM supplier_accounts a WHERE ${permittedSkuOwnerSql})`;
+function customerPurchaseGrant(customer) {
+  return {visibleCategories:customer.visibleCategories || [],supplierScope:customer.supplierScope || []};
+}
+function validatePurchaseGrant(categories,visibleCategories,scope) {
+  if(!Array.isArray(visibleCategories) || visibleCategories.some(c=>!categories.includes(c)) ||
+      new Set(visibleCategories).size!==visibleCategories.length)return '请选择有效的可采购品类';
+  if(!Array.isArray(scope) || scope.some(r=>!r || !visibleCategories.includes(r.category) ||
+      !Array.isArray(r.supplierIds) || !r.supplierIds.length || !r.supplierIds.every(id=>typeof id==='string' && id.length>0) ||
+      new Set(r.supplierIds).size!==r.supplierIds.length) || new Set(scope.map(r=>r.category)).size!==scope.length)
+    return '请为指定供货的品类选择有效供应商';
+  return '';
+}
+const invalidPurchaseSupplierSql = `SELECT 1 FROM json_each(?) p WHERE NOT EXISTS (
+  SELECT 1 FROM supplier_category_options c JOIN supplier_accounts a ON a.id=c.supplier_id AND a.status='正常'
+  WHERE c.category=json_extract(p.value,'$.category') AND c.supplier_id=json_extract(p.value,'$.id'))`;
+async function commitCustomerGrant(env,row,state,u,customer,action,detail) {
+  const options=customer.supplierScope.flatMap(r=>r.supplierIds.map(id=>({category:r.category,id})));
+  const now=new Date().toISOString(), writer=u.username+':customer:'+crypto.randomUUID();
+  const args=options.length?[JSON.stringify(options)]:[];
+  const [saved]=await env.DB.batch([
+    env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?'+
+      (args.length?' AND NOT EXISTS ('+invalidPurchaseSupplierSql+')':''))
+      .bind(JSON.stringify(state),now,writer,row.version,...args),
+    env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)')
+      .bind(now,u.username,u.role,action,customer.id,JSON.stringify(detail),row.version+1,writer)
+  ]);
+  if(saved.meta.changes)return null;
+  if(args.length && await env.DB.prepare(invalidPurchaseSupplierSql+' LIMIT 1').bind(...args).first())
+    return json({error:'所选供应商已停用或不供应该品类，请重新选择'},422);
+  return json({error:'数据已更新，请重新核对后保存',code:'VERSION_CONFLICT'},409);
+}
 function buyerSupplierScopes(state,customer) {
   const parentId=state.channelProgram?.links?.find(l=>l.childId===customer?.id)?.parentId;
   const parent=parentId && state.customers.find(c=>c.id===parentId);
@@ -4283,6 +4314,8 @@ function applyCategoryAccess(state, view, changes) {
     }
     const account = state[c.field].find(x => (x.id || x.username) === c.key);
     if (!account || (c.field === 'systemUsers' && account.role !== '运营')) return '品类授权账号无效';
+    if(c.field==='customers' && Array.isArray(account.supplierScope) && selection.some(name=>!view.categories.includes(name)))
+      return '新建品类后，请单独为该分销商配置采购授权';
     account[field] = selection;
   }
   return null;
@@ -4631,6 +4664,38 @@ async function api(req, env, url, ctx) {
       },
     });
   }
+  if(url.pathname==='/api/customers/purchase-options' && req.method==='GET'){
+    if(u.role!=='admin')return json({error:'仅管理员可配置分销商采购授权'},403);
+    const row=await env.DB.prepare('SELECT payload FROM business_state WHERE id=1').first();
+    if(!row)return json({error:'数据库尚未初始化'},409);
+    const state=JSON.parse(row.payload),categories=state.categories ?? state.assignedCategories ?? [];
+    const id=url.searchParams.get('customerId'), customer=id && state.customers.find(c=>c.id===id);
+    if(id && !customer)return json({error:'分销商不存在'},404);
+    const options=(await env.DB.prepare(`SELECT c.category,a.id,a.name,a.username
+      FROM supplier_category_options c JOIN supplier_accounts a ON a.id=c.supplier_id
+      WHERE a.status='正常' AND c.category IN (SELECT value FROM json_each(?))
+      ORDER BY a.name,a.username`).bind(JSON.stringify(categories)).all()).results;
+    const byCategory=new Map(categories.map(category=>[category,[]]));
+    for(const {category,...supplier} of options)byCategory.get(category).push(supplier);
+    return json({categories:categories.map(category=>({category,suppliers:byCategory.get(category)})),
+      grant:customerPurchaseGrant(customer || {})});
+  }
+  if(/^\/api\/customers\/[^/]+\/purchase-scope$/.test(url.pathname) && req.method==='POST'){
+    if(u.role!=='admin')return json({error:'仅管理员可配置分销商采购授权'},403);
+    const row=await env.DB.prepare('SELECT payload,version FROM business_state WHERE id=1').first();
+    if(!row)return json({error:'数据库尚未初始化'},409);
+    const state=JSON.parse(row.payload),id=decodeURIComponent(url.pathname.split('/')[3]);
+    const customer=state.customers.find(c=>c.id===id);
+    if(!customer)return json({error:'分销商不存在'},404);
+    const body=await req.json(),before=customerPurchaseGrant(customer);
+    if(!equal(body.expected,before))return json({error:'此分销商的采购授权已更新，请重新打开核对'},409);
+    const error=validatePurchaseGrant(state.categories ?? state.assignedCategories ?? [],body.visibleCategories,body.supplierScope);
+    if(error)return json({error},422);
+    customer.visibleCategories=body.visibleCategories;
+    customer.supplierScope=body.supplierScope.map(({category,supplierIds})=>({category,supplierIds}));
+    const failed=await commitCustomerGrant(env,row,state,u,customer,'修改分销商采购授权',{before,after:customerPurchaseGrant(customer)});
+    return failed || json({ok:true,version:row.version+1});
+  }
   if (url.pathname === "/api/customers" && req.method === "POST") {
     if (!["operations", "admin"].includes(u.role))
       return json({ error: "当前角色无权创建分销商账号" }, 403);
@@ -4666,16 +4731,14 @@ async function api(req, env, url, ctx) {
     ).first();
     if (!row) return json({ error: "数据库尚未初始化" }, 409);
     const state = JSON.parse(row.payload);
-    const visibleCategories = (u.role==='operations' && state.systemUsers.find(x=>x.username===u.username)?.categories) || state.assignedCategories || [];
-    const scope = body.supplierScope ?? [];
-    if (!Array.isArray(scope) || scope.some(r=>!r || !visibleCategories.includes(r.category) ||
-        !Array.isArray(r.supplierIds) || !r.supplierIds.length || !r.supplierIds.every(id=>typeof id==='string' && id.length>0) ||
-        new Set(r.supplierIds).size!==r.supplierIds.length) || new Set(scope.map(r=>r.category)).size!==scope.length)
-      return json({error:'请选择可见品类下有效的供应商'},422);
-    const options = scope.flatMap(r=>r.supplierIds.map(id=>({category:r.category,id})));
-    const invalidOption = `SELECT 1 FROM json_each(?) p WHERE NOT EXISTS (
-      SELECT 1 FROM supplier_category_options c JOIN supplier_accounts a ON a.id=c.supplier_id AND a.status='正常'
-      WHERE c.category=json_extract(p.value,'$.category') AND c.supplier_id=json_extract(p.value,'$.id'))`;
+    const scope=body.supplierScope ?? [];
+    const categories=state.categories ?? state.assignedCategories ?? [];
+    const defaultCategories=u.role==='admin'?(state.assignedCategories || []).filter(c=>categories.includes(c)):[];
+    const visibleCategories=body.visibleCategories===undefined?defaultCategories:body.visibleCategories;
+    if(u.role==='operations' && (!equal(visibleCategories,[]) || !equal(scope,[])))
+      return json({error:'运营只可开设账号，采购授权由管理员配置'},403);
+    const grantError=validatePurchaseGrant(categories,visibleCategories,scope);
+    if(grantError)return json({error:grantError},422);
     if (
       (state.customers || []).some(
         (c) => String(c.account).toLowerCase() === account,
@@ -4707,7 +4770,7 @@ async function api(req, env, url, ctx) {
         contact,
         phone: "—",
         visibleCategories: [...visibleCategories],
-        ...(scope.length ? {supplierScope:scope.map(({category,supplierIds})=>({category,supplierIds}))} : {}),
+        supplierScope:scope.map(({category,supplierIds})=>({category,supplierIds})),
         defaultPayment: "PayPal",
         defaultShipping: "Company Direct",
         allowCod: false,
@@ -4722,21 +4785,8 @@ async function api(req, env, url, ctx) {
         createdAt: new Date().toISOString().slice(0, 10),
       };
     state.customers.push(customer);
-    const now = new Date().toISOString(),
-      result = await env.DB.prepare(
-        "UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?"+
-          (options.length?' AND NOT EXISTS ('+invalidOption+')':''),
-      )
-        .bind(JSON.stringify(state), now, u.username, row.version,...(options.length?[JSON.stringify(options)]:[]))
-        .run();
-    if(!result.meta.changes && options.length && await env.DB.prepare(invalidOption+' LIMIT 1').bind(JSON.stringify(options)).first())
-      return json({error:'所选供应商已停用或不供应该品类，请重新选择'},422);
-    if (!result.meta.changes)
-      return json(
-        { error: "数据已被其他用户更新，请重试", code: "VERSION_CONFLICT" },
-        409,
-      );
-    await audit(env, u, "创建分销商账号", customer.id, account);
+    const failed=await commitCustomerGrant(env,row,state,u,customer,'创建分销商账号',{account,...customerPurchaseGrant(customer)});
+    if(failed)return failed;
     const safe = structuredClone(customer);
     delete safe.passwordHash;
     return json({ ok: true, customer: safe, version: row.version + 1 }, 201);
@@ -4982,6 +5032,11 @@ async function api(req, env, url, ctx) {
       continue;
     }
     if(scoped){
+      if(u.role==='operations' && body.changes?.some(c=>c.field==='customers' &&
+          (c.before?.length!==1 || c.after?.length!==1 ||
+           !equal(c.before[0]?.visibleCategories,c.after[0]?.visibleCategories) ||
+           !equal(c.before[0]?.supplierScope,c.after[0]?.supplierScope))))
+        return json({error:'运营仅可通过开户入口创建账号，采购范围由管理员配置'},403);
       if(body.changes?.some(c=>['channelProgram','channelTier','channelParents','channelAccounting'].includes(c.field)))
         return json({error:'请使用渠道业务入口'},403);
       if(oldState?.channelProgram && body.changes?.some(c=>c.field==='orders' && !channelOrderPatchAllowed(oldState,c,u)))
