@@ -1538,7 +1538,7 @@ function customerPage() {
         `<div class="inline-actions"><button class="action-button secondary" data-customer-detail="${esc(c.name)}">查看数据</button><button class="action-button secondary" data-reset-customer-password="${esc(c.id)}">重置密码</button></div>`,
       ];
     });
-  return `${opHeader("分销商管理", "分销商拥有系统账号；收件人仅属于订单，不创建运营账号。", "<button class='primary-button' data-new-customer='1'>＋ 开设分销商账号</button>")}${panel("分销商账户", `${rows.length} 个分销商 · 支持品类、代收额度和风险资料`, table(["分销商ID", "公司/名称", "登录账号", "联系方式", "采购范围", "代收权限", "代收额度", "状态", "订单数", "累计订单额", "待返款", "操作"], rows))}`;
+  return `${opHeader("分销商管理", "分销商拥有系统账号；收件人仅属于订单，不创建运营账号。", "<button class='primary-button' data-new-customer='1'>＋ 开设分销商账号</button>")}${panel("分销商账户", `${rows.length} 个分销商 · 支持品类、代收额度和风险资料`, table(["分销商ID", "公司/名称", "登录账号", "联系方式", "采购范围", "代收权限", "代收额度", "状态", "订单数", "累计订单额", "待返款", "操作"], rows,"distributor-accounts"))}`;
 }
 function operationsWorkQueue() {
   const orders = sortedOperationsOrders();
@@ -1683,6 +1683,21 @@ function purchaseGroups() {
     });
   return [...map.values()];
 }
+function purchaseLineCurrency(line) {
+  return line.currency || db.skus.find(s=>s.sku===line.sku)?.currency;
+}
+function purchaseAmount(amount,currency) {
+  return ['USD','CNY'].includes(currency) && amount!=null && amount!=='' && Number.isFinite(Number(amount))
+    ? money(amount,currency) : '待核对';
+}
+function purchaseBatchAmounts(lines) {
+  const h=lines[0],currencies=new Set(lines.map(purchaseLineCurrency));
+  const currency=currencies.size===1?currencies.values().next().value:null;
+  const validPrices=lines.every(p=>p.price!=null && p.price!=='' && Number.isFinite(Number(p.price)));
+  const goods=validPrices?lines.reduce((sum,p)=>sum+p.qty*p.price,0):null;
+  const extra=['domesticFreight','internationalFreight','tax','otherCost'].reduce((sum,k)=>sum+Number(h[k]||0),0);
+  return [purchaseAmount(goods,currency),purchaseAmount(extra,currency),purchaseAmount(goods==null?null:goods+extra,currency)];
+}
 function purchaseBatchPanel() {
   const groups = purchaseGroups();
   return panel(
@@ -1704,12 +1719,7 @@ function purchaseBatchPanel() {
       ],
       groups.map((g) => {
         const h = g[0],
-          goods = g.reduce((n, p) => n + p.qty * p.price, 0),
-          extra =
-            Number(h.domesticFreight || 0) +
-            Number(h.internationalFreight || 0) +
-            Number(h.tax || 0) +
-            Number(h.otherCost || 0),
+          amounts = purchaseBatchAmounts(g),
           items = `<div class="sku-preview">${g
             .slice(0, 3)
             .map(
@@ -1719,19 +1729,17 @@ function purchaseBatchPanel() {
               "",
             )}${g.length > 3 ? `<small>另有 ${g.length - 3} 个 SKU，请查看明细</small>` : ""}</div>`,
           qty = g.reduce((n, p) => n + Number(p.qty || 0), 0),
-          received = g.reduce((n, p) => n + Number(p.receivedQty || 0), 0),
+          received = g.reduce((n, p) => n + Number(p.receivedQty ?? p.qty), 0),
           damaged = g.reduce((n, p) => n + Number(p.damagedQty || 0), 0);
         return [
           `<strong>${esc(h.poNo || h.batch)}</strong>`,
-          `<strong>${esc(h.date)}</strong>`,
-          `<strong>${esc(h.supplier)}</strong>`,
+          `<strong>${esc(h.date || '未登记')}</strong>`,
+          `<strong>${esc(h.supplier || '未登记')}</strong>`,
           items,
           qty,
           `${received} / ${damaged}`,
-          money(goods),
-          money(extra),
-          money(goods + extra),
-          status(h.status, h.status === "已入库" ? "green" : "amber"),
+          ...amounts,
+          status(h.status || '未登记', h.status === "已入库" ? "green" : "amber"),
           `<button class="action-button secondary" data-purchase-detail="${esc(h.poNo || h.batch)}">查看明细</button>`,
         ];
       }),
@@ -3424,7 +3432,7 @@ function statementBalanceSummaries(endpoints,rows,summarizedOrderNo) {
 function distributorAccountPage() {
   const p = distributorProfile();
   const canOrder = p.status === "正常" && distributorSkuCatalog().length > 0;
-  return `${distributorHeader("账户资料", "账户权限和专属价格由管理员维护；密码通过安全重置流程修改。")}<div class="account-grid"><section class="profile-card"><div class="profile-avatar">${p.company.slice(0, 1)}</div><h3>${esc(p.company)}</h3><p>${esc(p.id)} · ${status(p.status, "green")}</p><dl><div><dt>登录账号</dt><dd>${esc(p.account)}</dd></div><div><dt>联系方式</dt><dd>${esc(p.contact)}</dd></div><div><dt>联系电话</dt><dd>${esc(p.phone)}</dd></div><div><dt>默认付款方式</dt><dd>${esc(p.defaultPayment)}</dd></div><div><dt>默认发货方式</dt><dd>${esc(p.defaultShipping)}</dd></div></dl><button class="action-button" data-edit-contact>编辑联系方式</button><button class="primary-button" data-reset-password="1">申请重置密码</button></section><section class="panel account-permissions"><div class="panel-head"><div><span class="eyebrow">ACCOUNT PERMISSIONS</span><h3>账户权限</h3></div></div><div class="permission-list"><div><span>采购授权</span><div>${customerPurchaseSummary(p)}</div></div><div><span>允许创建订单</span>${status(canOrder ? "是" : "否", canOrder ? "green" : "red")}</div><div><span>允许代收货款</span>${status(p.allowCod ? "是" : "否", p.allowCod ? "green" : "red")}</div><div><span>单笔代收额度</span><strong>${money(p.codLimit)}</strong></div><div><span>查看采购成本</span>${status("否", "red")}</div><div><span>查看公司利润</span>${status("否", "red")}</div><div><span>风险状态</span><strong>${esc(p.riskNote)}</strong></div></div></section></div>`;
+  return `${distributorHeader("账户资料", "账户权限和专属价格由管理员维护；密码通过安全重置流程修改。")}<div class="account-grid"><section class="profile-card"><div class="profile-avatar">${p.company.slice(0, 1)}</div><h3>${esc(p.company)}</h3><p>${esc(p.id)} · ${status(p.status, "green")}</p><dl><div><dt>登录账号</dt><dd>${esc(p.account)}</dd></div><div><dt>联系方式</dt><dd>${esc(p.contact)}</dd></div><div><dt>联系电话</dt><dd>${esc(p.phone)}</dd></div><div><dt>默认付款方式</dt><dd>${esc(p.defaultPayment)}</dd></div><div><dt>默认发货方式</dt><dd>${esc(p.defaultShipping)}</dd></div></dl><button class="action-button" data-edit-contact>编辑联系方式</button><button class="primary-button" data-account-password>修改密码</button></section><section class="panel account-permissions"><div class="panel-head"><div><span class="eyebrow">ACCOUNT PERMISSIONS</span><h3>账户权限</h3></div></div><div class="permission-list"><div><span>采购授权</span><div>${customerPurchaseSummary(p)}</div></div><div><span>允许创建订单</span>${status(canOrder ? "是" : "否", canOrder ? "green" : "red")}</div><div><span>允许代收货款</span>${status(p.allowCod ? "是" : "否", p.allowCod ? "green" : "red")}</div><div><span>单笔代收额度</span><strong>${money(p.codLimit)}</strong></div><div><span>查看采购成本</span>${status("否", "red")}</div><div><span>查看公司利润</span>${status("否", "red")}</div><div><span>风险状态</span><strong>${esc(p.riskNote)}</strong></div></div></section></div>`;
 }
 function editDistributorContact() {
   const original = stateSaveBase.customers.find(c => c.id === sessionUser.distributorId);
@@ -4036,7 +4044,7 @@ function adminAccountsPage() {
         `<div class="inline-actions"><button class="action-button" data-edit-customer-grant="${esc(c.id)}">配置采购权限</button><button class="action-button" data-edit-cod-access="${esc(c.id)}">代收设置</button><button class="action-button secondary" data-reset-customer-password="${esc(c.id)}">重置密码</button><button class="action-button secondary" data-toggle-distributor-user="${esc(c.id)}">${c.status === "正常" ? "停用" : "启用"}</button></div>`,
       ];
     });
-  return `${adminHeader("账号与角色", "管理内部岗位账号、分销商登录身份以及代收权限与额度。", "<button class='primary-button' data-new-system-user='1'>＋ 新建内部账号</button>")}${panel("内部账号", `${systemRows.length} 个内部岗位账号`, table(["账号ID", "姓名", "登录账号", "角色", "数据范围", "状态", "操作"], systemRows))}<div style="height:15px"></div>${panel("分销商登录账号", `${distRows.length} 个外部业务账号 · 新账号默认不开通代收`, table(["分销商ID", "公司", "登录账号", "联系方式", "采购范围", "代收权限", "代收额度", "风险等级", "状态", "操作"], distRows,"admin-distributor-accounts"), "<button class='action-button' data-new-customer='1'>开设分销商账号</button>")}`;
+  return `${adminHeader("账号与角色", "管理内部岗位账号、分销商登录身份以及代收权限与额度。", "<button class='primary-button' data-new-system-user='1'>＋ 新建内部账号</button>")}${panel("内部账号", `${systemRows.length} 个内部岗位账号`, table(["账号ID", "姓名", "登录账号", "角色", "数据范围", "状态", "操作"], systemRows))}<div style="height:15px"></div>${panel("分销商登录账号", `${distRows.length} 个外部业务账号 · 新账号默认不开通代收`, table(["分销商ID", "公司", "登录账号", "联系方式", "采购范围", "代收权限", "代收额度", "风险等级", "状态", "操作"], distRows,"admin-distributor-accounts distributor-accounts"), "<button class='action-button' data-new-customer='1'>开设分销商账号</button>")}`;
 }
 function adminPermissionsPage() {
   const categories = db.categories || [];
@@ -4418,7 +4426,7 @@ function openChangePassword() {
   showDrawer(
     "ACCOUNT SECURITY",
     "修改登录密码",
-    `<div class="drawer-section"><p class="drawer-help">修改成功后，其他浏览器上的该账号会自动退出。当前浏览器保持登录。</p></div><label>当前密码<input id="current-password" type="password" autocomplete="current-password"></label><label>新密码<input id="new-password" type="password" autocomplete="new-password" placeholder="至少 10 位，包含大小写字母、数字和特殊字符"></label><label>确认新密码<input id="confirm-password" type="password" autocomplete="new-password"></label><div class="password-rules"><span>至少 10 位</span><span>大写和小写字母</span><span>数字</span><span>特殊字符</span></div><div class="drawer-actions one"><button class="approve" data-submit-password="1">确认修改密码</button></div>`,
+    `<div class="drawer-section"><p class="drawer-help">修改成功后，其他浏览器上的该账号会自动退出。当前浏览器保持登录。</p>${currentRole==='distributor'?'<p class="drawer-help">忘记当前密码时，请联系运营或管理员重置。</p>':''}</div><label>当前密码<input id="current-password" type="password" autocomplete="current-password"></label><label>新密码<input id="new-password" type="password" autocomplete="new-password" placeholder="至少 10 位，包含大小写字母、数字和特殊字符"></label><label>确认新密码<input id="confirm-password" type="password" autocomplete="new-password"></label><div class="password-rules"><span>至少 10 位</span><span>大写和小写字母</span><span>数字</span><span>特殊字符</span></div><div class="drawer-actions one"><button class="approve" data-submit-password="1">确认修改密码</button></div>`,
   );
 }
 async function changePassword() {
@@ -4595,7 +4603,7 @@ function renderRole(role, page = 0) {
       .querySelector(".toolbar-actions")
       ?.insertAdjacentHTML(
         "beforeend",
-        '<button class="primary-button secondary-primary" data-manage-operation-fees="1">设置分销商操作费</button>',
+        `<button class="primary-button secondary-primary" data-manage-operation-fees="1">${role==='finance'?'查看分销商默认费用':'设置分销商默认费用'}</button>`,
       );
   }
 }
@@ -5919,24 +5927,19 @@ function openPurchaseDetail(batch) {
   const lines = db.purchases.filter((p) => (p.poNo || p.batch) === batch),
     h = lines[0];
   if (!h) return;
-  const goods = lines.reduce((n, p) => n + p.qty * p.price, 0),
-    extra =
-      Number(h.domesticFreight || 0) +
-      Number(h.internationalFreight || 0) +
-      Number(h.tax || 0) +
-      Number(h.otherCost || 0);
+  const [goods,extra,total]=purchaseBatchAmounts(lines);
   showDrawer(
     "PURCHASE BATCH",
     `采购批次 · ${batch}`,
-    `<div class="drawer-section purchase-summary"><h4>批次信息</h4><div class="purchase-summary-grid"><div><span>供应商</span><strong>${esc(h.supplier)}</strong></div><div><span>采购日期</span><strong>${esc(h.date)}</strong></div><div><span>SKU 数量</span><strong>${lines.length} 个</strong></div><div><span>状态</span><strong>${esc(h.status)}</strong></div></div></div><div class="drawer-section purchase-sku-section"><div class="purchase-detail-heading"><div><h4>SKU 明细</h4><small id="purchase-result-count">显示全部 ${lines.length} 个 SKU</small></div><label>搜索 SKU<input id="purchase-detail-search" placeholder="输入 SKU 编码或产品名称" autocomplete="off"></label></div><div class="purchase-detail-table"><div class="purchase-detail-row purchase-detail-header"><span>SKU / 产品</span><span>单价</span><span>采购 / 实收 / 破损</span><span>货值</span></div><div id="purchase-detail-rows">${lines
+    `<div class="drawer-section purchase-summary"><h4>批次信息</h4><div class="purchase-summary-grid"><div><span>供应商</span><strong>${esc(h.supplier || "未登记")}</strong></div><div><span>采购日期</span><strong>${esc(h.date || "未登记")}</strong></div><div><span>SKU 数量</span><strong>${lines.length} 个</strong></div><div><span>状态</span><strong>${esc(h.status || "未登记")}</strong></div></div></div><div class="drawer-section purchase-sku-section"><div class="purchase-detail-heading"><div><h4>SKU 明细</h4><small id="purchase-result-count">显示全部 ${lines.length} 个 SKU</small></div><label>搜索 SKU<input id="purchase-detail-search" placeholder="输入 SKU 编码或产品名称" autocomplete="off"></label></div><div class="purchase-detail-table"><div class="purchase-detail-row purchase-detail-header"><span>SKU / 产品</span><span>单价</span><span>采购 / 实收 / 破损</span><span>货值</span></div><div id="purchase-detail-rows">${lines
       .map((p) => {
         const product = db.skus.find((s) => s.sku === p.sku),
           search = esc(`${p.sku} ${product?.name || ""}`.toLowerCase());
-        return `<div class="purchase-detail-row" data-purchase-sku-row="${search}"><span><strong>${esc(p.sku)}</strong><small>${esc(product?.name || "未设置产品名称")}</small></span><span>${money(p.price)}</span><span><b>${p.qty}</b> / ${p.receivedQty} / ${p.damagedQty}</span><span><strong>${money(p.qty * p.price)}</strong></span></div>`;
+        return `<div class="purchase-detail-row" data-purchase-sku-row="${search}"><span><strong>${esc(p.sku)}</strong><small>${esc(product?.name || "未设置产品名称")}</small></span><span>${purchaseAmount(p.price,purchaseLineCurrency(p))}</span><span><b>${p.qty}</b> / ${p.receivedQty ?? p.qty} / ${p.damagedQty ?? 0}</span><span><strong>${purchaseAmount(p.price==null || p.price==="" ? null : p.qty*p.price,purchaseLineCurrency(p))}</strong></span></div>`;
       })
       .join(
         "",
-      )}<div class="purchase-detail-empty hidden" id="purchase-detail-empty">没有匹配的 SKU</div></div></div></div><div class="cod-card purchase-cost-summary"><div class="formula-row"><span>商品金额</span><strong>${money(goods)}</strong></div><div class="formula-row"><span>批次物流、税费及其他</span><strong>${money(extra)}</strong></div><div class="formula-total"><span>完整到岸成本</span><strong>${money(goods + extra)}</strong></div></div>`,
+      )}<div class="purchase-detail-empty hidden" id="purchase-detail-empty">没有匹配的 SKU</div></div></div></div><div class="cod-card purchase-cost-summary"><div class="formula-row"><span>商品金额</span><strong>${goods}</strong></div><div class="formula-row"><span>批次物流、税费及其他</span><strong>${extra}</strong></div><div class="formula-total"><span>完整到岸成本</span><strong>${total}</strong></div></div>`,
   );
 }
 async function saveCustomer() {
@@ -6125,44 +6128,49 @@ function openCustomerDetail(name) {
   );
 }
 function openOperationFeeList() {
+  const editable=['admin','operations'].includes(currentRole);
+  const rows=db.customers.map(c=>{
+    const values=`<span><strong>${esc(c.company)}</strong><small>操作费 ${money(c.warehouseProfit)} + 物流费 ${money(c.logisticsFee)}</small></span><b>${money(operationFee(c))}</b>`;
+    return editable?`<button type="button" data-edit-operation-fee="${esc(c.id)}">${values}</button>`:`<div class="detail-row">${values}</div>`;
+  });
   showDrawer(
     "OPERATION FEE",
-    "分销商标准费用设置",
-    `<div class="drawer-section"><p class="drawer-help">标准订单费用 = 操作费 + 物流费。运营审核单笔订单时可以调整物流费并标记加急。</p></div><div class="operation-fee-list">${db.customers.map((c) => `<button type="button" data-edit-operation-fee="${esc(c.id)}"><span><strong>${esc(c.company)}</strong><small>操作费 ${money(c.warehouseProfit)} + 物流费 ${money(c.logisticsFee)}</small></span><b>${money(operationFee(c))}</b></button>`).join("")}</div>`,
+    "分销商默认费用",
+    `<p class="drawer-help">品类未设置订单收费时，使用该分销商的默认操作费和物流费。</p><div class="operation-fee-list">${rows.join('')}</div>`,
   );
 }
 function openOperationFeeEditor(id) {
   const c = db.customers.find((x) => x.id === id);
-  if (!c) return;
+  if (!c || !['admin','operations'].includes(currentRole)) return;
   showDrawer(
     "OPERATION FEE",
     `设置标准费用 · ${c.company}`,
-    `<div class="drawer-section"><h4>费用组成</h4><div class="payment-amounts"><label>标准操作费<input id="operation-warehouse-profit" type="number" min="0" step="0.01" value="${Number(c.warehouseProfit || 0).toFixed(2)}"></label><label>标准物流费<input id="operation-logistics-fee" type="number" min="0" step="0.01" value="${Number(c.logisticsFee || 0).toFixed(2)}"></label></div><div class="formula-total"><span>标准订单费用</span><strong id="operation-fee-total">${money(operationFee(c))}</strong></div><p class="drawer-help">新订单会使用当前标准操作费和物流费；运营审核时可逐单调整。已审核订单的费用快照不随标准变化。</p></div><div class="drawer-actions one"><button class="approve" data-save-operation-fee="${esc(c.id)}">保存标准费用</button></div>`,
+    `<div class="drawer-section"><h4>费用组成</h4><div class="payment-amounts"><label>标准操作费<input id="operation-warehouse-profit" type="number" min="0" step="0.01" value="${Number(c.warehouseProfit || 0).toFixed(2)}"></label><label>标准物流费<input id="operation-logistics-fee" type="number" min="0" step="0.01" value="${Number(c.logisticsFee || 0).toFixed(2)}"></label></div><div class="formula-total"><span>标准订单费用</span><strong id="operation-fee-total">${money(operationFee(c))}</strong></div><p class="drawer-help">品类未设置订单收费时，新订单使用这两项默认费用。</p></div><div class="drawer-actions one"><button class="approve" data-save-operation-fee="${esc(c.id)}">保存标准费用</button></div>`,
   );
-}
-function saveOperationFee(id) {
-  const c = db.customers.find((x) => x.id === id),
-    logistics = Number(byId("operation-logistics-fee")?.value),
-    warehouse = Number(byId("operation-warehouse-profit")?.value);
-  if (
-    !c ||
-    !Number.isFinite(logistics) ||
-    !Number.isFinite(warehouse) ||
-    logistics < 0 ||
-    warehouse < 0
-  )
-    return toast("操作费和物流费必须为不小于 0 的金额");
-  c.logisticsFee = logistics;
-  c.warehouseProfit = warehouse;
-  logAction(
-    "修改分销商标准费用",
-    c.name,
-    `操作费 ${money(warehouse)} + 物流费 ${money(logistics)} = ${money(logistics + warehouse)}`,
-  );
-  save();
-  closeDrawer();
-  toast(`${c.company} 的标准费用已更新为 ${money(logistics + warehouse)}`);
-  renderRole(currentRole, currentPage);
+  const expected={warehouseProfit:Number(c.warehouseProfit||0),logisticsFee:Number(c.logisticsFee||0)};
+  const button=document.querySelector('[data-save-operation-fee]');
+  button.onclick=async()=>{
+    const operation=byId('operation-warehouse-profit'),logistics=byId('operation-logistics-fee');
+    if(!operation.value || !logistics.value || !operation.reportValidity() || !logistics.reportValidity())
+      return toast('请填写有效的操作费和物流费，最多两位小数');
+    const fees={warehouseProfit:operation.valueAsNumber,logisticsFee:logistics.valueAsNumber};
+    const owner=sessionUser;
+    button.disabled=true;
+    try{
+      const result=await supplierRequest('customers/'+encodeURIComponent(id)+'/default-fees',{expected,fees});
+      if(sessionUser!==owner)return;
+      for(const state of [db,stateSaveBase]){
+        const saved=state?.customers?.find(x=>x.id===id);
+        if(saved)Object.assign(saved,fees);
+        if(result.entry && state?.auditLogs && !state.auditLogs.some(x=>x.time===result.entry.time && x.action===result.entry.action && x.orderNo===result.entry.orderNo))
+          state.auditLogs.unshift(result.entry);
+      }
+      if(button.isConnected && byId('action-drawer').classList.contains('show'))closeDrawer();
+      renderRole(currentRole,currentPage);
+      toast(`${c.company} 的标准费用已更新为 ${money(fees.warehouseProfit+fees.logisticsFee)}`);
+    }catch(error){toast(error.message);}
+    finally{button.disabled=false;}
+  };
 }
 function closeDrawer() {
   if(typeof mayCloseSettlementPayment==='function'&&!mayCloseSettlementPayment())return;
@@ -6711,14 +6719,17 @@ byId("top-open-tabs").addEventListener("click", (e) => {
   const b = e.target.closest("[data-nav]");
   if (b) renderRole(currentRole, +b.dataset.nav);
 });
+document.querySelector(".command-toggle").addEventListener("click",()=>byId("top-search-input").focus());
 byId("top-search-input").addEventListener("keydown", (e) => {
   if (e.key === "Escape") { e.target.value = ""; e.target.blur(); return; }
   if (e.key !== "Enter") return;
   const q = e.target.value.trim().toLowerCase();
   if (!q) return;
-  const match = roleNavigation(currentRole).find(item => item.label.toLowerCase().includes(q));
+  const match = roleNavigation(currentRole).find(item =>
+    [item.label,PFLocale.translate(item.label)].some(label=>label.toLowerCase().includes(q)));
+  if (!match) return toast('未找到可访问的模块');
   e.target.value = "";
-  if (match) renderRole(currentRole, match.page);
+  renderRole(currentRole, match.page);
 });
 byId("workspace-content").addEventListener("change", (e) => {
   if (e.target.id === "category-filter") {
@@ -6776,7 +6787,7 @@ byId("workspace-content").addEventListener("click", (e) => {
   if (b.dataset.reportRefund) return openRefundIssue(b.dataset.reportRefund);
   if (b.dataset.distributorPay)
     return openDistributorPayment(b.dataset.distributorPay);
-  if (b.dataset.resetPassword) return toast("密码重置申请已提交给管理员");
+  if (b.hasAttribute('data-account-password')) return openChangePassword();
   if (b.dataset.newCustomer) return openNewCustomer();
   if (b.dataset.customerDetail)
     return openCustomerDetail(b.dataset.customerDetail);
@@ -6930,8 +6941,6 @@ byId("workspace-content").addEventListener("click", (e) => {
 byId("action-drawer").addEventListener("click", (e) => {
   const edit = e.target.closest("[data-edit-operation-fee]");
   if (edit) return openOperationFeeEditor(edit.dataset.editOperationFee);
-  const saveButton = e.target.closest("[data-save-operation-fee]");
-  if (saveButton) return saveOperationFee(saveButton.dataset.saveOperationFee);
 });
 byId("action-drawer").addEventListener("input", (e) => {
   if (

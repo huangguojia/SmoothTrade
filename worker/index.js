@@ -4463,6 +4463,31 @@ async function api(req, env, url, ctx) {
   }
   const u = await session(req, env);
   if (!u) return json({ error: "登录已失效" }, 401);
+  if (/^\/api\/customers\/[^/]+\/default-fees$/.test(url.pathname) && req.method==='POST') {
+    if(!['admin','operations'].includes(u.role))return json({error:'当前角色只能查看分销商默认费用'},403);
+    const id=decodeURIComponent(url.pathname.split('/')[3]),body=await req.json().catch(()=>null);
+    const fields=['warehouseProfit','logisticsFee'];
+    if(!fields.every(k=>Number.isFinite(body?.expected?.[k]) && Number.isFinite(body?.fees?.[k]) &&
+        body.fees[k]>=0 && Number.isSafeInteger(Math.round(body.fees[k]*100)) && orderMoney(body.fees[k])===body.fees[k]))
+      return json({error:'请填写有效的操作费和物流费，最多两位小数'},422);
+    const row=await env.DB.prepare('SELECT payload,version FROM business_state WHERE id=1').first();
+    const state=JSON.parse(row.payload),customer=state.customers.find(c=>c.id===id);
+    if(!customer || !publicState(structuredClone(state),u).customers.some(c=>c.id===id))return json({error:'分销商不存在或无权查看'},404);
+    if(fields.every(k=>Number(customer[k]||0)===body.fees[k]))return json({ok:true});
+    if(fields.some(k=>Number(customer[k]||0)!==body.expected[k]))return json({error:'默认费用已变更，请刷新后核对'},409);
+    const stamp=new Date().toISOString(),writer=u.username+':default-fees:'+crypto.randomUUID();
+    const detail=JSON.stringify({before:Object.fromEntries(fields.map(k=>[k,Number(customer[k]||0)])),after:Object.fromEntries(fields.map(k=>[k,body.fees[k]]))});
+    for(const k of fields)customer[k]=body.fees[k];
+    const entry={time:stamp,user:u.username,action:'修改分销商标准费用',orderNo:customer.name,detail};
+    state.auditLogs=[entry,...(state.auditLogs||[])].slice(0,1000);
+    const [saved]=await env.DB.batch([
+      env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?')
+        .bind(JSON.stringify(state),stamp,writer,row.version),
+      env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)')
+        .bind(stamp,u.username,u.role,'修改分销商标准费用',id,detail,row.version+1,writer)
+    ]);
+    return saved.meta.changes?json({ok:true,entry}):json({error:'数据已更新，请重试'},409);
+  }
   if (url.pathname === "/api/account/contact" && req.method === "POST") {
     if (u.role !== 'distributor') return json({error:'仅分销商可更新本人联系方式'},403);
     const body = await req.json().catch(() => null);

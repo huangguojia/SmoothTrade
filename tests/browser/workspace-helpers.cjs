@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict');
 
 async function go(page,menu){
-  await page.reload();
+  await page.reload({waitUntil:'domcontentloaded'});
   await page.locator('#role-nav').getByRole('button',{name:menu,exact:true}).click();
 }
 async function write(page,button,path){

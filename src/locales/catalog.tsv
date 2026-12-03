@@ -1734,3 +1734,14 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 以下金额按单向分销商收取，币种为 USD。	These amounts are charged to the distributor per order in USD.	Estos importes se cobran al distribuidor por pedido en USD.
 平台按发货地向该供应商支付履约运费。同一订单每家供应商计一次，免运费填 0。修改仅对之后审核的订单生效。	The platform pays this supplier freight based on shipping origin, once per supplier per order. Enter 0 for free shipping. Changes apply to orders approved afterward.	La plataforma paga el flete a este proveedor según el origen del envío, una vez por proveedor y pedido. Introduce 0 si el envío es gratuito. Los cambios se aplican a los pedidos aprobados después.
 供应商履约运费已保存，已审核账单保持原金额	Supplier fulfillment freight saved. Approved bills retain their original amounts.	Flete pagadero al proveedor guardado. Las facturas aprobadas conservan sus importes originales.
+设置分销商默认费用	Set distributor default fees	Configurar tarifas predeterminadas del distribuidor
+查看分销商默认费用	View distributor default fees	Ver tarifas predeterminadas del distribuidor
+分销商默认费用	Distributor default fees	Tarifas predeterminadas del distribuidor
+品类未设置订单收费时，使用该分销商的默认操作费和物流费。	Categories without order charges use this distributor’s default handling and shipping fees.	Las categorías sin cargos por pedido usan las tarifas predeterminadas de gestión y envío de este distribuidor.
+品类未设置订单收费时，新订单使用这两项默认费用。	New orders use these defaults for categories without order charges.	Los pedidos nuevos aplican estos valores a las categorías sin cargos por pedido.
+请填写有效的操作费和物流费，最多两位小数	Enter valid handling and shipping fees with up to two decimal places	Introduce tarifas de gestión y envío válidas con un máximo de dos decimales
+默认费用已变更，请刷新后核对	Default fees have changed. Refresh to review them.	Las tarifas predeterminadas han cambiado. Actualiza para revisarlas.
+当前角色只能查看分销商默认费用	This role cannot edit distributor default fees	Este rol no puede editar las tarifas predeterminadas del distribuidor
+忘记当前密码时，请联系运营或管理员重置。	If you forgot your password, contact operations or an administrator to reset it.	Si has olvidado tu contraseña, pide a operaciones o a un administrador que la restablezca.
+未登记	Not recorded	Sin registrar
+未找到可访问的模块	No accessible module found	No se encontró ningún módulo accesible
