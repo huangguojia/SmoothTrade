@@ -1,4 +1,12 @@
 const {signIn,setupCategoryAccess,grantCustomerCategories}=require('./local-site.cjs');
+const {DatabaseSync}=require('node:sqlite');
+const {join}=require('node:path');
+
+// Reconstruct real pre-cutover orders in an isolated database; the order dates and API body do not control the policy.
+function setChannelCutover(root,active) {
+  const db=new DatabaseSync(join(root,'db','profitflow.db'));
+  try{db.prepare('UPDATE channel_prepaid_cutover SET starts_at=? WHERE id=1').run(active?0:4102444800);}finally{db.close();}
+}
 
 // Seed account and catalog master data only. The caller drives every channel/order transaction.
 async function channelSite(origin,password,admin,ops,platformStock=false){
@@ -19,4 +27,4 @@ async function channelSite(origin,password,admin,ops,platformStock=false){
   await grantCustomerCategories(admin,child,categories);
   return {categories,parent,parentId,vendors,child};
 }
-module.exports={channelSite};
+module.exports={channelSite,setChannelCutover};

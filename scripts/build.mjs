@@ -23,7 +23,7 @@ const skuReviewsWorker=await readFile(new URL('worker/sku-reviews.js',root),'utf
 const skuReviewsUi=await readFile(new URL('src/sku-reviews.js',root),'utf8');
 const supplierUi=await readFile(new URL('src/suppliers.js',root),'utf8');
 const statePatch=await readFile(new URL("shared/state-patch.js",root),"utf8");
-const channelWorker=await readFile(new URL('worker/channel-distribution.js',root),'utf8');
+const channelWorker=(await Promise.all(['worker/channel-distribution.js','worker/channel-wallet.js'].map(file=>readFile(new URL(file,root),'utf8')))).join('\n');
 const channelUi=await readFile(new URL('src/channel-distribution.js',root),'utf8');
 const bundled=(statePatch+"\n"+channelWorker+"\n"+settlementWorker+"\n"+supplierPricesWorker+"\n"+supplierFinanceWorker+"\n"+supplierWorker+"\n"+skuReviewsWorker+"\n"+quotation+"\n"+finance+"\n"+statementReview+"\n"+quoteHistoryWorker+"\n"+worker).replace("__HTML__",()=>JSON.stringify(html)).replace("__CSS__",()=>JSON.stringify(css)).replace("__APP__",()=>JSON.stringify(statePatch+"\n"+quotation+"\n"+i18n+"\n"+finance+"\n"+app+"\n"+template+"\n"+skuImport+"\n"+customerQuote+"\n"+historyUi+"\n"+supplierUi+"\n"+skuReviewsUi+"\n"+settlementUi+"\n"+channelUi));
 await writeFile(new URL("server/index.js",output),bundled);

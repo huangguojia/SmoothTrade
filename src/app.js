@@ -1155,6 +1155,11 @@ function paymentBadge(v) {
   );
 }
 function orderPaymentBadge(o) {
+  if(o.channelModel==='prepaid' && o.parentReceived!==undefined){
+    if(o.parentRefundDue)return status("待一级退款","amber");
+    if(o.parentRefunded)return status("一级已退款","green");
+    if(o.parentReceived)return status("一级已收款","green");
+  }
   return o.guaranteeStatus === "已担保" && o.paymentStatus === "已付款"
     ? status("待核实代收","amber") : paymentBadge(o.paymentStatus);
 }
@@ -1845,6 +1850,13 @@ function openOrderReview(orderNo) {
     `订单审核 · ${orderNo}`,
     `${collectionTypeBanner(o)}${o.fxPending?orderFxDetail(lines):''}${reviewFxPanel(orderNo,lines)}<div class="drawer-section"><h4>收件与商品核对</h4><div class="detail-row"><span>分销商</span><strong>${esc(o.distributor)}</strong></div>${orderRecipientSection(o)}${orderReviewItems(lines)}</div><div class="drawer-section" id="review-supplier-routing"></div><div class="drawer-section"><h4>单笔费用确认</h4><div class="payment-amounts"><label>操作费<input id="review-operation-fee" type="number" min="0" step="0.01" value="${operation.toFixed(2)}"></label><label>物流费<input id="review-logistics-fee" type="number" min="0" step="0.01" value="${logistics.toFixed(2)}"></label></div><label class="check-row"><input id="review-expedited" type="checkbox" ${o.expedited ? "checked" : ""}><span>加急物流渠道</span></label><label>物流渠道/费用说明<input id="review-shipping-note" value="${esc(o.shippingFeeNote || "")}" placeholder="例如 UPS Next Day Air"></label><div class="detail-row"><span>订单类型</span><strong>${o.cod ? "代收 · 从代收款扣除全部费用" : "非代收 · 实际余额足额抵扣或凭证审核通过后发货"}</strong></div>${!o.cod ? `<div class="detail-row"><span>待返净余额（负数待冲抵）</span><strong>${money(balance)}</strong></div>` : ""}<label>审核备注<textarea id="order-review-note" placeholder="驳回时必须填写原因"></textarea></label></div><div class="drawer-actions"><button class="reject" data-review-order="${esc(orderNo)}" data-decision="reject">驳回修改</button><button class="approve" data-review-order="${esc(orderNo)}" data-decision="approve">确认订单与费用</button></div>`,
   );
+  if(o.channelModel==='prepaid'){
+    byId('review-operation-fee').readOnly=byId('review-logistics-fee').readOnly=true;
+    const accounting=db.channelAccounting?.[orderNo];
+    const rows=byId('order-review-note').closest('.drawer-section').querySelectorAll('.detail-row');
+    rows[0].textContent='订单费用已随预存款冻结';
+    rows[1].textContent=`一级已收 ${money(accounting?.received/100)} · 本单冻结 ${money(accounting?.reserved/100)}`;
+  }
   if(o.paymentProofKey){
     byId('order-review-note').closest('.drawer-section').insertAdjacentHTML('beforeend',`<div class="drawer-section"><h4>随订单提交的收款资料</h4>${proofActions(o)}<p>${esc(o.paymentMethod||'')} · ${esc(o.paymentNote||'')}</p><div class="payment-amounts"><label>核实到账金额（USD）<input id="combined-paid" type="number" min="0.01" step="0.01" value="${Number(o.paidAmount||0)}"></label><label>交易流水号<input id="combined-reference" value="${esc(o.paymentReference||'')}"></label></div><label>本次审核<select id="combined-decision"><option value="confirm">确认订单与收款</option><option value="pending">订单通过，付款待核实</option></select></label>${o.cod?'<label>待返余额抵扣后仍有差额时<select id="combined-mode"><option value="topup">等待补付剩余差额后放行</option><option value="credit">剩余差额使用授信（需填写审核原因）</option></select></label>':''}<p class="field-hint">按本次审核锁定后的费用核销。金额不符保留凭证并标记付款异常，不会自动放行或重复抵扣待返余额。</p></div>`);
     document.querySelector('[data-review-order][data-decision="approve"]').textContent='确认审核';
@@ -2627,6 +2639,12 @@ function openSingleOrder(fromTrial = false, history = null) {
     fromTrial ? "从试算创建订单" : "手动创建单个订单",
     `<div class="drawer-section"><h4>订单资料</h4><div class="payment-amounts"><label>分销商订单号（选填）<input id="single-reference" placeholder="例如 AMZ-10002"></label><label>订单日期<input id="single-date" type="date" value="${localISO(new Date())}"></label></div></div><div class="drawer-section"><h4>收件人信息</h4><label>收件人<input id="single-recipient" placeholder="必填"></label><label>地址-1<input id="single-address1" placeholder="街道地址，必填"></label><label>地址-2<input id="single-address2" placeholder="公寓、套房等，选填"></label><div class="address-grid"><label>城市<input id="single-city" placeholder="必填"></label><label>省/州<input id="single-state" placeholder="例如 CA"></label><label>邮编<input id="single-postal" placeholder="必填"></label></div><label>国家/地区<input id="single-country" value="United States"></label></div><div class="drawer-section"><div class="section-title-row"><h4>SKU 明细</h4><button type="button" class="small-button" data-add-order-line="1">＋ 添加 SKU</button></div><div id="single-order-items">${fromTrial ? "" : singleOrderItemRow()}</div></div><div class="drawer-section"><h4>操作费与代收</h4><div class="operation-fee-readonly"><span>操作费 + 物流费（USD）</span><strong id="single-category-fee">选择 SKU 后计算</strong><small>品类设置优先，未设置沿用分销商默认；混合品类分别取最高操作费及物流费，各收一次。</small></div><label>订单类型（必选）<select id="single-order-type"><option value="">请选择款项归属</option><option value="cod" ${p.allowCod ? "" : "disabled"}>公司代收客户货款</option><option value="direct">分销商自行收款 · 向公司支付采购款</option></select></label><input id="single-cod" type="checkbox" hidden><p class="field-hint">Zelle 等付款渠道不能决定订单类型，请按实际业务选择。</p><div id="single-cod-fields" class="cod-fields hidden"><div class="payment-amounts"><label>代收方式<select id="single-collection-method">${methods.map((x) => `<option>${x}</option>`).join("")}</select></label><label>代收金额<input id="single-collection-amount" type="number" min="0" step="0.01" value="0"></label></div><p>单笔 ${money(p.codLimit)} · 未结算 ${money(codOutstanding(p.name))} / ${money(p.codOutstandingLimit)}</p></div></div><div class="drawer-section"><h4 id="single-proof-title">请先选择订单类型</h4><p class="field-hint">已付款或代收已到账，可随订单提交凭证。未到账请先提交订单，审核后仍可补交或办理担保发货。上传不代表已确认收款；金额均为 USD。</p><div class="payment-amounts"><label><span id="single-paid-label">实际支付金额</span><input id="single-paid" type="number" min="0.01" step="0.01"></label><label>付款 / 结算方式<select id="single-pay-method"><option>Bank Transfer</option><option>PayPal</option><option>Zelle</option></select></label></div><label>交易流水号（非代收必填）<input id="single-pay-reference"></label>${singleOrderProofPicker()}<label class="check-row"><input id="single-pay-balance" type="checkbox"><span>非代收订单：允许使用可用待返余额支付本次付款不足部分</span></label><label>付款备注<textarea id="single-pay-note"></textarea></label></div><div class="drawer-section" id="single-order-summary" aria-live="polite"></div><div class="drawer-actions one"><button class="approve" data-submit-single-order="1">核对并提交订单</button></div>`,
   );
+  if(db.prepaidIntake){
+    const type=byId('single-order-type');
+    type.innerHTML='<option value="direct">向一级分销商付款</option>';
+    type.closest('.drawer-section').querySelector('.field-hint').textContent='提交成功后，请按系统订单号向所属一级付款。一级确认到账后，运营审核发货。';
+    byId('single-proof-title').closest('.drawer-section').hidden=true;
+  }
   updateSinglePaymentFields();
   loadLatestFx();
   if (fromTrial) {
@@ -2952,6 +2970,7 @@ function filteredDistributorOrders(all) {
   });
 }
 function distributorPaymentAction(o) {
+  if(o.channelModel==='prepaid')return '';
   if (isVoidedOrder(o) || o.cancellationStatus === "待运营审核" || orderReviewState(o) !== "已确认") return "";
   const guaranteed = o.cod && o.guaranteeStatus === "已担保" && o.paymentStatus === "已付款" && o.settlementStatus === "代收待到账";
   if (!guaranteed && !["待付款", "付款异常", "待补差额"].includes(o.paymentStatus)) return "";
@@ -2975,6 +2994,11 @@ function distributorOffsetDetails(o, entries, heading) {
     <tfoot><tr><th scope="row">明细合计</th><td>${money(totalCents / 100)}</td><td></td></tr></tfoot></table>${mismatch}</details>`;
 }
 function distributorDirectPaymentSummary(o, charges, {inline = false, statementEntries} = {}) {
+  if(o.channelModel==='prepaid'){
+    const summary=`收款方 ${esc(o.channelPayee||'一级分销商')} · 一级已收 ${money(o.parentReceived||0)}`
+      +(o.parentRefundDue?' · 待一级退款 '+money(o.parentRefundDue):'')+(o.parentRefunded?' · 已退 '+money(o.parentRefunded):'');
+    return inline?summary:`<div class="formula-row">${summary}</div>`;
+  }
   const debt = Number(o.creditDebt || 0);
   const rows = [["已用历史待返余额", money(o.refundBalanceUsed || 0)]];
   if (Number.isFinite(debt) && Math.round(debt * 100) !== 0)
@@ -3014,13 +3038,13 @@ function distributorOrdersTable(groups) {
         tracking = orderTrackingMarkup(g),
         charges = orderCharges(g),
         fees = o.fxPending ? "汇率待更新 · 美元金额待核算" :
-          review === "已确认"
+          (review === "已确认" || o.channelModel==='prepaid')
             ? `<strong>操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong><small>${o.expedited ? "加急物流 · " : ""}${o.cod ? codSettlementText(o,codCalc(g)) : distributorDirectPaymentSummary(o, charges, {inline:true})}</small>`
             : `<strong>默认操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong><small>待运营审核，可按单修改</small>`,
         address = `${esc(o.address1 || "—")} ${esc(o.address2 || "")}<small>${esc(o.city || "")}, ${esc(o.state || "")} ${esc(o.postalCode || "")} ${esc(o.country || "")}</small>`,
         action =
           !isVoidedOrder(o) && review === "审核驳回" && o.paymentStatus === "待付款"
-            ? `<button class="action-button" data-edit-rejected-order="${esc(o.orderNo)}">修改</button><button class="action-button danger" data-delete-rejected-order="${esc(o.orderNo)}">删除</button>`
+            ? `<button class="action-button" data-edit-rejected-order="${esc(o.orderNo)}">修改</button>${o.channelModel==='prepaid'?'':`<button class="action-button danger" data-delete-rejected-order="${esc(o.orderNo)}">删除</button>`}`
             : distributorPaymentAction(o) || distributorRefundActions(o),
         canCancel = review === "已确认" && !isVoidedOrder(o) && o.cancellationStatus !== "待运营审核" &&
           !g.some(x => x.trackingNo || ["已发货", "已签收", "已取消"].includes(x.fulfillmentStatus)),
@@ -3040,7 +3064,7 @@ function distributorOrdersTable(groups) {
         orderPaymentBadge(o),
         fulfillmentBadge(o,g),
         `${logisticsBadge(o,g)}${tracking}`,
-        `<div class="order-next-step">${status(next.label, next.tone)}<div class="inline-actions"><button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看明细</button>${db.channelTier===2 && o.fulfillmentStatus==='已签收'?`<button class="action-button secondary" data-channel-order="${esc(o.orderNo)}">订单售后</button>`:''}${action}${cancelAction}</div></div>`,
+        `<div class="order-next-step">${status(next.label, next.tone)}<div class="inline-actions"><button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看明细</button>${db.channelTier===2 && (o.fulfillmentStatus==='已签收'||o.channelModel==='prepaid')?`<button class="action-button secondary" data-channel-order="${esc(o.orderNo)}">订单售后</button>`:''}${action}${cancelAction}</div></div>`,
       ];
     }),
     "distributor-order-scroll distributor-action-scroll",
@@ -3068,6 +3092,10 @@ function openRejectedOrderEditor(orderNo) {
     `修改被驳回订单 · ${orderNo}`,
     `<div class="validation-alert">驳回原因：${esc(o.reviewNote || "请根据运营要求修改")}</div><div class="drawer-section"><h4>收件人信息</h4><label>收件人<input id="edit-order-recipient" value="${esc(o.recipientName || "")}"></label><label>地址-1<input id="edit-order-address1" value="${esc(o.address1 || "")}"></label><label>地址-2<input id="edit-order-address2" value="${esc(o.address2 || "")}"></label><div class="address-grid"><label>城市<input id="edit-order-city" value="${esc(o.city || "")}"></label><label>省/州<input id="edit-order-state" value="${esc(o.state || "")}"></label><label>邮编<input id="edit-order-postal" value="${esc(o.postalCode || "")}"></label></div><label>国家/地区<input id="edit-order-country" value="${esc(o.country || "United States")}"></label></div><div class="drawer-section"><h4>商品明细</h4><p>可更换、添加或移除 SKU。重提后按当前分销价和分销商订单收费标准重新审核。</p><datalist id="rejected-skus">${distributorSkuCatalog().map(s=>`<option value="${esc(s.sku)}">${esc(s.name)}</option>`).join('')}</datalist><div id="rejected-items">${lines.map(x=>rejectedItemRow(x.sku,x.qty)).join('')}</div><button type="button" data-add-rejected>＋ 添加 SKU</button></div><div class="drawer-section"><h4>代收信息</h4><label class="check-row"><input id="edit-order-cod" type="checkbox" ${o.cod ? "checked" : ""}><span>该订单由公司代收货款</span></label><div class="payment-amounts"><label>代收方式<select id="edit-order-method">${(distributorProfile().allowedCollectionMethods || []).map((x) => `<option ${x === o.collectionMethod ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label><label>代收金额<input id="edit-order-collection" type="number" min="0" step="0.01" value="${Number(o.collectionAmount || 0)}"></label></div></div><div class="drawer-actions"><button class="reject" data-delete-rejected-order="${esc(orderNo)}">删除订单</button><button class="approve" data-save-rejected-order="${esc(orderNo)}">重新提交审核</button></div>`,
   );
+  if(o.channelModel==='prepaid'){
+    byId('edit-order-cod').closest('.drawer-section').hidden=true;
+    document.querySelector('.drawer-actions [data-delete-rejected-order]')?.remove();
+  }
 }
 async function saveRejectedOrder(orderNo) {
   const lines = db.orders.filter(
@@ -3252,15 +3280,15 @@ function distributorPaymentPage() {
       groups.map((g) => {
         const o = g[0],
           record = records.get(o.orderNo),
-          due = o.fxPending ? "汇率待更新" : record ? money(record.receivable) : "待审定",
+          due = o.fxPending ? "汇率待更新" : o.channelModel==='prepaid'?money(orderCharges(g).total):record ? money(record.receivable) : "待审定",
           action = distributorPaymentAction(o) || `<small>${esc(distributorOrderNextStep(o, g).label)}</small><button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看明细</button>`;
         return [
           o.orderNo,
           o.date,
           status(o.cod ? "代收" : "非代收", o.cod ? "blue" : "gray"),
           due,
-          o.paidAmount ? money(o.paidAmount) : "—",
-          o.paymentMethod || "—",
+          o.channelModel==='prepaid'?money(o.parentReceived):o.paidAmount ? money(o.paidAmount) : "—",
+          o.channelModel==='prepaid'?'向一级付款':o.paymentMethod || "—",
           orderPaymentBadge(o),
           o.reviewNote || "—",
           action,
@@ -3521,7 +3549,7 @@ function financeReceiptPanel(compact = false,pending=new Map()) {
         return [
           o.orderNo,
           o.date,
-          o.distributor,
+          o.channelModel==='prepaid'?`${esc(o.distributor)}<small>预存款归属 ${esc(db.channelParents?.[o.orderNo]||'一级')}</small>`:o.distributor,
           money(due),
           money(record?.cashReceived || 0),
           money(record?.balanceSettled || 0),
@@ -3540,7 +3568,7 @@ function financeReceiptPanel(compact = false,pending=new Map()) {
 }
 function financeCancellationPanel(pending=new Map()) {
   const checks=FinancialReporting.cancellationContext(db.orders);
-  const rows=financeGroups(o=>!!o.cancellationStatus,true).map(([o])=>{
+  const rows=financeGroups(o=>!!o.cancellationStatus && o.channelModel!=='prepaid',true).map(([o])=>{
     const ledger=FinancialReporting.cancellationLedger(o,checks);
     if (!ledger) return null;
     const detail=`<button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看明细</button>`;
@@ -7410,7 +7438,7 @@ reviewOrder = async function (orderNo, approved) {
   closeDrawer();
   toast(
     approved
-      ? o?.paymentProofKey
+      ? o?.channelModel==='prepaid' ? "订单已确认，已扣一级预存款" : o?.paymentProofKey
         ? `订单已确认，付款状态：${o.paymentStatus}`
         : o?.cod
         ? "订单已确认，等待分销商提交代收资料"
@@ -7642,13 +7670,14 @@ function singleOrderSummaryText(){
  const p=distributorProfile(),fees=orderCategoryFees(db,p,items);let products=0,valid=true;
  for(const x of items){const sku=db.skus.find(s=>s.sku===x.sku);if(!sku){valid=false;continue;}const rate=sku.currency==='CNY'?(validLatestFx()?latestFx.rate:0):1;if(!rate){valid=false;continue;}products+=effectivePrice(p.name,x.sku)*x.qty/rate;}
  const cod=type==='cod',amount=Number(byId('single-collection-amount').value),method=byId('single-collection-method').value,preset=collectionMethods[method]||{},fee=roundMoney(amount*Number(preset.rate||0)/100+Number(preset.fixed||0)),total=roundMoney(products+fees.operation+fees.logistics),net=roundMoney(amount-fee-total);
+ if(db.prepaidIntake)return valid?`向一级分销商 ${db.channelPayee||''} 支付 ${money(total)}（商品 ${money(products)} + 操作 ${money(fees.operation)} + 物流 ${money(fees.logistics)}）。请在订单提交成功后付款。`:'商品或汇率待核对';
  return [cod?'订单类型：公司代收客户货款':'订单类型：非代收 · 分销商自行收款',valid?`预计采购费用：${money(total)}（商品 ${money(products)} + 操作 ${money(fees.operation)} + 物流 ${money(fees.logistics)}）`:'预计采购费用：汇率或商品待核对',...(cod?[`代收方式：${method}；代收金额：${money(amount)}；手续费：${money(fee)}`,valid?`${net>=0?'预计待返':'预计资金缺口'}：${money(Math.abs(net))}`:'待返金额待核对']:[]),`凭证：${singleOrderProofFiles.length} 份；填报实际金额：${money(Number(byId('single-paid').value||0))}`,'预计金额以运营审核锁定为准；上传凭证不代表到账已确认。'].join('\n');
 }
 function updateSingleOrderSummary(){const el=byId('single-order-summary');if(el)el.textContent=singleOrderSummaryText();}
 document.addEventListener('input',updateSingleOrderSummary);
 document.addEventListener('change',updateSingleOrderSummary);
 document.addEventListener('click',()=>queueMicrotask(updateSingleOrderSummary));
-function collectionTypeBanner(o){return `<div class="collection-type-banner ${o.cod?'is-cod':'is-direct'}"><strong>${o.cod?'公司代收客户货款':'非代收 · 分销商自行收款'}</strong>${o.cod?`<span>${esc(o.collectionMethod)} · ${money(o.collectionAmount)}</span>`:''}<button type="button" class="action-button secondary" data-correct-order-type="${esc(o.orderNo)}">更正订单类型 / 代收资料</button></div>`;}
+function collectionTypeBanner(o){if(o.channelModel==='prepaid')return '<div class="collection-type-banner is-direct"><strong>二级向一级付款 · 一级预存款</strong></div>';return `<div class="collection-type-banner ${o.cod?'is-cod':'is-direct'}"><strong>${o.cod?'公司代收客户货款':'非代收 · 分销商自行收款'}</strong>${o.cod?`<span>${esc(o.collectionMethod)} · ${money(o.collectionAmount)}</span>`:''}<button type="button" class="action-button secondary" data-correct-order-type="${esc(o.orderNo)}">更正订单类型 / 代收资料</button></div>`;}
 function openCollectionCorrection(no){
  const o=db.orders.find(x=>x.orderNo===no);if(!o)return;
  showDrawer('ORDER TYPE CORRECTION','更正订单类型 · '+no,`<div class="drawer-section"><p>仅限未付款、未发货且无资金抵扣的订单。更正保留凭证，到账需重新审核。</p><label>订单类型<select id="correct-type"><option value="cod" ${o.cod?'selected':''}>公司代收客户货款</option><option value="direct" ${!o.cod?'selected':''}>非代收 · 分销商自行收款</option></select></label><label>代收方式（仅代收）<select id="correct-method">${Object.keys(collectionMethods).map(m=>`<option ${m===o.collectionMethod?'selected':''}>${esc(m)}</option>`).join('')}</select></label><label>代收金额（USD，仅代收）<input id="correct-amount" type="number" min="0.01" step="0.01" value="${Number(o.collectionAmount||0)}"></label><label>更正原因（必填）<textarea id="correct-reason"></textarea></label><p>原凭证的填报金额保留，请在付款审核中核实；更正不会确认收款或发货。</p><button class="approve" data-save-order-type="${esc(no)}">保存更正</button></div>`);

@@ -1,0 +1,93 @@
+async function channelPrepaidActive(env) {
+  const policy=await env.DB.prepare('SELECT starts_at <= unixepoch() AS active FROM channel_prepaid_cutover WHERE id=1').first();
+  if (!policy) throw Error('缺少二级分销收款规则');
+  return !!policy.active;
+}
+function prepaidSale(state,orderNo) {
+  return state.channelProgram?.sales.find(s=>s.orderNo===orderNo && s.model==='prepaid');
+}
+function walletTotals(entries) {
+  let available=0,frozen=0;
+  for (const e of entries) {
+    if (['topup','release','credit'].includes(e.kind)) available+=e.amount;
+    if (e.kind==='hold') {available-=e.amount; frozen+=e.amount;}
+    if (['charge','release'].includes(e.kind)) frozen-=e.amount;
+  }
+  return {available,frozen,balance:available+frozen};
+}
+function walletEntry(state,u,kind,amount,fields) {
+  channelCheck(Number.isSafeInteger(amount) && amount>=0,'预存款金额无效');
+  const e={id:crypto.randomUUID(),kind,amount,...fields,at:new Date().toISOString(),by:u.username};
+  (channelBook(state).walletEntries??=[]).push(e);
+  return e;
+}
+function walletReserve(state,sale,lines,u) {
+  channelCheck(!lines[0].cod,'二级预存款订单请向一级付款，并选择非代收');
+  channelCheck(lines.every(l=>!l.fxPending),'汇率待更新，暂无法冻结，请稍后重新提交',409);
+  const head=lines[0], fees=channelCents(head.operationFeeSnapshot+head.logisticsFeeSnapshot);
+  const retail=channelGoodsBySku(sale.items,lines);
+  // Allocate rounded wholesale and retail cents separately so repeated unit refunds exhaust both legs.
+  const wholesale=channelGoodsBySku(sale.items,lines.map((l,index)=>({
+    sku:l.sku,distributorPrice:Math.round((sale.items[index].base/(sale.items[index].currency==='CNY'?l.fxQuote.rate:1)+Number.EPSILON)*1e6)/1e6
+  })));
+  const items=sale.items.map((i,index)=>({...i,retail:retail.get(i.sku),wholesale:wholesale.get(i.sku),
+    usdUnit:lines[index].distributorPrice,fxQuote:lines[index].fxQuote}));
+  const cost=items.reduce((a,i)=>a+i.wholesale,fees),due=items.reduce((a,i)=>a+i.retail,fees);
+  const funds=walletTotals((state.channelProgram.walletEntries||[]).filter(e=>e.parentId===sale.parentId));
+  channelCheck(funds.available>=cost,'一级可用预存款不足，请联系一级充值后重试；本次未提交订单',409);
+  channelCheck(Number.isSafeInteger(due) && due>=0,'订单总额超出可记账范围');
+  const hold=walletEntry(state,u,'hold',cost,{parentId:sale.parentId,orderNo:sale.orderNo,fees,due,items});
+  Object.assign(sale,{items,funding:{stage:'held',holdId:hold.id,cost,due,fees}});
+  for (const [i,line] of lines.entries()) {
+    line.channelModel='prepaid';
+    line.channelWholesaleCents=items[i].wholesale;
+  }
+}
+function walletCancelReceipt(state,sale,reason,credit=0) {
+  const f=sale.funding;
+  const refund={id:crypto.randomUUID(),orderNo:sale.orderNo,kind:'cancel',amount:f.due,
+    reversal:f.chargeId?f.due-f.cost:0,credit,receiptId:f.receiptId,reason,status:f.receiptId?'待一级退款':'已退款',date:new Date().toISOString()};
+  if (f.receiptId || credit) channelBook(state).refunds.push(refund);
+  return refund;
+}
+function walletReview(state,sale,approved,u,note) {
+  const f=sale.funding;
+  channelCheck(f.stage==='held','请由二级重新提交订单并冻结余额',409);
+  if (approved) channelCheck(f.receiptId || !f.due,'请先由一级登记二级货款到账',409);
+  const event=walletEntry(state,u,approved?'charge':'release',f.cost,{parentId:sale.parentId,orderNo:sale.orderNo,sourceId:f.holdId});
+  f.stage=approved?'charged':'released';
+  if (approved) f.chargeId=event.id;
+  else walletCancelReceipt(state,sale,note);
+}
+function walletCredit(state,sale,u,amount,refund) {
+  const event=walletEntry(state,u,'credit',amount,{parentId:sale.parentId,orderNo:sale.orderNo,sourceId:sale.funding.chargeId,refundId:refund.id});
+  Object.assign(refund,{credit:amount,creditedAt:event.at,creditId:event.id});
+}
+function walletMutate(state,u,b) {
+  const book=channelBook(state), transfer=()=>channelTransfer(state,b);
+  if (b.action==='topup') {
+    channelCheck(u.role==='finance','仅财务可按到账流水登记充值',403);
+    channelCheck(book.links.some(l=>l.parentId===b.parentId),'请选择已启用渠道的一级分销商');
+    const amount=channelCents(Number(b.amount));
+    channelCheck(Number.isSafeInteger(amount) && amount>0 && amount/100===Number(b.amount),'请输入正数 USD 金额，最多两位小数');
+    const wallet=walletTotals((book.walletEntries||[]).filter(e=>e.parentId===b.parentId));
+    channelCheck(Number.isSafeInteger(wallet.balance+amount),'充值后余额超出可记账范围');
+    walletEntry(state,u,'topup',amount,{parentId:b.parentId,...transfer()});
+    return;
+  }
+  const refund=b.action==='parent_refund' && book.refunds.find(r=>r.id===b.id);
+  const sale=prepaidSale(state,refund?refund.orderNo:b.orderNo);
+  channelCheck(u.role==='distributor' && sale?.parentId===u.distributorId,'无权登记该订单收退款',403);
+  const f=sale.funding,fields={parentId:sale.parentId,orderNo:sale.orderNo};
+  if (b.action==='parent_receipt') {
+    channelCheck(f.stage==='held' && !f.receiptId,'订单已处理，请核对原收款',409);
+    channelCheck(Number(b.amount)===f.due/100,'到账金额须等于二级本单应付');
+    channelCheck(b.holdId===f.holdId,'订单已重新冻结，请刷新后核对本次收款',409);
+    f.receiptId=walletEntry(state,u,'receipt',f.due,{...fields,sourceId:f.holdId,...transfer()}).id;
+  } else {
+    channelCheck(refund && refund.status==='待一级退款','退款状态已更新',409);
+    channelCheck(Number(b.amount)===refund.amount/100,'实际退款须等于本笔应退金额');
+    const e=walletEntry(state,u,'repay',refund.amount,{...fields,sourceId:refund.receiptId||f.receiptId,refundId:refund.id,...transfer()});
+    Object.assign(refund,{status:'已退款',reference:e.reference,voucher:e.voucher,postedBy:u.username,postedAt:e.at});
+  }
+}

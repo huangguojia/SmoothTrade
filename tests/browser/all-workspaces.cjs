@@ -104,6 +104,8 @@ async function prepare(origin,password,root){
   await action(admin,'activate',{id});
   await action(parent,'price',{scope:'category',key:'乙类',add:2,currency:'USD',childId:customer.id});
   const buyer=await signIn(origin,customer.account,password);
+  const finance=await signIn(origin,'finance',password);
+  await action(finance,'topup',{parentId:(await parent('session')).user.distributorId,amount:100,reference:'PAGE-TOPUP',voucher:'PAGE'});
   await buyer('orders/actions/create',{requestId:randomUUID(),order:{referenceNo:'PAGE-CHILD',date:new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'}),
     recipientName:'页面验收',address1:'1 Test Road',city:'City',state:'CA',postalCode:'90001',country:'US',cod:false,items:[{sku:'EXT-B',qty:1}]}});
 }

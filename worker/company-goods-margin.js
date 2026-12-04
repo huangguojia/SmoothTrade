@@ -41,6 +41,7 @@ function companyGoodsMargin(state, suppliers, tradingLines, filters) {
       }
       const validPrice = line.distributorPrice != null && line.distributorPrice !== '' && Number.isFinite(Number(line.distributorPrice));
       salesCents = validPrice && Number(line.qty) === event.qty ? saleAmounts.get(event.orderNo).get(event.sku) : null;
+      if (line.channelModel==='prepaid') salesCents=line.channelWholesaleCents;
     }
     const supply = usd(event.revenueCents, event.currency, line);
     append(owner, line, event.date, sale ? '签收' : '供货核价调整', {
@@ -49,10 +50,10 @@ function companyGoodsMargin(state, suppliers, tradingLines, filters) {
     });
   }
   for (const refund of state.channelProgram?.refunds || []) {
-    if (refund.kind !== 'goods' || refund.status !== '已退款') continue;
+    if (refund.kind !== 'goods' || !(refund.creditId || refund.status === '已退款')) continue;
     const id = key(refund.orderNo, refund.sku), owner = saleOwners.get(id);
-    if (owner) append(owner, skuLines.get(id), supplierTradingDay(refund.postedAt) || '', '对客商品退款', {
-      salesCents:0, refundCents:refund.amount, internalCents:0, externalCostCents:0, selfCostCents:0,
+    if (owner) append(owner, skuLines.get(id), supplierTradingDay(refund.creditedAt||refund.postedAt) || '', '对客商品退款', {
+      salesCents:0, refundCents:refund.creditId?refund.credit:refund.amount, internalCents:0, externalCostCents:0, selfCostCents:0,
     });
   }
   const totals = {};

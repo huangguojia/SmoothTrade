@@ -13,6 +13,32 @@ function channelTable(headers,rows,message){
   return rows.length?table(headers,rows):`<p class="channel-empty">${message}</p>`;
 }
 const channelMoney=cents=>money(cents/100,'USD');
+function channelWallet(d,role,selected=''){
+  const parent=role==='distributor' && d.tier===1;
+  const child=role==='distributor' && d.tier===2;
+  const bank=channelField('reference','银行流水号','maxlength="100"')+channelField('voucher','凭证编号','maxlength="180"');
+  const amount=channelField('amount','实际金额 (USD)','type="number" min="0.01" step="0.01"');
+  const wallets=d.wallets.map(w=>[esc(w.name),channelMoney(w.available),channelMoney(w.frozen),channelMoney(w.balance),
+    role==='finance'?channelForm('topup',amount+bank,'登记充值到账',{parentId:w.parentId}):'—']);
+  const sales=d.walletSales.filter(s=>!selected||s.orderNo===selected);
+  const rows=sales.map(s=>{
+    const retail=[esc(s.orderNo),channelMoney(s.due),channelMoney(s.received),channelMoney(s.refunded),channelMoney(s.outstanding)];
+    if(child) return [...retail,esc(s.status)];
+    const action=parent && s.status==='待一级确认收款'?channelForm('parent_receipt',amount+bank,'确认收到二级货款',{orderNo:s.orderNo,holdId:s.holdId}):'—';
+    return [...retail,channelMoney(s.reserved),channelMoney(s.charged),channelMoney(s.credits),channelMoney(s.net),esc(s.status),action];
+  });
+  const names={topup:'充值到账',hold:'冻结',release:'解冻',charge:'审核扣款',credit:'退回预存款',receipt:'一级收到二级付款',repay:'一级退给二级'};
+  const byId=new Map(d.walletEntries.map(e=>[e.id,e]));
+  const entries=d.walletEntries.filter(e=>!selected || e.orderNo===selected).slice().reverse().map(e=>{
+    const source=byId.get(e.sourceId), related=source?[names[source.kind],source.reference,channelMoney(source.amount)].filter(Boolean).join(' · '):'—';
+    const row=[esc(e.at.slice(0,10)),esc(e.orderNo||'充值'),esc(names[e.kind]),channelMoney(e.amount),esc(e.reference||'—')];
+    return child?row:[esc(d.wallets.find(w=>w.parentId===e.parentId)?.name),...row,esc(e.voucher||'—'),esc(related)];
+  });
+  const retailHeads=['系统订单号','二级应付','一级已收','已退二级','待退二级'];
+  return (wallets.length?panel('一级预存款','一级向平台转账后，由财务凭实际到账流水登记。金额均为 USD。',table(['一级分销商','可用','冻结','账面余额','操作'],wallets)):'')+
+    (rows.length?panel('二级收退款与订单对账',child?'请向所属一级分销商支付本单款项。':'商品差价归一级。平台按一级采购金额和订单费用扣款。',table(child?[...retailHeads,'状态']:[...retailHeads,'本单冻结','平台已扣','平台已退','一级净差价','状态','操作'],rows)):'')+
+    (entries.length?panel('预存款与收退款流水','',table(child?['日期','系统订单号','业务','金额','银行流水号']:['一级分销商','日期','系统订单号','业务','金额','银行流水号','凭证编号','关联流水'],entries)):'');
+}
 function channelRequests(d,role){
   const propose=role==='distributor'?channelForm('propose',channelField('account','下级登录账号','maxlength="50"'),'提交申请'):'';
   const rows=d.requests.map(r=>{
@@ -62,6 +88,9 @@ function channelTransfers(payouts,selected=''){
     filter+channelTable(['登记日期','银行流水号','凭证编号','按订单分摊','整笔实付'],rows,'暂无差价付款记录。'));
 }
 function channelEarnings(d,role){
+  const prepaid=new Set(d.walletSales.map(s=>s.orderNo));
+  d={...d,sales:d.sales.filter(s=>!prepaid.has(s.orderNo))};
+  if(prepaid.size && !d.sales.length && !d.payouts.length)return '';
   const sums=new Map();
   for(const s of d.sales) sums.set(s.parentId,(sums.get(s.parentId)||0)+s.available);
   const bank=channelField('reference','银行流水号','maxlength="100"')+channelField('voucher','凭证编号','maxlength="180"');
@@ -70,18 +99,20 @@ function channelEarnings(d,role){
   const paidOrders=new Set(d.payouts.flatMap(p=>p.allocations.map(a=>a.orderNo)));
   const rows=d.sales.map(s=>[paidOrders.has(s.orderNo)?channelTransferLink(s.orderNo):esc(s.orderNo),esc(s.child),esc(s.fulfillmentStatus),s.items.map(i=>`<div>${esc(i.sku)} × ${i.qty} · ${money(i.base,i.currency)} → ${money(i.price,i.currency)}</div>`).join(''),
     s.fxPending?'汇率待确认':channelMoney(s.goods),s.fxPending?'汇率待确认':channelMoney(s.gross),channelMoney(-s.reversal),s.fxPending?'汇率待确认':channelMoney(s.net),channelMoney(s.paid),channelMoney(s.available),esc(s.status)]);
-  return panel(role==='finance'?'渠道收益结算':'渠道收益','签收及收款完成后可结算。负余额在同一一级的下一笔差价付款中抵扣。',channelTable(['一级分销商','可结算净额 (USD)','操作'],balances,'暂无二级订单。'))+
+  return panel(prepaid.size?'历史订单差价结算':role==='finance'?'渠道收益结算':'渠道收益','签收及收款完成后可结算。负余额在同一一级的下一笔差价付款中抵扣。',channelTable(['一级分销商','可结算净额 (USD)','操作'],balances,'暂无二级订单。'))+
     panel('下级订单与差价','',channelTable(['系统订单号','二级分销商','履约进度','商品 · 基价 → 成交价','商品金额','原差价','退款冲回','净收益','已付分摊','可结算','状态'],rows,'暂无下级订单。'))+`<div data-channel-transfers tabindex="-1">${channelTransfers(d.payouts)}</div>`;
 }
 function channelRefunds(d,role,selected){
   const buyer=role==='distributor' && d.tier===2;
   const parent=role==='distributor' && !buyer;
   const rows=d.refunds.filter(r=>!selected || r.orderNo===selected).map(r=>{
+    const prepaid=d.walletSales.some(s=>s.orderNo===r.orderNo);
     let action='—';
     if(role==='operations' && r.status==='待运营审核') action=channelForm('approve_refund','','同意退款',{id:r.id})+channelForm('reject_refund',channelField('reason','驳回原因'),'驳回',{id:r.id});
     if(role==='finance' && r.status==='待财务退款') action=channelForm('post_refund',channelField('reference','银行流水号')+channelField('voucher','凭证编号'),'登记已退款',{id:r.id});
-    return [esc(r.orderNo),r.kind==='fee'?'费用退款':esc(r.sku)+' × '+r.qty,parent?channelMoney(-r.reversal):channelMoney(r.amount),
-      esc(r.status),esc(parent?'—':r.reference||r.decision||r.reason||'—'),action];
+    if(parent && prepaid && r.status==='待一级退款') action=channelForm('parent_refund',channelField('amount','实际退款 (USD)','type="number" min="0.01" step="0.01"')+channelField('reference','退款流水号')+channelField('voucher','凭证编号'),'登记退给二级',{id:r.id});
+    return [esc(r.orderNo),r.kind==='cancel'?'取消 / 驳回退款':r.kind==='fee'?'费用退款':esc(r.sku)+' × '+r.qty,parent&&!prepaid?channelMoney(-r.reversal):channelMoney(r.amount),
+      esc(r.status),esc(parent&&!prepaid?'—':r.reference||r.decision||r.reason||'—'),action];
   });
   let forms='';
   if(buyer) for(const s of d.sales.filter(s=>s.eligible && (!selected || s.orderNo===selected))){
@@ -94,7 +125,7 @@ function channelRefunds(d,role,selected){
     const fee=fees>0?channelForm('refund',channelField('amount','费用退款 (USD)','type="number" min="0.01" step="0.01" max="'+fees/100+'"')+reason,'申请费用退款',{...id,kind:'fee'}):'';
     if(goods||fee) forms+=panel(esc(s.orderNo),'商品 '+channelMoney(s.goods)+' · 已退款 '+channelMoney(s.refundAmount),goods+fee);
   }
-  return panel(buyer?'订单售后':'售后退款记录',buyer?'可为已签收、收款结清的订单申请退款。':'',channelTable(['系统订单号','退款项目',parent?'对应差价':'退款金额','状态','说明 / 流水','操作'],rows,'暂无售后退款记录。'))+forms;
+  return panel(buyer&&!d.walletSales.length?'订单售后':'售后退款记录',buyer?'可为已签收、收款结清的订单申请退款。':'',channelTable(['系统订单号','退款项目',parent?'退款金额 / 历史单差价':'退款金额','状态','说明 / 流水','操作'],rows,'暂无售后退款记录。'))+forms;
 }
 let channelSelectedOrder='';
 function filterChannelPrices(form) {
@@ -119,7 +150,12 @@ async function loadChannelPanel(selected=''){
     let html;
     if(role==='distributor') html=page===8?channelRequests(d,role):page===9?channelPrices(d):page===10?channelEarnings(d,role)+channelRefunds(d,role):channelRefunds(d,role,selected);
     else html=role==='finance'?channelEarnings(d,role)+channelRefunds(d,role):channelRequests(d,role)+(role==='operations'?channelRefunds(d,role):'');
-    node.innerHTML=html;
+    const showWallet=role==='finance' || role==='distributor' && [10,11].includes(page);
+    const wallet=showWallet?channelWallet(d,role,selected):'';
+    if(showWallet && d.walletSales.length){
+      const title=role==='finance'?'渠道收益结算':page===11?'订单售后':'渠道收益';
+      node.innerHTML=`<header class="orders-compact-head"><h2>${title}</h2></header>`+wallet+html;
+    }else node.innerHTML=html+wallet;
     const transfers=node.querySelector('[data-channel-transfers]');
     if(transfers) node.onclick=event=>{
       const link=event.target.closest('[data-channel-transfers-for]');

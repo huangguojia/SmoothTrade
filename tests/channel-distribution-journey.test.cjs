@@ -4,9 +4,10 @@ const {DatabaseSync}=require('node:sqlite');
 const {join}=require('node:path');
 const {runLocalSite,signIn,proof,grantCustomerCategories}=require('./helpers/local-site.cjs');
 
-const {channelSite}=require('./helpers/channel-site.cjs');
+const {channelSite,setChannelCutover}=require('./helpers/channel-site.cjs');
 
 async function journey(origin,password,root,onReady){
+  setChannelCutover(root,false);
   const [admin,ops,a,finance]=await Promise.all(['admin','operations','distributor','finance'].map(name=>signIn(origin,name,password)));
   const post=(api,action,fields={},status)=>api('channels',{action,requestId:randomUUID(),...fields},status);
   const {categories,parent,parentId,vendors,child}=await channelSite(origin,password,admin,ops);

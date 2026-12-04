@@ -37,3 +37,7 @@ export const quoteHistory=sqliteTable('quote_history',{
  seq:integer('seq').primaryKey({autoIncrement:true}),id:text('id').notNull().unique(),distributorId:text('distributor_id').notNull(),kind:text('kind').notNull(),title:text('title').notNull(),customer:text('customer').notNull(),quoteNumber:text('quote_number').notNull(),parentId:text('parent_id'),payload:text('payload').notNull(),createdAt:text('created_at').notNull(),createdBy:text('created_by').notNull(),
 },table=>[index('idx_quote_history_owner_seq').on(table.distributorId,table.seq)]);
 export const skuAttributes=sqliteTable('sku_attributes',{sku:text('sku').primaryKey(),specType:text('spec_type').notNull().default(''),classifications:text('classifications').notNull().default('[]'),updatedAt:text('updated_at').notNull(),updatedBy:text('updated_by').notNull()});
+
+export const channelPrepaidCutover=sqliteTable('channel_prepaid_cutover',{
+  id:integer('id').primaryKey(),startsAt:integer('starts_at').notNull(),
+});

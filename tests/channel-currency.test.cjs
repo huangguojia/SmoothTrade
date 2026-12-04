@@ -3,7 +3,7 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const {webcrypto}=require('node:crypto');
 const c=vm.createContext({crypto:webcrypto});
-for(const file of ['shared/finance.js','worker/channel-distribution.js'])vm.runInContext(fs.readFileSync(file,'utf8'),c);
+for(const file of ['shared/finance.js','worker/channel-distribution.js','worker/channel-wallet.js'])vm.runInContext(fs.readFileSync(file,'utf8'),c);
 vm.runInContext("function isVoidedOrder(o){return o.fulfillmentStatus==='已取消'}",c);
 const items=['A','B'].map(sku=>({sku,category:'货盘',currency:'CNY',price:10,base:8,qty:2}));
 const orders=items.map(i=>({orderNo:'FX',distributor:'二级',sku:i.sku,qty:i.qty,fxQuote:{rate:7},distributorPrice:1.428571,fulfillmentStatus:'已签收',
@@ -26,3 +26,23 @@ for(const sku of ['B','A','B','A']) {
 }
 assert.equal(sale().reversal,114);assert.equal(sale().refundAmount,571);assert.equal(sale().available,0);
 console.log('PASS locked CNY rounding, separate SKU refunds, COD and open credit holds');
+
+// A zero-markup CNY sale must have zero margin even when a six-decimal USD unit is multiplied by many pieces.
+const prepaid={orderNo:'FX-W',parentId:'p',childId:'b',model:'prepaid',
+  items:[{sku:'A',currency:'CNY',base:10,price:10,qty:20000}]};
+const large={...orders[0],orderNo:'FX-W',cod:false,qty:20000,distributorPrice:1.428571,
+  logisticsFeeSnapshot:0,operationFeeSnapshot:0,fxPending:false};
+const walletState={customers:state.customers,orders:[large],skus:[],channelProgram:{sales:[prepaid],links:[],rules:[],requests:[],payouts:[],refunds:[],
+  walletEntries:[{kind:'topup',amount:3000000,parentId:'p'}]}};
+c.walletReserve(walletState,prepaid,[large],actor);
+assert.equal(prepaid.funding.cost,2857142);
+assert.equal(prepaid.funding.cost,prepaid.funding.due);
+prepaid.funding.receiptId='retail';c.walletReview(walletState,prepaid,true,actor,'');
+Object.assign(large,{channelWalletCharged:prepaid.funding.cost,paymentReview:'parent_wallet',paidAmount:0});
+for(const qty of [1,19999]){
+  c.channelMutate(walletState,actor,{action:'refund',kind:'goods',sku:'A',qty,reason:'分批退货',orderNo:'FX-W'});
+  const r=walletState.channelProgram.refunds.at(-1);
+  assert.equal(r.amount,r.credit);assert.equal(r.reversal,0);
+  r.status='已退款';
+}
+assert.equal(walletState.channelProgram.refunds.reduce((sum,r)=>sum+r.credit,0),prepaid.funding.cost);

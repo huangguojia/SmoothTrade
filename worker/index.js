@@ -956,6 +956,7 @@ async function reconcileCus006Ledger(env) {
   }
 }
 const internalOrderCosts = [
+  'channelWholesaleCents','channelWalletCharged',
   'unitCostSnapshot', 'purchaseCostLocked', 'purchasePriceSnapshot', 'purchasePriceSource',
   'supplierPurchaseSnapshot', 'supplierShippingCostSnapshot', 'shippingCost', 'shippingCostSnapshot',
 ];
@@ -1003,14 +1004,27 @@ function publicState(state, u) {
     out.assignedCategories = (out.assignedCategories || []).filter(category => visible.has(category));
     out.categoryFees = Object.fromEntries(Object.entries(out.categoryFees || {}).filter(([category]) => visible.has(category)));
     out.distributorStatement = name ? FinancialReporting.distributorStatement(out.orders,name) : [];
+    for(const e of state.channelProgram?.walletEntries||[]) {
+      if(e.kind!=='receipt' || !state.channelProgram.sales.some(s=>s.orderNo===e.orderNo && s.childId===customer?.id)) continue;
+      out.distributorStatement.push({kind:'一级收款',orderNo:e.orderNo,sourceOrderNo:'',amount:e.amount/100,date:e.at.slice(0,10),state:'已到账',reference:e.reference,voucher:e.voucher,issues:[],reviews:[]});
+    }
     if(state.channelProgram) for(const r of state.channelProgram.refunds) {
       if(r.status!=='已退款' || !state.channelProgram.sales.some(s=>s.orderNo===r.orderNo && s.childId===customer?.id)) continue;
-      out.distributorStatement.push({kind:r.kind==='fee'?'售后费用退款':'售后商品退款',orderNo:r.orderNo,sourceOrderNo:'',amount:r.amount/100,
+      if(!r.postedAt) continue;
+      out.distributorStatement.push({kind:r.kind==='cancel'?'一级取消退款':r.kind==='fee'?'售后费用退款':'售后商品退款',orderNo:r.orderNo,sourceOrderNo:'',amount:r.amount/100,
         date:r.postedAt.slice(0,10),state:'已退款',reference:r.reference,voucher:r.voucher,issues:[],reviews:[]});
     }
     out.orders = (out.orders || []).filter((x) => name && x.distributor === name);
     const sources = new Set(out.orders.filter(o=>o.cod).map(o=>o.orderNo));
     for (const line of out.orders) {
+      if(line.channelModel==='prepaid') {
+        const sale=prepaidSale(state,line.orderNo);
+        line.channelPayee=channelCustomer(state,sale.parentId)?.name;
+        line.parentReceived=sale.funding.receiptId?sale.funding.due/100:0;
+        const returns=state.channelProgram.refunds.filter(r=>r.orderNo===line.orderNo && r.receiptId===sale.funding.receiptId);
+        line.parentRefunded=returns.filter(r=>r.status==='已退款').reduce((n,r)=>n+r.amount,0)/100;
+        line.parentRefundDue=returns.filter(r=>r.status==='待一级退款').reduce((n,r)=>n+r.amount,0)/100;
+      }
       for (const key of internalOrderCosts) delete line[key];
       const visibleSource=a=>a && a.orderNo!==line.orderNo && sources.has(a.orderNo);
       for (const key of ['refundBalanceSources','codShortfallBalanceSources','guaranteeBalanceSources','guaranteeConvertedSources']) {
@@ -1154,6 +1168,10 @@ function supplierAvailableQuantity(state,cache,sku,supplierId,inventoryMode) {
 }
 async function buyerCatalogState(env,state,u) {
   const view=publicState(state,u);
+  if(view.channelTier===2){
+    view.prepaidIntake=await channelPrepaidActive(env);
+    view.channelPayee=channelCustomer(state,channelLink(state,u.distributorId).parentId)?.name;
+  }
   if(u.role!=='distributor'||!view.skus.length)return view;
   const guard=skuOwnerGuard(view.skus,buyerSupplierScopes(state,view.customers[0]));
   const rows=(await env.DB.prepare(`SELECT json_extract(p.value,'$.sku') AS sku,a.id AS supplierId,a.inventory_mode AS inventoryMode FROM json_each(?) p
@@ -1911,7 +1929,7 @@ function paymentReferenceOwner(state,reference,orderNo="",ownField="paymentRefer
   const key=String(reference || "").trim().toLowerCase();
   if (!key) return null;
   if(state.channelProgram) {
-    const used=[...state.channelProgram.refunds,...state.channelProgram.payouts].find(r=>r.reference?.toLowerCase()===key);
+    const used=[...state.channelProgram.refunds,...state.channelProgram.payouts,...(state.channelProgram.walletEntries||[])].find(r=>r.reference?.toLowerCase()===key);
     if(used) return used;
   }
   return (state.orders || []).find(line=>(line.statementReviews || []).some(e=>e.action==='reference' && String(e.reference).trim().toLowerCase()===key) || ["paymentReference","supplementReference"].some(field=>
@@ -1923,7 +1941,7 @@ function serverRefundReferenceOwner(state, reference, orderNo, action) {
     .toLocaleLowerCase();
   if (!normalized) return null;
   if(state.channelProgram) {
-    const used=[...state.channelProgram.refunds,...state.channelProgram.payouts].find(r=>r.reference?.toLowerCase()===normalized);
+    const used=[...state.channelProgram.refunds,...state.channelProgram.payouts,...(state.channelProgram.walletEntries||[])].find(r=>r.reference?.toLowerCase()===normalized);
     if(used) return used;
   }
   return (state.orders || []).find(x=>{
@@ -2366,6 +2384,9 @@ async function performOrderCollectionAction(env, u, action, body) {
         timeZone: "Asia/Shanghai",
         hour12: false,
       });
+    const prepaid=!!state.channelProgram && !!buyer && !!channelLink(state,buyer.id) && await channelPrepaidActive(env);
+    if(prepaid && (body.payment || incoming.some(order=>order.cod)))
+      return {error:'二级新单由一级收款，请选择非代收，订单提交后向一级付款',status:422};
     for (const order of incoming) {
       const customer = opsImport ? state.customers.find(c=>c.name===order.distributor) : buyer;
       if (!customer || customer.status !== '正常') return {error:'分销商不存在或已停用',status:422};
@@ -2534,10 +2555,13 @@ async function performOrderCollectionAction(env, u, action, body) {
           ...payment.fields,
         });
       });
-      if(state.channelProgram) channelSnapshot(state,customer,orderNo,order.items);
+      if(state.channelProgram) channelSnapshot(state,customer,orderNo,order.items,false,prepaid);
       created.push({ orderNo, items: order.items.length });
     }
     try{for(const entry of created)await applyOrderFx(env,state,state.orders.filter(x=>x.orderNo===entry.orderNo));}catch(error){return {error:error.message,status:503};}
+    if(prepaid) try {
+      for(const {orderNo} of created) walletReserve(state,prepaidSale(state,orderNo),state.orders.filter(x=>x.orderNo===orderNo),u);
+    } catch(e) {return {error:e.message,status:e.status||422};}
     const createdNos = new Set(created.map(entry => entry.orderNo));
     const newLines = state.orders.filter(x => createdNos.has(x.orderNo));
     applyDefaultSupplierRouting(newLines,u,stamp);
@@ -2891,6 +2915,9 @@ async function performOrderAction(env, u, orderNo, action, body) {
       lines = (state.orders || []).filter((o) => o.orderNo === orderNo),
       o = lines[0];
     if (!o) return { error: "订单不存在", status: 404 };
+    const prepaid=state.channelProgram && prepaidSale(state,orderNo);
+    if(prepaid && ['correct_collection','submit_payment','payment_review','guarantee_shipping','cancel_refund','finance_refund','finance_cancel_reconcile'].includes(action))
+      return {error:'本单由一级收退款，请在渠道账核对预存款与二级收退款流水',status:409};
     if (u.role==='finance' && ['finance_reconcile','finance_cancel_reconcile','finance_refund'].includes(action)) {
       const snapshot={...state,orders:state.orders.map(line=>({...line}))};
       await loadCancellationEvidence(env,snapshot);
@@ -2961,12 +2988,21 @@ async function performOrderAction(env, u, orderNo, action, body) {
         return { error: "操作费和物流费不能为负数", status: 422 };
       if (approved && expedited && !shippingFeeNote)
         return { error: "加急物流需要填写渠道或费用说明", status: 422 };
+      if(prepaid){
+        if(approved && (operation!==o.operationFeeSnapshot || logistics!==o.logisticsFeeSnapshot))
+          return {error:'预存款订单费用已冻结，请按原单审核',status:409};
+        try{walletReview(state,prepaid,approved,u,note);}catch(e){return {error:e.message,status:e.status||409};}
+      }
       if (approved) {
         try {supplierPlan = await prepareSupplierRouting(env,state,lines,u,body.source ?? 'supplier',body.assignments);}
         catch(e) {return {error:e.message,status:409};}
         applyDefaultSupplierRouting(lines,u,stamp);
         try {await applyOrderFx(env,state,lines,true,body.expectedFx);await applySupplierPurchaseCosts(env,lines);}
         catch(error){return {error:error.message,code:error.code,status:error.status||503};}
+        if(prepaid) for(const line of lines){
+          const item=prepaid.items.find(i=>i.sku===line.sku);
+          Object.assign(line,{distributorPrice:item.usdUnit,salePrice:item.usdUnit,priceSnapshot:item.usdUnit,fxQuote:item.fxQuote});
+        }
       }
       const inv = serverInventory(state),
         shortage = lines.some(
@@ -2979,7 +3015,7 @@ async function performOrderAction(env, u, orderNo, action, body) {
         ),
         total = orderMoney(products + operation + logistics),
         balanceSources = [], used =
-          approved && !o.cod && (!o.paymentProofKey || o.paymentUseBalance)
+          !prepaid && approved && !o.cod && (!o.paymentProofKey || o.paymentUseBalance)
             ? serverApplyRefundBalance(
                 state,
                 o.distributor,
@@ -2995,16 +3031,16 @@ async function performOrderAction(env, u, orderNo, action, body) {
         covered = approved && !o.cod && !o.paymentProofKey && orderMoney(total-used)<=0.01;
       lines.forEach((x, i) =>
         Object.assign(x, {
-          operationFeeSnapshot: i ? 0 : operation,
-          warehouseProfitSnapshot: i ? 0 : operation,
-          logisticsFeeSnapshot: i ? 0 : logistics,
-          shipping: i ? 0 : operation + logistics,
+          operationFeeSnapshot: prepaid && !approved ? x.operationFeeSnapshot : i ? 0 : operation,
+          warehouseProfitSnapshot: prepaid && !approved ? x.warehouseProfitSnapshot : i ? 0 : operation,
+          logisticsFeeSnapshot: prepaid && !approved ? x.logisticsFeeSnapshot : i ? 0 : logistics,
+          shipping: prepaid && !approved ? x.shipping : i ? 0 : operation + logistics,
           expedited,
           shippingFeeNote,
           refundBalanceUsed: i ? 0 : used,
           ...(i === 0 && used ? {refundBalanceSources:balanceSources} : {}),
           creditDebt: i ? 0 : debt,
-          paymentDue: i ? 0 : orderMoney(Math.max(0, total - used)),
+          paymentDue: i || (prepaid && !approved) ? 0 : orderMoney(Math.max(0, total - used)),
           orderReviewStatus: approved ? "已确认" : "审核驳回",
           orderStatus: approved ? "已确认" : "审核驳回",
           paymentStatus: covered ? "已付款" : approved && o.paymentProofKey ? "审核中" : "待付款",
@@ -3047,7 +3083,12 @@ async function performOrderAction(env, u, orderNo, action, body) {
         ? `操作费 ${operation}；物流费 ${logistics}；实际待返抵扣 ${used}；剩余应付 ${orderMoney(Math.max(0,total-used))}`
         : note;
 
-      if(approved && body.confirmPayment){
+      if(prepaid && approved){
+        lines.forEach((x,i)=>Object.assign(x,{paymentStatus:'已付款',paymentReview:'parent_wallet',paymentMethod:'一级预存款',
+          paymentDue:0,paidAmount:0,channelWalletCharged:i?0:prepaid.funding.cost,paymentReviewedAt:stamp,paymentReviewedBy:u.username,
+          fulfillmentStatus:'待发货',status:'已付款 / 待发货'}));
+        detail='按冻结金额扣减一级预存款 USD '+(prepaid.funding.cost/100).toFixed(2);
+      } else if(approved && body.confirmPayment){
         const result=applyPaymentReview(state,lines,u,{...body,approved:true},stamp);
         if(result.error)return result;
         detail+='；'+result.detail;
@@ -3320,6 +3361,14 @@ async function performOrderAction(env, u, orderNo, action, body) {
         );
         detail = `驳回：${note}`;
       } else {
+        if(lines.some(l=>l.trackingNo || ['已发货','已签收'].includes(l.fulfillmentStatus)))return {error:'订单已有发货记录，不能批准整单取消',status:409};
+        if(prepaid){
+          const f=prepaid.funding;
+          if(f.stage!=='charged')return {error:'预存款订单状态已变化',status:409};
+          const refund=walletCancelReceipt(state,prepaid,note,f.cost);
+          walletCredit(state,prepaid,u,f.cost,refund);
+          f.stage='cancelled';
+        }
         if (o.paymentStatus==="审核中") return {error:"请先核实或驳回已提交的收款凭证，再批准取消",status:409};
         const plan = FinancialReporting.cancellationPlan(state.orders,o);
         if (plan.unresolved>0) return {error:`抵扣来源待核对，金额 ${plan.unresolved.toFixed(2)}，请核对原始流水`,status:409};
@@ -3625,7 +3674,7 @@ async function performOrderAction(env, u, orderNo, action, body) {
       if(!await commitSupplierRouting(env,row,state,lines,u,supplierPlan,before,detail))continue;
       return {ok:true,version:row.version+1,state:publicState(state,u)};
     }
-    if (guaranteeEvent || (action === "payment_review" && o.cod) ||
+    if (guaranteeEvent || (prepaid && action==='review_order') || (action === "payment_review" && o.cod) ||
         ["submit_supplement","apply_cod_shortfall_balance","request_cancel","decide_cancel","cancel_refund","refund","confirm_refund","report_refund_issue","finance_reconcile","finance_cancel_reconcile","finance_refund"].includes(action)) {
       const now = new Date().toISOString(), writer = u.username + ":order:" + crypto.randomUUID();
       const guard = " WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)";
@@ -3701,6 +3750,9 @@ async function performRejectedOrderAction(env, u, orderNo, action, body) {
       return { error: "无权操作该订单", status: o ? 403 : 404 };
     if (o.orderReviewStatus !== "审核驳回" || o.paymentStatus !== "待付款")
       return { error: "只有被驳回且未付款的订单可以修改或删除", status: 409 };
+    const prepaid=state.channelProgram && prepaidSale(state,orderNo);
+    if(prepaid && (action==='delete_rejected' || body.cod || state.channelProgram.refunds.some(r=>r.orderNo===orderNo && r.status==='待一级退款')))
+      return {error:'驳回单保留资金流水。请在一级退清已收货款后，以非代收方式修改重提',status:409};
     const before = orderEventSnapshot(o);
     const stamp = new Date().toLocaleString("sv-SE", {
       timeZone: "Asia/Shanghai",
@@ -3803,6 +3855,7 @@ async function performRejectedOrderAction(env, u, orderNo, action, body) {
         }),
       );
       try{await applyOrderFx(env,state,lines);}catch(error){return {error:error.message,status:503};}
+      if(prepaid)try{walletReserve(state,prepaid,lines,u);}catch(e){return {error:e.message,status:e.status||409};}
       detail = JSON.stringify({previous,items});
       label = "分销商修改并重提订单";
     }
@@ -5143,7 +5196,7 @@ async function api(req, env, url, ctx) {
            !equal(c.before[0]?.visibleCategories,c.after[0]?.visibleCategories) ||
            !equal(c.before[0]?.supplierScope,c.after[0]?.supplierScope))))
         return json({error:'运营仅可通过开户入口创建账号，采购范围由管理员配置'},403);
-      if(body.changes?.some(c=>['channelProgram','channelTier','channelParents','channelAccounting'].includes(c.field)))
+      if(body.changes?.some(c=>['channelProgram','channelTier','channelParents','channelAccounting','prepaidIntake','channelPayee'].includes(c.field)))
         return json({error:'请使用渠道业务入口'},403);
       if(oldState?.channelProgram && body.changes?.some(c=>c.field==='orders' && !channelOrderPatchAllowed(oldState,c,u)))
         return json({error:'渠道订单请由二级账号创建，审核和履约请使用订单操作'},403);

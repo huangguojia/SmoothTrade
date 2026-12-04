@@ -1,6 +1,6 @@
 // Shared reporting rules. Source orders and payment/refund transactions are never rewritten.
 const FinancialReporting = (() => {
-  const ruleVersion = 163;
+  const ruleVersion = 164;
   const n = v => Number.isFinite(Number(v)) ? Number(v) : 0;
   const money = v => Math.round((n(v) + Number.EPSILON) * 100) / 100;
   const present = v => v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v));
@@ -438,7 +438,8 @@ const FinancialReporting = (() => {
     return [...groups.values()].map(lines => {
       const h = lines[0], issues = [], sources = [];
       const eligible = !lines.some(voided) && h.orderReviewStatus === '已确认';
-      const products = money(lines.reduce((s,o)=>s+n(o.distributorPrice ?? o.salePrice)*n(o.qty),0));
+      const prepaid=h.channelModel==='prepaid' && present(h.channelWholesaleCents);
+      const products = money(lines.reduce((s,o)=>s+(prepaid?n(o.channelWholesaleCents)/100:n(o.distributorPrice ?? o.salePrice)*n(o.qty)),0));
       const operation = money(h.operationFeeSnapshot ?? h.warehouseProfitSnapshot ?? 0);
       // shipping is a customer charge (operation + logistics), never a logistics cost.
       const logisticsCharge = money(present(h.logisticsFeeSnapshot) ? h.logisticsFeeSnapshot : present(h.shipping) ? Math.max(0,n(h.shipping)-operation) : 20);
@@ -451,10 +452,10 @@ const FinancialReporting = (() => {
       // Existing COD rules charge the collection fee to the distributor. Show both sides.
       const baseReceivable=money(products+operation+logisticsCharge), receivable=money(baseReceivable+fee);
       const heldBalance=h.guaranteeStatus==='已担保' ? n(h.guaranteeBalanceUsed) : 0;
-      const offsets=Math.max(0,money(n(h.refundBalanceUsed)-heldBalance));
+      const offsets=prepaid?n(h.channelWalletCharged)/100:Math.max(0,money(n(h.refundBalanceUsed)-heldBalance));
       let cash=0;
       if(h.cod && codVerified) cash=n(h.collectionAmount)+n(h.codShortfallPaid);
-      else if(!h.cod) cash=directCash(h);
+      else if(!h.cod) cash=!prepaid && h.channelModel==='prepaid'?n(h.parentReceived):directCash(h);
       const settled=money(Math.min(receivable,Math.max(0,cash+offsets)));
       const remaining=money(Math.max(0,receivable-settled));
       const receiptsComplete=eligible && h.paymentStatus==='已付款' && remaining===0 && (!h.cod || (codVerified && h.guaranteeStatus!=='已担保'));

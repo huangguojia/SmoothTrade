@@ -2,7 +2,7 @@ const assert=require('node:assert/strict');
 const {chromium}=require('playwright');
 const {readFile}=require('node:fs/promises');
 const {runLocalSite,signIn}=require('../helpers/local-site.cjs');
-const {channelSite}=require('../helpers/channel-site.cjs');
+const {channelSite,setChannelCutover}=require('../helpers/channel-site.cjs');
 const {go,write,readRow,check,dollar}=require('./workspace-helpers.cjs');
 const {acceptSupplierSettlements}=require('./supplier-settlement-round.cjs');
 const {acceptMergedSettlement}=require('./supplier-merged-settlement.cjs');
@@ -417,6 +417,6 @@ async function accept(origin,password,receiptScenario){
 }
 const receiptScenario=['overlapping-repayments','repeat-bank-return','bank-return']
   .find(scenario=>process.argv.includes('--'+scenario))||'normal';
-runLocalSite((origin,password)=>accept(origin,password,receiptScenario))
+runLocalSite((origin,password,root)=>{setChannelCutover(root,false);return accept(origin,password,receiptScenario);})
   .then(()=>console.log('PASS seven workspaces: merged settlement '+receiptScenario))
   .catch(e=>{console.error(e);process.exitCode=1;});

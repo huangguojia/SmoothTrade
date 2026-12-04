@@ -19,7 +19,7 @@ function channelQuote(state,link,sku,cost) {
   if (!Number.isFinite(base) || base<0) return null;
   return {sku:sku.sku,currency:sku.currency||'USD',base,price:orderMoney(base+rule.add),category:sku.category};
 }
-function channelSnapshot(state,customer,orderNo,items,amend=false) {
+function channelSnapshot(state,customer,orderNo,items,amend=false,prepaid=false) {
   const book=state.channelProgram;
   if (!book) return;
   const old=book.sales.find(s=>s.orderNo===orderNo);
@@ -35,7 +35,7 @@ function channelSnapshot(state,customer,orderNo,items,amend=false) {
     return {...quote,qty:item.qty};
   });
   if (old) old.items=lines;
-  else book.sales.push({orderNo,parentId:link.parentId,childId:link.childId,items:lines,createdAt:new Date().toISOString()});
+  else book.sales.push({orderNo,parentId:link.parentId,childId:link.childId,items:lines,...(prepaid?{model:'prepaid'}:{}),createdAt:new Date().toISOString()});
 }
 function channelCents(value) {return Math.round((value+Number.EPSILON)*100);}
 function channelMargin(item,line,qty) {
@@ -72,7 +72,7 @@ function channelSales(state) {
     const fulfillmentStatus=partialShipment?'部分发货':h.fulfillmentStatus;
     const cashClear=receipts.receiptsComplete && !Number(h.creditDebt) && (!h.cod || ['分销商已确认','无需返款'].includes(h.settlementStatus));
     const eligible=!voided && signed && cashClear;
-    const held=ref.some(r=>['待运营审核','待财务退款'].includes(r.status));
+    const held=ref.some(r=>['待运营审核','待财务退款','待一级退款'].includes(r.status));
     const goodsBySku=channelGoodsBySku(sale.items,lines);
     const items=sale.items.map(i=>{
       const line=lines.find(l=>l.sku===i.sku);
@@ -83,10 +83,24 @@ function channelSales(state) {
     const reversal=posted.reduce((n,r)=>n+r.reversal,0),refundAmount=posted.reduce((n,r)=>n+r.amount,0);
     const paid=book.payouts.reduce((n,p)=>n+(p.allocations.find(a=>a.orderNo===sale.orderNo)?.amount||0),0);
     const net=gross-reversal,available=eligible && !held ? net-paid : Math.min(0,net-paid);
-    sales.push({orderNo:sale.orderNo,parentId:sale.parentId,childId:sale.childId,
+    const result={orderNo:sale.orderNo,parentId:sale.parentId,childId:sale.childId,
       parent:channelCustomer(state,sale.parentId)?.name,child:h.distributor,date:h.date,items,
       fxPending:lines.some(l=>l.fxPending),orderStatus:h.orderStatus,fulfillmentStatus,signed,eligible,held,voided,goods:items.reduce((n,i)=>n+i.goods,0),fees:channelCents(receipts.operation+receipts.logisticsCharge),
-      gross,reversal,refundAmount,paid,net,available,status:voided?'已取消':held?'退款处理中':!eligible?'待满足结算条件':available<0?'待抵扣':available>0?'待结算':'已结清'});
+      gross,reversal,refundAmount,paid,net,available,status:voided?'已取消':held?'退款处理中':!eligible?'待满足结算条件':available<0?'待抵扣':available>0?'待结算':'已结清'};
+    if (sale.model==='prepaid') {
+      const f=sale.funding,posted=ref.filter(r=>r.status==='已退款');
+      const credits=ref.filter(r=>r.creditId).reduce((n,r)=>n+r.credit,0);
+      const received=(book.walletEntries||[]).filter(e=>e.orderNo===sale.orderNo && e.kind==='receipt').reduce((n,e)=>n+e.amount,0);
+      const refunded=posted.reduce((n,r)=>n+r.amount,0);
+      const charged=f.chargeId?f.cost:0;
+      const outstanding=ref.filter(r=>r.status==='待一级退款').reduce((n,r)=>n+r.amount,0);
+      const margin=f.stage==='charged'&&!voided ? f.due-f.cost : 0;
+      const reversal=ref.filter(r=>r.kind!=='cancel' && r.creditId && r.receiptId===f.receiptId).reduce((n,r)=>n+r.reversal,0);
+      Object.assign(result,{model:sale.model,stage:f.stage,holdId:f.holdId,due:f.due,received,charged,credits,refunded,outstanding,
+        reserved:f.stage==='held'?f.cost:0,cost:f.cost,fees:f.fees,refundAmount:refunded,gross:margin,reversal,net:margin-reversal,available:0,
+        status:outstanding?'待一级退款':voided?'已取消':f.stage==='released'?'已解冻':f.stage==='held'?(f.receiptId||!f.due?'待审核扣款':'待一级确认收款'):held?'退款审核中':posted.some(r=>r.kind!=='cancel')?'退款已登记':'已扣款'});
+    }
+    sales.push(result);
   }
   return sales;
 }
@@ -112,7 +126,7 @@ async function channelView(state,u) {
     const sale=sales.find(s=>s.orderNo===r.orderNo);
     if(!buyer) return r;
     const summary={id:r.id,orderNo:r.orderNo,sku:r.sku,kind:r.kind,qty:r.qty,status:r.status,date:r.date};
-    return sale.childId===id?{...summary,amount:r.amount,reason:r.reason,decision:r.decision,reference:r.reference}:{...summary,reversal:r.reversal};
+    return sale.childId===id?{...summary,amount:r.amount,reason:r.reason,decision:r.decision,reference:r.reference}:sale.model==='prepaid'?{...summary,amount:r.amount,credit:r.credit,reference:r.reference,reason:r.reason}:{...summary,reversal:r.reversal};
   });
   const links=book.links.filter(l=>staff||l.parentId===id).map(l=>({...l,parent:channelCustomer(state,l.parentId)?.name,child:channelCustomer(state,l.childId)?.name,categories:channelCustomer(state,l.childId)?.visibleCategories||[]}));
   const rules=book.rules.filter(r=>staff || r.parentId===id);
@@ -122,7 +136,12 @@ async function channelView(state,u) {
   const payoutKeys=u.role==='finance'?Object.fromEntries(await Promise.all(
     Array.from(channelPayableGroups(sales),async ([parentId,allocations])=>[parentId,await channelAllocationKey(parentId,allocations)])
   )):undefined;
-  return {tier:link?2:1,links,rules,products,payoutKeys,requests:book.requests.filter(r=>staff || r.parentId===id),
+  const events=book.walletEntries||[];
+  const walletParents=[...new Set(links.map(l=>l.parentId))];
+  const wallets=(u.role==='finance'||buyer&&!link)?walletParents.map(parentId=>({parentId,name:channelCustomer(state,parentId)?.name,...walletTotals(events.filter(e=>e.parentId===parentId))})):[];
+  const entries=events.filter(e=>u.role==='finance'||buyer && (e.parentId===id || myOrders.has(e.orderNo) && ['receipt','repay'].includes(e.kind)));
+  const walletSales=sales.filter(s=>s.model==='prepaid').map(s=>buyer && s.childId===id?{orderNo:s.orderNo,due:s.due,received:s.received,refunded:s.refunded,outstanding:s.outstanding,status:s.status}:s);
+  return {tier:link?2:1,links,rules,products,payoutKeys,wallets,walletSales,walletEntries:entries.map(e=>buyer && link?{kind:e.kind,amount:e.amount,orderNo:e.orderNo,reference:e.reference,at:e.at}:e),requests:book.requests.filter(r=>staff || r.parentId===id),
     sales:sales.map(s=>buyer && s.childId===id ? {orderNo:s.orderNo,items:s.items.map(({sku,qty,price,currency})=>({sku,qty,price,currency})),signed:s.signed,eligible:s.eligible,goods:s.goods,fees:s.fees,refundAmount:s.refundAmount} : buyer ? {orderNo:s.orderNo,parentId:s.parentId,childId:s.childId,child:s.child,date:s.date,fxPending:s.fxPending,orderStatus:s.orderStatus,fulfillmentStatus:s.fulfillmentStatus,items:s.items,goods:s.goods,gross:s.gross,reversal:s.reversal,paid:s.paid,net:s.net,available:s.available,status:s.status} : s),
     payouts:book.payouts.filter(p=>u.role==='finance'||u.role==='admin'||buyer && p.parentId===id),refunds};
 }
@@ -131,6 +150,7 @@ function channelOrderPatchAllowed(state,change,u) {
   const lines=state.orders.filter(o=>o.orderNo===change.key);
   if(!Array.isArray(change.after)) return false;
   if(!sale) return change.after.every(line=>{
+    if(line.channelModel || line.channelWalletCharged || line.channelWholesaleCents) return false;
     const customer=state.customers.find(c=>c.name===line.distributor);
     return lines.some(o=>o.distributor===line.distributor) || !customer || (!channelLink(state,customer.id) && !channelWaiting(state,customer));
   });
@@ -140,7 +160,7 @@ function channelOrderPatchAllowed(state,change,u) {
     for(const k of ['recipientName','recipient','address1','address2','city','state','postalCode','country']) allowed.add(k);
   const draft=['待运营审核','审核驳回'].includes(head.orderReviewStatus) && head.paymentStatus==='待付款';
   if(draft) for(const k of ['referenceNo','date']) allowed.add(k);
-  if(draft || (head.cod && head.orderReviewStatus==='已确认' && head.paymentStatus==='待付款' && !head.paymentProofKey && !head.paymentReference))
+  if(sale.model!=='prepaid' && (draft || (head.cod && head.orderReviewStatus==='已确认' && head.paymentStatus==='待付款' && !head.paymentProofKey && !head.paymentReference)))
     for(const k of ['operationFeeSnapshot','warehouseProfitSnapshot','logisticsFeeSnapshot','shipping','paymentDue']) allowed.add(k);
   return lines.every((line,i)=>{
     const next=change.after[i];
@@ -155,6 +175,7 @@ function channelMutate(state,u,b) {
     channelCheck(parent && child && parent.id!==child.id && parent.status==='正常' && child.status==='正常','上下级账号必须不同且可用');
     channelCheck(!channelLink(state,parent.id) && !channelLink(state,child.id) && !book.links.some(l=>l.parentId===child.id),'该关系会形成重复绑定或超过二级',409);
   };
+  if(['topup','parent_receipt','parent_refund'].includes(b.action)) return walletMutate(state,u,b);
   if(b.action==='propose') {
     role('distributor');
     channelCheck(!channelLink(state,actor) && !channelWaiting(state,own),'二级分销商不能发展下级',403);
@@ -197,11 +218,11 @@ function channelMutate(state,u,b) {
     channelCheck(sale,'订单不存在',404);
     const summary=channelSales(state).find(s=>s.orderNo===sale.orderNo);
     channelCheck(summary?.eligible,'订单须已签收并完成收款与代收清算',409);
-    const prior=book.refunds.filter(r=>r.orderNo===sale.orderNo && r.status!=='已驳回');
+    const prior=book.refunds.filter(r=>r.orderNo===sale.orderNo && r.kind!=='cancel' && r.status!=='已驳回');
     // Serialise applications per order so changing a reservation cannot change rounding on a later refund.
     channelCheck(!prior.some(r=>r.status!=='已退款'),'该订单已有退款申请处理中',409);
     const reason=text(b.reason);channelCheck(reason,'请填写退款原因');
-    let amount,reversal=0,qty=0,sku='';
+    let amount,reversal=0,qty=0,sku='',credit;
     if(b.kind==='goods') {
       const item=sale.items.find(i=>i.sku===b.sku);qty=Number(b.qty);sku=b.sku;
       const used=prior.filter(r=>r.kind==='goods' && r.sku===sku).reduce((n,r)=>n+r.qty,0);
@@ -210,6 +231,10 @@ function channelMutate(state,u,b) {
       const lineGoods=summary.items.find(i=>i.sku===sku).goods;
       amount=Math.round(lineGoods*(used+qty)/item.qty)-Math.round(lineGoods*used/item.qty);
       reversal=channelMargin(item,line,used+qty)-channelMargin(item,line,used);
+      if(sale.model==='prepaid'){
+        credit=Math.round(item.wholesale*(used+qty)/item.qty)-Math.round(item.wholesale*used/item.qty);
+        reversal=amount-credit;
+      }
     } else {
       channelCheck(b.kind==='fee','退款类型无效');
       amount=channelCents(Number(b.amount));
@@ -217,7 +242,8 @@ function channelMutate(state,u,b) {
       channelCheck(Number.isSafeInteger(amount) && amount>0 && amount<=summary.fees-prior.filter(r=>r.kind==='fee').reduce((n,r)=>n+r.amount,0),'费用退款超过可退金额');
     }
     channelCheck(amount>0,'本次可退金额为零');
-    book.refunds.push({id:crypto.randomUUID(),orderNo:sale.orderNo,kind:b.kind,qty,sku,amount,reversal,reason,status:'待运营审核',date:now,by:u.username});
+    book.refunds.push({id:crypto.randomUUID(),orderNo:sale.orderNo,kind:b.kind,qty,sku,amount,reversal,reason,status:'待运营审核',date:now,by:u.username,
+      ...(sale.model==='prepaid'?{credit:credit??amount,receiptId:sale.funding.receiptId}:{})});
   } else if(['approve_refund','reject_refund','post_refund'].includes(b.action)) {
     role(b.action==='post_refund'?'finance':'operations');
     const r=book.refunds.find(r=>r.id===b.id);
@@ -232,6 +258,11 @@ function channelMutate(state,u,b) {
     } else {
       if(b.action==='reject_refund') channelCheck(text(b.reason),'请填写驳回原因');
       Object.assign(r,{status:b.action==='reject_refund'?'已驳回':'待财务退款',decision:text(b.reason),reviewedBy:u.username,reviewedAt:now});
+      const sale=prepaidSale(state,r.orderNo);
+      if(sale && b.action==='approve_refund'){
+        walletCredit(state,sale,u,r.credit,r);
+        r.status='待一级退款';
+      }
     }
   } else if(b.action==='payout') {
     role('finance');
@@ -305,6 +336,6 @@ async function channelApi(req,env,u) {
 
 function channelAccounting(state) {
   const result={};
-  for(const s of channelSales(state)) result[s.orderNo]={channelExpense:s.voided?0:s.net/100,afterSaleRefund:s.refundAmount/100};
+  for(const s of channelSales(state)) result[s.orderNo]=s.model==='prepaid'?{channelExpense:0,afterSaleRefund:s.credits/100,received:s.received,reserved:s.reserved}:{channelExpense:s.voided?0:s.net/100,afterSaleRefund:s.refundAmount/100};
   return result;
 }
