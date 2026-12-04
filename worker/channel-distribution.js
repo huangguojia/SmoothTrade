@@ -94,11 +94,13 @@ function channelSales(state) {
       const refunded=posted.reduce((n,r)=>n+r.amount,0);
       const charged=f.chargeId?f.cost:0;
       const outstanding=ref.filter(r=>r.status==='待一级退款').reduce((n,r)=>n+r.amount,0);
-      const margin=f.stage==='charged'&&!voided ? f.due-f.cost : 0;
-      const reversal=ref.filter(r=>r.kind!=='cancel' && r.creditId && r.receiptId===f.receiptId).reduce((n,r)=>n+r.reversal,0);
+      const margin=f.chargeId ? f.due-f.cost : 0;
+      const reversal=ref.filter(r=>r.creditId && r.receiptId===f.receiptId).reduce((n,r)=>n+r.reversal,0);
+      const cancel=ref.find(r=>r.kind==='cancel' && r.creditId && r.receiptId===f.receiptId);
       Object.assign(result,{model:sale.model,stage:f.stage,holdId:f.holdId,due:f.due,received,charged,credits,refunded,outstanding,
+        cancelRefunded:cancel?.status==='已退款'?cancel.amount:0,
         reserved:f.stage==='held'?f.cost:0,cost:f.cost,fees:f.fees,refundAmount:refunded,gross:margin,reversal,net:margin-reversal,available:0,
-        status:outstanding?'待一级退款':voided?'已取消':f.stage==='released'?'已解冻':f.stage==='held'?(f.receiptId||!f.due?'待审核扣款':'待一级确认收款'):held?'退款审核中':posted.some(r=>r.kind!=='cancel')?'退款已登记':'已扣款'});
+        status:outstanding?'待一级退款':voided?'已取消':h.cancellationStatus==='待运营审核'?'取消待审核':f.stage==='released'?'已解冻':f.stage==='held'?(f.receiptId||!f.due?'待审核扣款':'待一级确认收款'):held?'退款审核中':posted.some(r=>r.kind!=='cancel')?'退款已登记':'已扣款'});
     }
     sales.push(result);
   }
@@ -141,7 +143,8 @@ async function channelView(state,u) {
   const wallets=(u.role==='finance'||buyer&&!link)?walletParents.map(parentId=>({parentId,name:channelCustomer(state,parentId)?.name,...walletTotals(events.filter(e=>e.parentId===parentId))})):[];
   const entries=events.filter(e=>u.role==='finance'||buyer && (e.parentId===id || myOrders.has(e.orderNo) && ['receipt','repay'].includes(e.kind)));
   const walletSales=sales.filter(s=>s.model==='prepaid').map(s=>buyer && s.childId===id?{orderNo:s.orderNo,due:s.due,received:s.received,refunded:s.refunded,outstanding:s.outstanding,status:s.status}:s);
-  return {tier:link?2:1,links,rules,products,payoutKeys,wallets,walletSales,walletEntries:entries.map(e=>buyer && link?{kind:e.kind,amount:e.amount,orderNo:e.orderNo,reference:e.reference,at:e.at}:e),requests:book.requests.filter(r=>staff || r.parentId===id),
+  const walletEntries=buyer && link?entries.map(e=>({kind:e.kind,amount:e.amount,orderNo:e.orderNo,reference:e.reference,at:e.at})):walletFundingTrace(entries);
+  return {tier:link?2:1,links,rules,products,payoutKeys,wallets,walletSales,walletEntries,requests:book.requests.filter(r=>staff || r.parentId===id),
     sales:sales.map(s=>buyer && s.childId===id ? {orderNo:s.orderNo,items:s.items.map(({sku,qty,price,currency})=>({sku,qty,price,currency})),signed:s.signed,eligible:s.eligible,goods:s.goods,fees:s.fees,refundAmount:s.refundAmount} : buyer ? {orderNo:s.orderNo,parentId:s.parentId,childId:s.childId,child:s.child,date:s.date,fxPending:s.fxPending,orderStatus:s.orderStatus,fulfillmentStatus:s.fulfillmentStatus,items:s.items,goods:s.goods,gross:s.gross,reversal:s.reversal,paid:s.paid,net:s.net,available:s.available,status:s.status} : s),
     payouts:book.payouts.filter(p=>u.role==='finance'||u.role==='admin'||buyer && p.parentId===id),refunds};
 }
@@ -336,6 +339,7 @@ async function channelApi(req,env,u) {
 
 function channelAccounting(state) {
   const result={};
-  for(const s of channelSales(state)) result[s.orderNo]=s.model==='prepaid'?{channelExpense:0,afterSaleRefund:s.credits/100,received:s.received,reserved:s.reserved}:{channelExpense:s.voided?0:s.net/100,afterSaleRefund:s.refundAmount/100};
+  for(const s of channelSales(state)) result[s.orderNo]=s.model==='prepaid'?{channelExpense:0,afterSaleRefund:s.credits/100,received:s.received,reserved:s.reserved,
+    due:s.due,charged:s.charged,credited:s.credits,cancelRefunded:s.cancelRefunded,outstanding:s.outstanding}:{channelExpense:s.voided?0:s.net/100,afterSaleRefund:s.refundAmount/100};
   return result;
 }

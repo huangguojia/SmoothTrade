@@ -15,6 +15,35 @@ function walletTotals(entries) {
   }
   return {available,frozen,balance:available+frozen};
 }
+// Attribute fungible wallet funds in journal order. A release restores the original lots;
+// a refund after a charge is a new credit, available from the time the credit was posted.
+function walletFundingTrace(entries) {
+  const rows=entries.map(e=>({...e})), byId=new Map(rows.map(e=>[e.id,e])), accounts=new Map();
+  for (const entry of rows) {
+    if(!accounts.has(entry.parentId)) accounts.set(entry.parentId,new Map());
+    const balances=accounts.get(entry.parentId);
+    if(entry.kind==='topup' || entry.kind==='credit') balances.set(entry.id,entry.amount);
+    if(entry.kind==='hold'){
+      let needed=entry.amount;
+      entry.fundingSources=[];
+      for(const [id,left] of balances){
+        if(!needed)break;
+        const amount=Math.min(needed,left);
+        if(!amount)continue;
+        entry.fundingSources.push({id,amount});
+        (byId.get(id).fundingUses??=[]).push({id:entry.id,amount});
+        balances.set(id,left-amount);
+        needed-=amount;
+      }
+      if(needed)entry.untracedAmount=needed;
+    }
+    if(entry.kind==='release'){
+      const hold=byId.get(entry.sourceId);
+      if(hold?.parentId===entry.parentId) for(const {id,amount} of hold.fundingSources||[]) balances.set(id,balances.get(id)+amount);
+    }
+  }
+  return rows;
+}
 function walletEntry(state,u,kind,amount,fields) {
   channelCheck(Number.isSafeInteger(amount) && amount>=0,'预存款金额无效');
   const e={id:crypto.randomUUID(),kind,amount,...fields,at:new Date().toISOString(),by:u.username};

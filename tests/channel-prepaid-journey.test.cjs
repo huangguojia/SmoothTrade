@@ -122,8 +122,52 @@ async function journey(origin,password,root){
   assert.deepEqual([fin.receivable,fin.settled,fin.cashReceived,fin.productCost,fin.afterSaleRefund,fin.channelExpense],[33,33,0,23,10,0]);
   assert.deepEqual((await view(finance)).payouts.map(p=>[p.amount,p.allocations]),[[600,[{orderNo:old,amount:600}]]]);
   await funds(1000,0);
-  // Resubmit the rejected order, then reject after A already collected; keep both retail receipts traceable.
+  // Round two uses the first order's wallet refund and a real second top-up.
+  const secondDraft=create('新单-发货前取消');
+  await intake(secondDraft,409);
   await post(finance,'topup',{parentId,...bank('DEP-23',23)});
+  await funds(3300,0);
+  const [second]=(await intake(secondDraft)).orderNos;
+  assert.deepEqual((await intake(secondDraft)).orderNos,[second]);await funds(0,3300);
+  await post(a,'parent_receipt',{orderNo:second,holdId:await holdId(second),...bank('BUY2-39',39)});
+  await action(ops,second,'review_order',review);
+  await funds(0,0);
+  await action(b,second,'request_cancel',{reason:'发货前取消第二单'});
+  for(const v of vendors) {
+    const task=(await v.api('supplier-tasks')).tasks.find(t=>t.order_no===second);
+    assert(task.blocked);
+    await v.api('supplier-tasks/'+task.id+'/action',{action:'ship',version:task.version,carrier:'UPS',trackingNo:'SHOULD-NOT-SHIP'},409);
+  }
+  await action(ops,second,'decide_cancel',{approved:true,note:'两家均未发货'});
+  await action(ops,second,'decide_cancel',{approved:true},409);
+  await funds(3300,0);
+  const cancel2=(await view(a)).refunds.find(r=>r.orderNo===second);
+  for(const api of [a,b,finance]){
+    const s=(await view(api)).walletSales.find(s=>s.orderNo===second);
+    assert.deepEqual([s.refunded,s.outstanding,s.status],[0,3900,'待一级退款']);
+    if(api!==b)assert.deepEqual([s.charged,s.credits,s.gross,s.reversal,s.net],[3300,3300,600,600,0]);
+  }
+  const secondRepay={action:'parent_refund',id:cancel2.id,requestId:randomUUID(),...bank('RET2-39',39)};
+  await Promise.all([a('channels',secondRepay),a('channels',secondRepay)]);
+  await post(a,'parent_refund',{id:cancel2.id,...bank('REPEAT2',39)},409);
+  for(const api of [a,b,finance]){
+    const data=await view(api);
+    const pair=[no,second].map(n=>data.walletSales.find(s=>s.orderNo===n));
+    assert.deepEqual(pair.map(s=>[s.received,s.refunded,s.outstanding]),[[3900,1200,0],[3900,3900,0]]);
+    const transfers=data.walletEntries.filter(e=>[no,second].includes(e.orderNo) && ['receipt','repay'].includes(e.kind));
+    assert.deepEqual(transfers.map(e=>[e.orderNo,e.reference,e.amount]),[[no,'BUY-39',3900],[no,'RET-12',1200],[second,'BUY2-39',3900],[second,'RET2-39',3900]]);
+    if(api===b){assert(!transfers.some(e=>e.fundingSources || e.fundingUses));continue;}
+    assert.deepEqual(pair.map(s=>[s.charged-s.credits,s.gross,s.reversal,s.net]),[[2300,600,200,400],[0,600,600,0]]);
+    const orderLedger=data.walletEntries.filter(e=>e.orderNo===second);
+    assert.deepEqual(orderLedger.map(e=>[e.kind,e.amount]),[['hold',3300],['receipt',3900],['charge',3300],['credit',3300],['repay',3900]]);
+    const [hold,receipt,charge,credit,repay]=orderLedger;
+    assert.deepEqual([charge.sourceId,credit.sourceId,repay.sourceId],[hold.id,charge.id,receipt.id]);
+    const sourceIds=[data.walletEntries.find(e=>e.orderNo===no && e.kind==='credit').id,data.walletEntries.find(e=>e.reference==='DEP-23').id];
+    assert.deepEqual(hold.fundingSources,sourceIds.map((id,i)=>({id,amount:[1000,2300][i]})));
+    for(const [i,id] of sourceIds.entries())assert.deepEqual(data.walletEntries.find(e=>e.id===id).fundingUses,[{id:hold.id,amount:[1000,2300][i]}]);
+  }
+  await funds(3300,0);
+  // Resubmit the rejected order, then reject after A already collected; keep both retail receipts traceable.
   await action(b,rejected,'update_rejected',draft);
   await post(a,'parent_receipt',{orderNo:rejected,holdId:staleHold,...bank('STALE-39',39)},409);
   await post(a,'parent_receipt',{orderNo:rejected,holdId:await holdId(rejected),...bank('REJECT-39',39)});

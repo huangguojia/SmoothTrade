@@ -3,14 +3,14 @@ const {chromium}=require('playwright');
 const {runLocalSite}=require('../helpers/local-site.cjs');
 const {setup}=require('../channel-prepaid-journey.test.cjs');
 const {go,write,readRow}=require('./workspace-helpers.cjs');
+const {cancelSecondOrder}=require('./channel-prepaid-cancellation.cjs');
 
-async function accept(origin,password){
-  const {child,vendors}=await setup(origin,password);
+async function accept(origin,password,{child,vendors},{childPassword=password,checkRejection=true}={}){
   const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
   const errors=[];
   async function login(username){
     const p=await browser.newPage({locale:'zh-CN',viewport:{width:1440,height:1000}});
-    assert((await p.request.post(origin+'/api/login',{data:{username,password}})).ok());
+    assert((await p.request.post(origin+'/api/login',{data:{username,password:username===child.account?childPassword:password}})).ok());
     p.on('pageerror',e=>errors.push(e.message));p.on('dialog',d=>d.accept());
     await p.goto(origin);p.setDefaultTimeout(9000);return p;
   }
@@ -55,10 +55,12 @@ async function accept(origin,password){
     await purchase('钱包余额不足',true);
     await go(finance,'渠道收益结算');
     await submit(finance,'topup',{amount:33,reference:'UI-DEP-33',voucher:'DEP'});
-    const rejected=await purchase('驳回解冻');
-    await checkFunds(a,'渠道收益',['$0.00','$33.00','$33.00']);
-    await review(rejected,false);
-    await checkFunds(finance,'渠道收益结算',['$33.00','$0.00','$33.00']);
+    if(checkRejection){
+      const rejected=await purchase('驳回解冻');
+      await checkFunds(a,'渠道收益',['$0.00','$33.00','$33.00']);
+      await review(rejected,false);
+      await checkFunds(finance,'渠道收益结算',['$33.00','$0.00','$33.00']);
+    }
     const no=await purchase('预存款-39');
     await go(a,'渠道收益');await submit(a,'parent_receipt',{amount:39,reference:'UI-BUY-39',voucher:'BUY'});
     await review(no,true);
@@ -89,8 +91,10 @@ async function accept(origin,password){
     }
     await go(b,'采购付款');const payment=await readRow(panel(b,'付款记录'),no);
     assert.deepEqual([payment['应付金额'],payment['实付金额'],payment['付款方式']],['$39.00','$39.00','向一级付款']);
+    await cancelSecondOrder({a,b,finance,ops,s1,s2,panel,submit,purchase,review,checkFunds},no);
     assert.deepEqual(errors,[]);
     console.log('PASS Chromium prepaid USD 39 across A, B, operations, finance and two suppliers; freeze, reject, charge, ship and separate refunds.');
   }finally{await browser.close();}
 }
-runLocalSite(accept).catch(e=>{console.error(e);process.exitCode=1;});
+module.exports={accept};
+if(require.main===module)runLocalSite(async(origin,password)=>accept(origin,password,await setup(origin,password))).catch(e=>{console.error(e);process.exitCode=1;});

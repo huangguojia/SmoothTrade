@@ -3170,7 +3170,7 @@ function openCancelRequest(orderNo) {
   showDrawer(
     "CANCEL REQUEST",
     `申请取消订单 · ${esc(orderNo)}`,
-    `<div class="validation-alert">运营审核期间暂停发货。批准取消后，按核实的收款计算现金退款，退回原单抵扣余额并恢复相应授信额度。</div><div class="drawer-section"><label>取消原因（必填）<textarea id="cancel-request-reason" placeholder="请说明取消原因，便于运营审核"></textarea></label></div><div class="drawer-actions one"><button class="reject" data-submit-cancel-request="${esc(orderNo)}">提交取消申请</button></div>`,
+    `<div class="validation-alert">${o.channelModel==='prepaid'?'运营审核期间暂停发货。取消获批后，由一级分销商按本单实收货款退款。':'运营审核期间暂停发货。批准取消后，按核实的收款计算现金退款，退回原单抵扣余额并恢复相应授信额度。'}</div>${o.channelModel==='prepaid'?prepaidCancellationRows(o,true):''}<div class="drawer-section"><label>取消原因（必填）<textarea id="cancel-request-reason" placeholder="请说明取消原因，便于运营审核"></textarea></label></div><div class="drawer-actions one"><button class="reject" data-submit-cancel-request="${esc(orderNo)}">提交取消申请</button></div>`,
   );
 }
 async function submitCancelRequest(orderNo) {
@@ -3189,10 +3189,11 @@ function openCancelReview(orderNo) {
   const plan = FinancialReporting.cancellationPlan(db.orders,o);
   const pendingProof=o.paymentStatus==="审核中";
   const blocked=pendingProof || plan.unresolved>0 || roundMoney(plan.cash+plan.creditRefund-plan.appliedOut-plan.priorRefund)<0;
+  const amounts=o.channelModel==='prepaid'?prepaidCancellationRows(o,true):cancellationFundingRows(plan)+`<div class="formula-total"><span>取消应退现金</span><strong>${money(plan.refund)}</strong></div>`;
   showDrawer(
     "CANCEL REVIEW",
     `审核取消申请 · ${esc(orderNo)}`,
-    `<div class="drawer-section"><div class="detail-row"><span>分销商</span><strong>${esc(o.distributor)}</strong></div><div class="detail-row"><span>申请原因</span><strong>${esc(o.cancellationReason || "—")}</strong></div><div class="detail-row"><span>当前付款状态</span><strong>${esc(o.paymentStatus || "—")}</strong></div>${cancellationFundingRows(plan)}${blocked ? `<p class="validation-alert">${pendingProof ? "请先核实或驳回已提交的收款凭证，再批准取消" : "资金记录待核对"}</p>` : ""}<div class="formula-total"><span>取消应退现金</span><strong>${money(plan.refund)}</strong></div><label>运营审核说明<textarea id="cancel-review-note" placeholder="驳回时必须填写原因"></textarea></label></div><div class="drawer-actions">${pendingProof ? `<button class="secondary-button" data-cancel-proof-review="${esc(orderNo)}">核对收款凭证</button>` : ""}<button class="reject" data-decide-cancel="${esc(orderNo)}" data-cancel-decision="reject">驳回申请</button><button class="approve" data-decide-cancel="${esc(orderNo)}" data-cancel-decision="approve" ${blocked ? "disabled" : ""}>批准取消</button></div>`,
+    `<div class="drawer-section"><div class="detail-row"><span>分销商</span><strong>${esc(o.distributor)}</strong></div><div class="detail-row"><span>申请原因</span><strong>${esc(o.cancellationReason || "—")}</strong></div><div class="detail-row"><span>当前付款状态</span><strong>${esc(o.paymentStatus || "—")}</strong></div>${amounts}${blocked ? `<p class="validation-alert">${pendingProof ? "请先核实或驳回已提交的收款凭证，再批准取消" : "资金记录待核对"}</p>` : ""}<label>运营审核说明<textarea id="cancel-review-note" placeholder="驳回时必须填写原因"></textarea></label></div><div class="drawer-actions">${pendingProof ? `<button class="secondary-button" data-cancel-proof-review="${esc(orderNo)}">核对收款凭证</button>` : ""}<button class="reject" data-decide-cancel="${esc(orderNo)}" data-cancel-decision="reject">驳回申请</button><button class="approve" data-decide-cancel="${esc(orderNo)}" data-cancel-decision="approve" ${blocked ? "disabled" : ""}>批准取消</button></div>`,
   );
 }
 async function decideCancel(orderNo, approved) {
@@ -7016,7 +7017,16 @@ function refundNotePreview(o) {
   const note=String(o.refundNote);
   return `<small class="refund-note-preview"><span>返款说明</span>：<span data-i18n-raw>${esc(note.length > 70 ? note.slice(0,70)+"…" : note)}</span></small><button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看返款说明</button>`;
 }
+function prepaidCancellationRows(o,preview) {
+  const staff=db.channelAccounting?.[o.orderNo];
+  const row=(label,amount)=>`<div class="detail-row"><span>${label}</span><strong>${money(amount)}</strong></div>`;
+  let html=staff?row(preview?'平台将退回一级预存款':'平台已退回一级预存款',(preview?staff.charged:staff.credited)/100):'';
+  if(preview)return html+row('一级应退给二级',staff?staff.due/100:o.parentReceived);
+  html+=row('一级已退给二级',staff?staff.cancelRefunded/100:o.parentRefunded);
+  return html+row('一级待退给二级',staff?staff.outstanding/100:o.parentRefundDue);
+}
 function cancellationRefundDetail(o,context,statementIssues=[],pendingReview=false) {
+  if(o.channelModel==='prepaid')return o.cancellationStatus==='已驳回'?'':prepaidCancellationRows(o,o.cancellationStatus==='待运营审核');
   if (o.cancellationRefundAmount == null) return '';
   const paid=Number(o.cancellationRefundedAmount || 0), total=Number(o.cancellationRefundAmount);
   const ledger=FinancialReporting.cancellationLedger(o,context), transfers=FinancialReporting.cancellationTransfers(o);
