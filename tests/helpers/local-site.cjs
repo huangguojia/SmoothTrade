@@ -60,7 +60,7 @@ function proof(name, requestId) {
   return data;
 }
 
-async function runLocalSite(trade) {
+async function runLocalSite(trade, {serverPreload} = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'profitflow-local-site-'));
   let server, stopped;
   try {
@@ -69,7 +69,8 @@ async function runLocalSite(trade) {
     }
     execFileSync(process.execPath, ['scripts/build.mjs'], {cwd:root, windowsHide:true});
     const password = 'Test!' + randomUUID() + '9';
-    server = spawn(process.execPath, ['--no-warnings','scripts/prod-server.mjs'], {cwd:root, windowsHide:true, stdio:['ignore','pipe','pipe'],
+    const args = serverPreload ? ['--require',serverPreload] : [];
+    server = spawn(process.execPath, [...args,'--no-warnings','scripts/prod-server.mjs'], {cwd:root, windowsHide:true, stdio:['ignore','pipe','pipe'],
       env:{...process.env, PF_HOST:'127.0.0.1', PF_PORT:'0', PF_DATA_DIR:path.join(root,'db'), PF_SEED_DIR:path.join(root,'empty'), PF_SEED:'1', PF_ADMIN_PASSWORD:password},
     });
     stopped = once(server, 'close');

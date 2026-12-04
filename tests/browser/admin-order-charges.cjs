@@ -24,6 +24,9 @@ async function verify(origin,password){
     await admin.locator('#category-logistics').fill('11');
     await admin.locator('#category-fee-reason').fill('新订单费率');
     await write(admin,admin.getByRole('button',{name:'保存分销商订单收费'}),'/category-fees');
+    await go(admin,'分销商订单收费');
+    await admin.locator('[data-edit-category-fees="乙类"]').click();
+    assert.equal(await admin.locator('#category-logistics').inputValue(),'11');
     await go(admin,'供应商管理');
     await admin.getByRole('button',{name:'供应商履约运费',exact:true}).click();
     await admin.locator('#shipping-rule-account').selectOption({label:'平台库存商'});
@@ -32,9 +35,23 @@ async function verify(origin,password){
     check('自营供应商履约运费',[await rate.locator('input').inputValue(),await rate.locator('select').inputValue()],['4','USD']);
     await rate.locator('input').fill('6');
     await write(admin,rate.getByRole('button'),'/suppliers/shipping-rates');
+    await go(admin,'供应商管理');
+    await admin.locator('[data-shipping-rules]').click();
+    await admin.locator('#shipping-rule-account').selectOption({label:'平台库存商'});
+    assert.equal(Number(await rate.locator('input').inputValue()),6);
     await admin.locator('#shipping-rule-account').selectOption({label:'外部库存商'});
     const other=admin.locator('[data-shipping-origin="国外发货"]');
     check('外部供应商履约运费',[await other.locator('input').inputValue(),await other.locator('select').inputValue()],['3','USD']);
+    await go(admin,'供应商管理');
+    await admin.locator('[data-settlement-terms]').click();
+    const terms = admin.locator('.settlement-term-card').filter({hasText:'外部库存商'});
+    await terms.locator('[data-term-mode]').selectOption('monthly');
+    await terms.locator('[data-term-payment-day]').fill('15');
+    await write(admin,terms.locator('[data-term-save]'),'/supplier-settlements/terms');
+    await go(admin,'供应商管理');
+    await admin.locator('[data-settlement-terms]').click();
+    assert.equal(await terms.locator('[data-term-mode]').inputValue(),'monthly');
+    assert.equal(await terms.locator('[data-term-payment-day]').inputValue(),'15');
 
     const buyer=await workspace('distributor','我的订单');
     await buyer.locator('[data-order-detail="'+orderNo+'"]').click();

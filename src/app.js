@@ -691,6 +691,8 @@ async function persistState() {
   serverVersion=data.version;saveConflict=false;byId('save-conflict-banner')?.remove();
   const categoryChange=body.changes?.find(change=>change.field==='categories');
   if(categoryChange) renderSavedCategoryCatalog(categoryChange);
+  if(body.changes?.some(c=>c.field==='assignedCategories') && currentRole==='admin' &&
+    body.auditLogs?.some(entry=>entry.action==='修改运营品类权限')) toast("运营品类权限已更新");
   const collectionChange=body.changes?.find(change=>change.field==='collectionMethodConfig');
   if(collectionChange) renderSavedCollectionMethod(collectionChange.after);
   return true;
@@ -733,7 +735,8 @@ async function persistOrderAction(orderNo, action, payload = {}) {
 }
 let pendingImportRequest=null;
 async function persistOrderCollectionAction(action, payload) {
-  if(action==='import'){const fingerprint=JSON.stringify(payload.lines);if(pendingImportRequest?.fingerprint!==fingerprint)pendingImportRequest={fingerprint,id:crypto.randomUUID()};payload={...payload,requestId:pendingImportRequest.id};}
+  const importing = action==='import' || action==='operations_import';
+  if(importing){const fingerprint=JSON.stringify([action,sessionUser.username,payload.lines]);if(pendingImportRequest?.fingerprint!==fingerprint)pendingImportRequest={fingerprint,id:crypto.randomUUID()};payload={...payload,requestId:pendingImportRequest.id};}
   if (syncing) return (toast("数据正在同步，请稍候"), null);
   syncing = true;
   try {
@@ -754,7 +757,7 @@ async function persistOrderCollectionAction(action, payload) {
     db = data.state;stateSaveBase=structuredClone(data.state);
     PFLocale.setUser(sessionUser?.username, db);
     serverVersion = data.version;
-    if(action==='import')pendingImportRequest=null;
+    if(importing)pendingImportRequest=null;
     return data;
   } catch (err) {
     toast(err.message || "订单提交失败，请重试");
@@ -913,18 +916,6 @@ function orderGroups(lines = customerOrders()) {
     map.get(o.orderNo).push(o);
   });
   return [...map.values()];
-}
-function generateOrderNo(date) {
-  const prefix = `SO-${String(date || "2026-09-23")
-      .replaceAll("-", "")
-      .slice(2)}-`,
-    used = new Set(db.orders.map((o) => o.orderNo));
-  let id;
-  do {
-    db.orderSequence = Number(db.orderSequence || 0) + 1;
-    id = prefix + String(db.orderSequence).padStart(4, "0");
-  } while (used.has(id));
-  return id;
 }
 function nextPurchaseBatch(date) {
   const prefix = `PO-${String(date).replaceAll("-", "")}-`,
@@ -2096,8 +2087,9 @@ async function saveOperationsOrderEdit(orderNo) {
   )
     changes.push("订单费用");
   if (!changes.length) return toast("没有需要保存的修改");
-  const old = lines.map((x) => ({ ...x }));
-  lines.forEach((x, i) => {
+  const before = stateSaveBase.orders.filter(x => x.orderNo === orderNo);
+  const edited = structuredClone(before);
+  edited.forEach((x, i) => {
     for (const key of keys) x[key] = values[key];
     if (rights.fees) {
       x.operationFeeSnapshot = i === 0 ? values.operation : 0;
@@ -2122,12 +2114,16 @@ async function saveOperationsOrderEdit(orderNo) {
             : 0;
     }
   });
-  logAction(
-    "运营修改订单",
-    orderNo,
-    `修改字段：${changes.join("、")}；原因：${reason}`,
-  );
-  if (!(await persistState())) return;
+  if (syncing || saveConflict) return toast("请先完成当前保存后重试");
+  syncing = true;
+  try {
+    const response = await fetch('/api/state/changes',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({changes:[{field:'orders',key:orderNo,before,after:edited}],
+        auditLogs:[{time:nowStamp(),user:sessionUser.username,action:'运营修改订单',orderNo,detail:`修改字段：${changes.join('、')}；原因：${reason}`}]})});
+    const result = await response.json();
+    if (!response.ok) throw Error(result.errors?.[0] || result.error || '订单修改失败');
+    db = result.state; stateSaveBase = structuredClone(db); serverVersion = result.version;
+  } catch (error) {toast(error.message);return;} finally {syncing=false;}
   closeDrawer();
   toast("订单修改已保存并记录原因");
   renderRole("operations", 6);
@@ -2291,7 +2287,7 @@ function operationsOrdersTable(groups) {
                                 ? `<button class="action-button" data-refund="${esc(o.orderNo)}">办理返款</button>`
                                 : "";
       return [
-        `<strong>${esc(o.orderNo)}</strong><small>${orderDateCell(o)}</small>`,
+        `<strong>${esc(o.orderNo)}</strong>${o.referenceNo ? `<small><span>分销商订单号</span> · <span data-i18n-raw>${esc(o.referenceNo)}</span></small>` : ""}<small>${orderDateCell(o)}</small>`,
         `<strong>${esc(o.distributor)}</strong>${db.channelParents?.[o.orderNo]?`<small>所属一级 · ${esc(db.channelParents[o.orderNo])}</small>`:''}<small>${esc(o.recipientName || "—")}</small>${o.cod ? status("代收", "blue") : status("非代收", "green")}`,
         orderSkuPreview(g),
         fees,
@@ -4143,9 +4139,11 @@ function adminMatrixPage() {
   );
   return `${adminHeader("角色权限矩阵", "所有供应商使用相同功能，货盘、库存、履约和结算按供应商归属。")}${panel("功能权限", "管理员负责配置和监督，不直接代办运营或财务审批。", table(["功能", "分销商", "运营", "财务", "管理员", "供应商"], rows))}`;
 }
+function visibleAdminAuditLogs() {
+  return db.auditLogs.filter(x=>inPeriod((x.time || "").slice(0, 10)));
+}
 function adminAuditPage() {
-  const rows = db.auditLogs
-    .filter((x) => inPeriod((x.time || "").slice(0, 10)))
+  const rows = visibleAdminAuditLogs()
     .map((x) => [x.time, x.user, x.action, x.orderNo || "—", x.detail || "—"]);
   return `${adminHeader("全局审计日志", "查看关键业务动作与管理员配置变更。", `${dateControls()}<button class="primary-button" data-export-admin-audit="1">⇩ 导出日志</button>`)}${panel("关键操作记录", `${rows.length} 条记录`, table(["时间", "操作人/角色", "动作", "订单/对象", "详情"], rows))}`;
 }
@@ -4198,25 +4196,34 @@ function openAdminPriceEditor(sku) {
     `<div class="drawer-section"><div class="detail-row"><span>商品</span><strong>${esc(s.name)}</strong></div><div class="detail-row"><span>当前成本</span><strong>${money(rule.cost, s.currency)}</strong></div><div class="detail-row"><span>当前价格来源</span><strong>${esc(rule.source)}</strong></div><div class="detail-row"><span>当前生效价</span><strong>${money(rule.price, s.currency)}</strong></div></div><label>SKU 专属覆盖价（${esc(s.currency)}）<input id="admin-special-price" type="number" min="0" step="0.01" value="${override ?? rule.price}"></label><label>修改原因<textarea id="admin-price-reason" placeholder="必填，例如：该 SKU 的协议价格"></textarea></label><label class="check-row"><input id="admin-remove-price" type="checkbox"><span>移除覆盖价，重新使用品类成本加价价或默认分销价</span></label><div class="drawer-actions one"><button class="approve" data-save-admin-price="${esc(sku)}">保存并生效</button></div>`,
   );
 }
-function saveAdminPrice(sku) {
+async function submitAdminCustomerSetting(button, customer, setting, body, message) {
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    const res = await fetch('/api/customers/'+encodeURIComponent(customer.id)+'/'+setting,{
+      method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body),
+    });
+    const result = await res.json();
+    if (!res.ok) throw Error(result.error || '保存失败');
+    stateSaveBase = structuredClone(result.state);
+    db = result.state;
+    serverVersion = result.version;
+    if (button.isConnected && button.closest('#action-drawer.show')) closeDrawer();
+    renderRole(currentRole,currentPage);
+    toast(message);
+  } catch (error) { toast(error.message); }
+  finally { button.disabled = false; }
+}
+function saveAdminPrice(sku, button) {
   const c = db.customers.find((x) => x.name === currentAdminDistributor),
     reason = byId("admin-price-reason").value.trim(),
     remove = byId("admin-remove-price").checked,
     price = Number(byId("admin-special-price").value);
   if (!reason) return toast("请填写价格修改原因");
-  if (!remove && price <= 0) return toast("专属价格必须大于 0");
-  db.priceOverrides[c.name] = db.priceOverrides[c.name] || {};
-  if (remove) delete db.priceOverrides[c.name][sku];
-  else db.priceOverrides[c.name][sku] = price;
-  logAction(
-    remove ? "移除专属价格" : "修改专属价格",
-    `${c.name}/${sku}`,
-    `${reason}；生效价 ${money(effectivePrice(c.name, sku))}`,
-  );
-  save();
-  closeDrawer();
-  toast("专属价格已更新，并联动分销商下单");
-  renderRole("admin", 3);
+  if (!remove && (!Number.isFinite(price) || price <= 0)) return toast("专属价格必须大于 0");
+  return submitAdminCustomerSetting(button,c,'pricing',{
+    kind:'sku',key:sku,expected:db.priceOverrides?.[c.name]?.[sku] ?? null,value:remove ? null : price,reason,
+  },'专属价格已更新，并联动分销商下单');
 }
 function openCategoryMarkupEditor(category) {
   const c = db.customers.find((x) => x.name === currentAdminDistributor),
@@ -4239,26 +4246,17 @@ function openCategoryMarkupEditor(category) {
     `<div class="drawer-section"><p class="drawer-help">品类规则以 SKU 的移动平均完整到岸成本为基准。SKU 覆盖价仍具有最高优先级。</p>${examples}</div><label>成本加价比例 (%)<input id="admin-category-markup" type="number" min="0" step="0.01" value="${current ?? 20}"></label><label>修改原因<textarea id="admin-markup-reason" placeholder="必填，例如：Vape 品类统一加价 25%"></textarea></label><label class="check-row"><input id="admin-remove-markup" type="checkbox"><span>移除该品类规则，未设覆盖价的 SKU 恢复默认分销价</span></label><div class="drawer-actions one"><button class="approve" data-save-category-markup="${esc(category)}">保存品类规则</button></div>`,
   );
 }
-function saveCategoryMarkup(category) {
+function saveCategoryMarkup(category, button) {
   const c = db.customers.find((x) => x.name === currentAdminDistributor),
     rate = Number(byId("admin-category-markup").value),
     reason = byId("admin-markup-reason").value.trim(),
     remove = byId("admin-remove-markup").checked;
   if (!reason) return toast("请填写修改原因");
-  if (!remove && (rate < 0 || rate > 1000))
+  if (!remove && (!byId("admin-category-markup").value.trim() || !Number.isFinite(rate) || rate < 0 || rate > 1000))
     return toast("成本加价比例需在 0% 至 1000% 之间");
-  db.categoryMarkups[c.name] = db.categoryMarkups[c.name] || {};
-  if (remove) delete db.categoryMarkups[c.name][category];
-  else db.categoryMarkups[c.name][category] = rate;
-  logAction(
-    remove ? "移除品类成本加价" : "修改品类成本加价",
-    `${c.name}/${category}`,
-    `${reason}；${remove ? "恢复默认分销价" : rate + "%"}`,
-  );
-  save();
-  closeDrawer();
-  toast("品类价格规则已更新，并联动新订单");
-  renderRole("admin", 3);
+  return submitAdminCustomerSetting(button,c,'pricing',{
+    kind:'category',key:category,expected:db.categoryMarkups?.[c.name]?.[category] ?? null,value:remove ? null : rate,reason,
+  },'品类价格规则已更新，并联动新订单');
 }
 function openAdminFeeEditor(name) {
   const v = collectionMethods[name];
@@ -4380,7 +4378,7 @@ async function saveCodAccess(id) {
 function exportAdminAudit() {
   const rows = [
     ["时间", "操作人/角色", "动作", "订单/对象", "详情"],
-    ...db.auditLogs.map((x) => [
+    ...visibleAdminAuditLogs().map((x) => [
       x.time,
       x.user,
       x.action,
@@ -4900,7 +4898,7 @@ async function importFile(type, file) {
     });
   }
   if (!rows.length) throw Error("未识别到有效数据，请使用系统模板");
-  if (type === "distorder") {
+  if (sourceType === "order") {
     rows.forEach((r) => {
       r.importGroup = String(r.importGroup || "").trim();
       r.referenceNo = String(r.referenceNo || "").trim();
@@ -4922,19 +4920,24 @@ async function importFile(type, file) {
       ])
         r[key] = String(r[key] ?? "").trim();
     });
-    const result = await persistOrderCollectionAction("import", {
+    const operations = type === 'order';
+    const result = await persistOrderCollectionAction(operations ? 'operations_import' : 'import', {
       lines: rows,
     });
     if (!result) return;
     applyPreset("all");
-    distOrderFlow = "all";
-    distOrderType = "all";
-    distOrderSearch = "";
-    currentPage = 3;
+    if (operations) {
+      opsOrderFlow = opsOrderType = "all";
+      opsOrderSearch = "";
+      currentCustomer = currentCategory = "ALL";
+    } else {
+      distOrderFlow = distOrderType = "all";
+      distOrderSearch = "";
+    }
     toast(
       `导入完成：系统生成 ${result.orderNos.length} 个订单号，新增 ${result.lineCount} 条 SKU 明细`,
     );
-    renderRole("distributor", 3);
+    renderRole(operations ? "operations" : "distributor", operations ? 6 : 3);
     return;
   }
   if (type === "purchase") {
@@ -5081,323 +5084,7 @@ async function importFile(type, file) {
     }
     return savePurchaseReceipt(rows, sequence);
   }
-  if (sourceType === "order") {
-    const groups = new Map(),
-      heads = new Map(),
-      lineKeys = new Set(),
-      references = new Map();
-    for (const r of rows) {
-      r.importGroup = String(r.importGroup || "").trim();
-      r.referenceNo = String(r.referenceNo || "").trim();
-      r.sku = String(r.sku || "")
-        .trim()
-        .toUpperCase();
-      r.date = normalizeOrderDate(r.date);
-      for (const key of [
-        "recipientName",
-        "address1",
-        "address2",
-        "city",
-        "state",
-        "postalCode",
-        "country",
-        "cod",
-        "collectionMethod",
-        "collectionAmount",
-      ])
-        r[key] = String(r[key] ?? "").trim();
-      if (r.collectionMethod)
-        r.collectionMethod = canonicalCollectionMethod(r.collectionMethod);
-      const codValue = String(r.cod || "否").toLowerCase();
-      if (
-        !["是", "否", "true", "false", "yes", "no", "1", "0"].includes(codValue)
-      )
-        throw Error(`导入订单标识 ${r.importGroup} 的“是否代收”只能填写是或否`);
-      if (["是", "true", "yes", "1"].includes(codValue) && !r.collectionMethod)
-        throw Error(`导入订单标识 ${r.importGroup} 请从模板下拉选取代收方式`);
-      if (
-        ["否", "false", "no", "0"].includes(codValue) &&
-        (r.collectionMethod || Number(r.collectionAmount || 0) > 0)
-      )
-        throw Error(
-          `导入订单标识 ${r.importGroup} 为非代收订单，请清空代收方式和金额`,
-        );
-      if (!r.importGroup)
-        throw Error("订单导入必须填写“导入订单标识”，正式订单号由系统生成");
-      const groupKey = `${r.distributor}|${r.importGroup}`,
-        masterFields = [
-          ["date", "订单日期"],
-          ["referenceNo", "分销商订单号"],
-          ["recipientName", "收件人"],
-          ["address1", "地址-1"],
-          ["address2", "地址-2"],
-          ["city", "城市"],
-          ["state", "省/州"],
-          ["postalCode", "邮编"],
-          ["country", "国家/地区"],
-          ["cod", "是否代收"],
-          ["collectionMethod", "代收方式"],
-          ["collectionAmount", "代收金额"],
-        ];
-      if (!heads.has(groupKey)) {
-        if (!r.country) r.country = "United States";
-        heads.set(
-          groupKey,
-          Object.fromEntries(masterFields.map(([key]) => [key, r[key]])),
-        );
-      } else {
-        const head = heads.get(groupKey),
-          conflicts = [];
-        for (const [key, label] of masterFields) {
-          if (!r[key]) r[key] = head[key];
-          else if (
-            String(r[key]).toLowerCase() !== String(head[key]).toLowerCase()
-          )
-            conflicts.push(label);
-        }
-        if (conflicts.length)
-          throw Error(
-            `导入订单标识 ${r.importGroup} 的以下字段与首行不一致：${conflicts.join("、")}`,
-          );
-      }
-      if (
-        !/^\d{4}-\d{2}-\d{2}$/.test(r.date) ||
-        Number.isNaN(new Date(`${r.date}T00:00:00`).valueOf()) ||
-        localISO(new Date(`${r.date}T00:00:00`)) !== r.date ||
-        Number(r.date.slice(0, 4)) < 2000 ||
-        Number(r.date.slice(0, 4)) > 2100
-      )
-        throw Error(
-          `导入订单标识 ${r.importGroup} 的订单日期无效，请填写 YYYY-MM-DD`,
-        );
-      const requiredFields = [
-          ["distributor", "分销商"],
-          ["recipientName", "收件人"],
-          ["address1", "地址-1"],
-          ["city", "城市"],
-          ["state", "省/州"],
-          ["postalCode", "邮编"],
-          ["country", "国家/地区"],
-        ],
-        missing = requiredFields
-          .filter(([key]) => !String(r[key] ?? "").trim())
-          .map(([, label]) => label);
-      if (missing.length)
-        throw Error(
-          `导入订单标识 ${r.importGroup} 缺少：${missing.join("、")}。地址-2为选填，可留空`,
-        );
-      const customer = db.customers.find((c) => c.name === r.distributor),
-        sku = db.skus.find((s) => s.sku === r.sku);
-      if (!customer) throw Error(`分销商不存在：${r.distributor}`);
-      if (!sku) throw Error(`SKU 不存在：${r.sku}`);
-      if (!(customer.visibleCategories || []).includes(sku.category))
-        throw Error(`${r.distributor} 无权采购品类 ${sku.category}`);
-      if (!Number.isInteger(Number(r.qty)) || Number(r.qty) <= 0)
-        throw Error(
-          `导入订单标识 ${r.importGroup} 的 SKU ${r.sku} 数量必须为正整数`,
-        );
-      r.salePrice = effectivePrice(r.distributor, r.sku);
-      r.shipping = 0;
-      r.operationFeeSnapshot = 0;
-      r.logisticsFeeSnapshot = 0;
-      r.warehouseProfitSnapshot = 0;
-      r.feeRate = "";
-      r.fixedFee = "";
-      const lineKey = `${groupKey}|${r.sku}`;
-      if (lineKeys.has(lineKey))
-        throw Error(
-          `导入订单标识 ${r.importGroup} 内 SKU ${r.sku} 重复，请先合并数量`,
-        );
-      lineKeys.add(lineKey);
-      if (r.referenceNo) {
-        const refKey = `${r.distributor}|${r.referenceNo}`,
-          prior = references.get(refKey),
-          existing = db.orders.find(
-            (o) =>
-              o.distributor === r.distributor &&
-              o.referenceNo === r.referenceNo,
-          );
-        if (prior && prior !== groupKey)
-          throw Error(
-            `分销商订单号 ${r.referenceNo} 在本次导入中对应了多个订单`,
-          );
-        if (existing)
-          throw Error(
-            `分销商订单号 ${r.referenceNo} 已存在于系统订单 ${existing.orderNo}`,
-          );
-        references.set(refKey, groupKey);
-      }
-      if (!groups.has(groupKey)) groups.set(groupKey, generateOrderNo(r.date));
-      r.orderNo = groups.get(groupKey);
-    }
-  }
-  let added = 0,
-    updated = 0;
-  if (sourceType === "sku") {
-    const seen = new Set();
-    for (const r of rows) {
-      r.sku = String(r.sku).trim().toUpperCase();
-      r.name = String(r.name).trim();
-      r.category = String(r.category).trim();
-      r.currency = String(r.currency).trim().toUpperCase();
-      if (!r.sku || !r.name || !r.category || !r.currency || r.channel1 === "")
-        throw Error(
-          `SKU ${r.sku || "未填写"} 必须填写产品名称、品类、币种和采购价`,
-        );
-      if (seen.has(r.sku)) throw Error(`导入表中 SKU 重复：${r.sku}`);
-      seen.add(r.sku);
-      if (!(db.categories || []).includes(r.category))
-        throw Error(`品类“${r.category}”不在品类目录中，请先由管理员新增`);
-      if (!db.assignedCategories.includes(r.category))
-        throw Error(`当前运营账号未获得品类“${r.category}”的权限`);
-      if (!["USD", "CNY"].includes(r.currency))
-        throw Error(`SKU ${r.sku} 的币种仅支持 USD 或 CNY`);
-      if (!Number.isFinite(Number(r.channel1)) || Number(r.channel1) < 0)
-        throw Error(`SKU ${r.sku} 的采购价不合法`);
-    }
-    rows.forEach((r) => {
-      const i = db.skus.findIndex((x) => x.sku === r.sku),
-        required = {
-          sku: r.sku,
-          name: r.name,
-          category: r.category,
-          currency: r.currency,
-          channel1: Number(r.channel1),
-        },
-        optional = {};
-      for (const key of ["customerPrice", "lowStock"])
-        if (r[key] !== "") optional[key] = Number(r[key]) || 0;
-      if (i >= 0) {
-        db.skus[i] = {
-          ...db.skus[i],
-          ...required,
-          ...optional,
-          updatedAt: nowStamp(),
-          updatedBy: sessionUser?.username || "运营",
-        };
-        updated++;
-      } else {
-        db.skus.push({
-          ...required,
-          channel2: 0,
-          channel3: 0,
-          customerPrice: 0,
-          lowStock: 0,
-          ...optional,
-          createdAt: nowStamp(),
-          createdBy: sessionUser?.username || "运营",
-        });
-        added++;
-      }
-    });
-  }
-  if (sourceType === "order") {
-    const pending = new Map(),
-      orderItems = [],
-      firstLines = new Set();
-    for (const g of orderGroups(rows)) {
-      const r = g[0],
-        isCod = ["是", "true", "yes", "1"].includes(
-          String(r.cod).toLowerCase(),
-        );
-      if (!isCod) continue;
-      const customer = db.customers.find((c) => c.name === r.distributor),
-        method = canonicalCollectionMethod(r.collectionMethod),
-        amount = Number(r.collectionAmount || 0),
-        reserved = pending.get(r.distributor) || 0,
-        error = codRequestError(customer, amount, method, reserved);
-      if (error) throw Error(`${r.distributor}：${error}`);
-      pending.set(r.distributor, reserved + amount);
-    }
-    for (const r of rows) {
-      const method = canonicalCollectionMethod(r.collectionMethod),
-        preset = collectionMethods[method],
-        isCod = ["是", "true", "yes", "1"].includes(
-          String(r.cod).toLowerCase(),
-        );
-      if (isCod && !preset)
-        throw Error(
-          `代收方式“${r.collectionMethod || "未填写"}”不存在，请使用系统中的全局代收方式`,
-        );
-      const customer = db.customers.find((c) => c.name === r.distributor),
-        isFirst = !firstLines.has(r.orderNo),
-        fees = orderCategoryFees(db,customer,rows.filter(x=>x.orderNo===r.orderNo)),
-        operation = fees.operation, logistics = fees.logistics;
-      firstLines.add(r.orderNo);
-      const item = {
-        ...r,
-        customer: r.distributor,
-        qty: +r.qty || 0,
-        salePrice: +r.salePrice || 0,
-        distributorPrice: +r.salePrice || 0,
-        shipping: isFirst ? roundMoney(operation + logistics) : 0,
-        operationFeeSnapshot: isFirst ? operation : 0,
-        logisticsFeeSnapshot: isFirst ? logistics : 0,
-        warehouseProfitSnapshot: isFirst ? operation : 0,
-        cod: isCod,
-        collectionMethod: isCod ? method : "",
-        collectionAmount: isCod ? +r.collectionAmount || 0 : 0,
-        feeRate: isCod ? preset.rate : 0,
-        fixedFee: isCod ? preset.fixed : 0,
-        orderReviewStatus: "待运营审核",
-        orderStatus: "待运营审核",
-        paymentStatus: "待付款",
-        fulfillmentStatus: "待审核",
-        settlementStatus: isCod ? "待订单审核" : "非代收",
-        refundStatus: isCod ? "待订单审核" : "未生效",
-        priceSnapshot: +r.salePrice || 0,
-        status: "待运营审核",
-        submittedAt: nowStamp(),
-      };
-      orderItems.push(item);
-    }
-    db.orders.push(...orderItems);
-    added += orderItems.length;
-  }
-  const saved = await persistState();
-  if (!saved) return;
-  const message =
-    sourceType === "order"
-      ? `导入完成：系统生成 ${new Set(rows.map((r) => r.orderNo)).size} 个订单号，新增 ${added} 条 SKU 明细`
-      : `导入完成：新增 ${added}，更新 ${updated}`;
-  if (sourceType === "sku") {
-    currentCategory = "ALL";
-    currentCustomer = "ALL";
-    currentPage = 3;
-  }
-  if (sourceType === "order") {
-    try {
-      await hydrateState();
-    } catch {
-      toast("订单已保存，读取最新列表失败，请刷新页面查看");
-    }
-    applyPreset("all");
-    if (type === "distorder") {
-      distOrderFlow = "all";
-      distOrderType = "all";
-      distOrderSearch = "";
-      currentPage = 3;
-    } else {
-      opsOrderFlow = "all";
-      opsOrderType = "all";
-      opsOrderSearch = "";
-      currentCustomer = "ALL";
-      currentCategory = "ALL";
-      currentPage = 6;
-    }
-    const imported = new Set(rows.map((r) => r.orderNo)),
-      visible = (
-        type === "distorder"
-          ? sortedDistributorOrders()
-          : sortedOperationsOrders()
-      ).filter((g) => imported.has(g[0].orderNo)).length;
-    if (visible !== imported.size)
-      toast(
-        `已保存 ${imported.size} 个订单，当前列表可见 ${visible} 个；请刷新页面核对`,
-      );
-  }
-  toast(message);
-  renderRole(currentRole, currentPage);
+  throw Error("未识别的导入类型");
 }
 const templates = {
   sku: [
@@ -7135,8 +6822,7 @@ byId("workspace-content").addEventListener("change", (e) => {
     const user = db.systemUsers.find((x) => x.role === "运营");
     if (user) user.categories = [...db.assignedCategories];
     logAction("修改运营品类权限", op, e.target.checked ? "授予" : "移除");
-    save();
-    return toast("运营品类权限已更新");
+    return persistState();
   }
 });
 byId("workspace-content").addEventListener("click", async (e) => {
@@ -7164,11 +6850,9 @@ byId("workspace-content").addEventListener("click", async (e) => {
     const c = db.customers.find(
       (x) => x.id === dist.dataset.toggleDistributorUser,
     );
-    c.status = c.status === "正常" ? "停用" : "正常";
-    logAction("变更分销商账号状态", c.name, c.status);
-    save();
-    toast("分销商账号状态已更新");
-    return renderRole("admin", 1);
+    return submitAdminCustomerSetting(dist,c,'status',{
+      expected:c.status,value:c.status === '正常' ? '停用' : '正常',
+    },'分销商账号状态已更新');
   }
   const markup = e.target.closest("[data-edit-category-markup]");
   if (markup)
@@ -7184,9 +6868,9 @@ byId("action-drawer").addEventListener("click", (e) => {
   if (cod) return saveCodAccess(cod.dataset.saveCodAccess);
   if (e.target.closest("[data-save-system-user]")) return saveSystemUser();
   const markup = e.target.closest("[data-save-category-markup]");
-  if (markup) return saveCategoryMarkup(markup.dataset.saveCategoryMarkup);
+  if (markup) return saveCategoryMarkup(markup.dataset.saveCategoryMarkup,markup);
   const price = e.target.closest("[data-save-admin-price]");
-  if (price) return saveAdminPrice(price.dataset.saveAdminPrice);
+  if (price) return saveAdminPrice(price.dataset.saveAdminPrice,price);
   const fee = e.target.closest("[data-save-admin-fee]");
   if (fee) return saveCollectionMethod(fee.dataset.saveAdminFee);
   const reset = e.target.closest("[data-confirm-system-reset]");
@@ -7412,7 +7096,7 @@ function openOrderDetail(orderNo) {
   showDrawer(
     "ORDER DETAIL",
     `订单明细 · ${esc(orderNo)}`,
-    `<div class="drawer-section purchase-summary"><h4>订单信息</h4><div class="purchase-summary-grid"><div><span>分销商</span><strong>${esc(o.distributor)}</strong></div><div><span>订单日期</span><strong>${esc(o.date)}</strong></div><div><span>收件人</span><strong>${esc(o.recipientName || "—")}</strong></div><div><span>SKU 数量</span><strong>${lines.length} 个</strong></div></div></div>${orderRecipientSection(o)}<div class="drawer-section purchase-sku-section"><div class="purchase-detail-heading"><div><h4>SKU 明细</h4><small id="order-result-count">显示全部 ${lines.length} 个 SKU</small></div><label>搜索 SKU<input id="order-detail-search" placeholder="输入 SKU 编码或产品名称" autocomplete="off"></label></div><div class="purchase-detail-table order-sku-detail-table"><div class="purchase-detail-row purchase-detail-header"><span>SKU / 产品</span><span>单价</span><span>数量 / 可用</span><span>金额</span></div><div id="order-detail-rows">${lines
+    `<div class="drawer-section purchase-summary"><h4>订单信息</h4><div class="purchase-summary-grid"><div><span>分销商订单号</span><strong data-i18n-raw>${esc(o.referenceNo || "—")}</strong></div><div><span>分销商</span><strong>${esc(o.distributor)}</strong></div><div><span>订单日期</span><strong>${esc(o.date)}</strong></div><div><span>收件人</span><strong>${esc(o.recipientName || "—")}</strong></div><div><span>SKU 数量</span><strong>${lines.length} 个</strong></div></div></div>${orderRecipientSection(o)}<div class="drawer-section purchase-sku-section"><div class="purchase-detail-heading"><div><h4>SKU 明细</h4><small id="order-result-count">显示全部 ${lines.length} 个 SKU</small></div><label>搜索 SKU<input id="order-detail-search" placeholder="输入 SKU 编码或产品名称" autocomplete="off"></label></div><div class="purchase-detail-table order-sku-detail-table"><div class="purchase-detail-row purchase-detail-header"><span>SKU / 产品</span><span>单价</span><span>数量 / 可用</span><span>金额</span></div><div id="order-detail-rows">${lines
       .map((x) => {
         const product = db.skus.find((s) => s.sku === x.sku),
           search = esc(`${x.sku} ${product?.name || ""}`.toLowerCase()),

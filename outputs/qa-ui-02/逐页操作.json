@@ -1,0 +1,1648 @@
+{
+  "日期": "2026-12-04",
+  "口径": "隔离样本中可见且启用的控件，按账号、页面、抽屉和动作去重。写入中断巡检与成功走单分开执行。订单售后的成功提交见七账号结算与退款场景。",
+  "账号页面数": 58,
+  "操作项数": 943,
+  "页面": [
+    {
+      "账号": "admin",
+      "模块": "全局概览",
+      "操作项数": 4,
+      "已操作": {
+        "页面": [
+          "data-page=1",
+          "data-page=2",
+          "data-page=3",
+          "data-page=4"
+        ]
+      }
+    },
+    {
+      "账号": "admin",
+      "模块": "账号与角色",
+      "操作项数": 46,
+      "已操作": {
+        "页面": [
+          "data-new-system-user",
+          "data-manage-operation-fees",
+          "data-refresh-table=1",
+          "data-toggle-system-user",
+          "data-reset-system-user",
+          "data-new-customer",
+          "data-edit-customer-grant",
+          "data-edit-cod-access",
+          "data-reset-customer-password",
+          "data-toggle-distributor-user"
+        ],
+        "新建内部账号": [
+          "close-drawer",
+          "admin-user-name",
+          "admin-user-username",
+          "admin-user-role",
+          "data-save-system-user"
+        ],
+        "分销商默认费用": [
+          "close-drawer",
+          "data-edit-operation-fee"
+        ],
+        "重置内部账号密码 · ": [
+          "close-drawer",
+          "system-reset-password",
+          "system-reset-confirm",
+          "system-reset-reason",
+          "data-confirm-system-reset"
+        ],
+        "开设分销商账号": [
+          "close-drawer",
+          "new-customer-name",
+          "new-customer-account",
+          "new-customer-contact",
+          "new-customer-password",
+          "data-save-customer"
+        ],
+        "代收权限 · Demo Distributor": [
+          "close-drawer",
+          "cod-access-enabled",
+          "cod-single-limit",
+          "cod-outstanding-limit",
+          "cod-shortfall-credit-limit",
+          "cod-risk-level",
+          "cod-effective-date",
+          "cod-approval-reason",
+          "data-save-cod-access"
+        ],
+        "重置分销商密码 · Demo Distributor": [
+          "close-drawer",
+          "customer-reset-password",
+          "customer-reset-confirm",
+          "customer-reset-reason",
+          "data-confirm-customer-reset"
+        ],
+        "设置标准费用 · Demo Distributor": [
+          "close-drawer",
+          "operation-warehouse-profit",
+          "operation-logistics-fee",
+          "data-save-operation-fee"
+        ]
+      }
+    },
+    {
+      "账号": "admin",
+      "模块": "品类权限",
+      "操作项数": 10,
+      "已操作": {
+        "页面": [
+          "data-new-category",
+          "data-admin-operation-category",
+          "data-edit-customer-grant"
+        ],
+        "新增品类": [
+          "close-drawer",
+          "new-category-name",
+          "new-category-reason",
+          "data-save-category"
+        ],
+        "采购授权 · Demo Distributor · distributor": [
+          "close-drawer",
+          "data-grant-mode",
+          "data-save-grant"
+        ]
+      }
+    },
+    {
+      "账号": "admin",
+      "模块": "专属价格",
+      "操作项数": 14,
+      "已操作": {
+        "页面": [
+          "admin-distributor-select",
+          "data-refresh-table=1",
+          "data-edit-category-markup",
+          "data-edit-admin-price"
+        ],
+        "Demo Distributor · 甲类": [
+          "close-drawer",
+          "admin-category-markup",
+          "admin-markup-reason",
+          "admin-remove-markup",
+          "data-save-category-markup"
+        ],
+        "Demo Distributor · PLAT-A": [
+          "close-drawer",
+          "admin-special-price",
+          "admin-price-reason",
+          "admin-remove-price",
+          "data-save-admin-price"
+        ]
+      }
+    },
+    {
+      "账号": "admin",
+      "模块": "代收费率",
+      "操作项数": 8,
+      "已操作": {
+        "页面": [
+          "data-new-collection-method",
+          "data-refresh-table=1"
+        ],
+        "新增全局代收方式": [
+          "close-drawer",
+          "new-collection-name",
+          "new-collection-rate",
+          "new-collection-fixed",
+          "new-collection-reason",
+          "data-save-new-collection-method"
+        ]
+      }
+    },
+    {
+      "账号": "admin",
+      "模块": "权限矩阵",
+      "操作项数": 1,
+      "已操作": {
+        "页面": [
+          "data-refresh-table=1"
+        ]
+      }
+    },
+    {
+      "账号": "admin",
+      "模块": "审计日志",
+      "操作项数": 5,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "data-export-admin-audit",
+          "data-refresh-table=1",
+          "date-start",
+          "date-end"
+        ]
+      }
+    },
+    {
+      "账号": "admin",
+      "模块": "分销商订单收费",
+      "操作项数": 7,
+      "已操作": {
+        "页面": [
+          "data-refresh-table=1",
+          "data-edit-category-fees"
+        ],
+        "设置分销商订单收费": [
+          "close-drawer",
+          "category-operation",
+          "category-logistics",
+          "category-fee-reason",
+          "data-save-category-fees"
+        ]
+      }
+    },
+    {
+      "账号": "admin",
+      "模块": "供应商管理",
+      "操作项数": 36,
+      "已操作": {
+        "页面": [
+          "data-supplier-new",
+          "data-supplier-bindings",
+          "data-shipping-rules",
+          "data-settlement-terms",
+          "data-supplier-refresh",
+          "supplier-search",
+          "data-supplier-account"
+        ],
+        "新增供应商": [
+          "close-drawer",
+          "sup-type",
+          "sup-inventory-mode",
+          "sup-name",
+          "sup-username",
+          "sup-password",
+          "sup-contact",
+          "sup-category",
+          "data-supplier-create"
+        ],
+        "SKU 与供应商绑定": [
+          "close-drawer",
+          "supplier-binding-search",
+          "data-binding-sku",
+          "data-supplier-binding-save"
+        ],
+        "供应商履约运费": [
+          "close-drawer",
+          "shipping-rule-account",
+          "data-shipping-value",
+          "data-shipping-currency",
+          "data-shipping-save"
+        ],
+        "供应商结算账期": [
+          "close-drawer",
+          "data-term-mode",
+          "data-term-days",
+          "data-term-save",
+          "data-term-payment-day"
+        ],
+        "外部库存商": [
+          "close-drawer",
+          "sup-inventory-mode",
+          "sup-status",
+          "sup-password",
+          "sup-category",
+          "data-supplier-account-save"
+        ]
+      }
+    },
+    {
+      "账号": "finance",
+      "模块": "财务概览",
+      "操作项数": 19,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "customer-filter",
+          "category-filter",
+          "data-export-finance",
+          "异常订单：确认本单汇率",
+          "data-refresh-table=1",
+          "在线查看",
+          "下载",
+          "data-page=1",
+          "data-page=2",
+          "data-page=3",
+          "data-page=6",
+          "date-start",
+          "date-end",
+          "order",
+          "rate",
+          "date",
+          "reference",
+          "确认本单汇率"
+        ]
+      }
+    },
+    {
+      "账号": "finance",
+      "模块": "收款对账",
+      "操作项数": 9,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "customer-filter",
+          "category-filter",
+          "data-export-finance",
+          "data-refresh-table=1",
+          "在线查看",
+          "下载",
+          "date-start",
+          "date-end"
+        ]
+      }
+    },
+    {
+      "账号": "finance",
+      "模块": "代收资金",
+      "操作项数": 7,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "customer-filter",
+          "category-filter",
+          "data-export-finance",
+          "data-refresh-table=1",
+          "date-start",
+          "date-end"
+        ]
+      }
+    },
+    {
+      "账号": "finance",
+      "模块": "返款复核",
+      "操作项数": 6,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "customer-filter",
+          "category-filter",
+          "data-refresh-table=1",
+          "date-start",
+          "date-end"
+        ]
+      }
+    },
+    {
+      "账号": "finance",
+      "模块": "采购成本",
+      "操作项数": 7,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "customer-filter",
+          "category-filter",
+          "data-export-finance",
+          "data-refresh-table=1",
+          "date-start",
+          "date-end"
+        ]
+      }
+    },
+    {
+      "账号": "finance",
+      "模块": "利润报表",
+      "操作项数": 24,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "customer-filter",
+          "category-filter",
+          "data-company-goods-margin",
+          "data-finance-attribution",
+          "data-export-finance",
+          "data-manage-operation-fees",
+          "data-refresh-table=1",
+          "date-start",
+          "date-end"
+        ],
+        "公司商品毛利": [
+          "close-drawer",
+          "2026-12-04 · SO-261204-0001 · EXT-B · 签收",
+          "2026-12-04 · SO-261204-0001 · PLAT-A · 签收",
+          "data-order-detail"
+        ],
+        "渠道与复购": [
+          "close-drawer",
+          "attribution-channel",
+          "data-download-attribution",
+          "查看原订单",
+          "data-order-detail"
+        ],
+        "分销商默认费用": [
+          "close-drawer"
+        ],
+        "订单明细 · SO-261204-0001": [
+          "close-drawer",
+          "order-detail-search",
+          "在线查看",
+          "下载"
+        ]
+      }
+    },
+    {
+      "账号": "finance",
+      "模块": "异常与审计",
+      "操作项数": 6,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "customer-filter",
+          "category-filter",
+          "data-refresh-table=1",
+          "date-start",
+          "date-end"
+        ]
+      }
+    },
+    {
+      "账号": "finance",
+      "模块": "供应商结算",
+      "操作项数": 19,
+      "已操作": {
+        "页面": [
+          "data-settlement-refresh",
+          "data-settlement-tab=available",
+          "data-settlement-tab=batches",
+          "data-settlement-tab=payments",
+          "settlement-query",
+          "settlement-currency",
+          "settlement-month",
+          "settlement-due",
+          "settlement-status",
+          "data-settlement-open",
+          "暂不可结算订单（0）",
+          "历史逐单付款（0，不重复结算）"
+        ],
+        "ST-20261204-ce39c6b1-9175-4a14-90c6-887468a1cc43": [
+          "close-drawer",
+          "data-settlement-csv",
+          "data-settlement-print",
+          "订单与商品明细（1笔）",
+          "付款凭证 1 · PAY-EXT-B.pdf",
+          "付款分摊明细",
+          "结算操作记录"
+        ]
+      }
+    },
+    {
+      "账号": "finance",
+      "模块": "渠道收益结算",
+      "操作项数": 1,
+      "已操作": {
+        "页面": [
+          "data-refresh-table=1"
+        ]
+      }
+    },
+    {
+      "账号": "operations",
+      "模块": "运营概览",
+      "操作项数": 11,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "customer-filter",
+          "category-filter",
+          "data-import=sku",
+          "data-import=order",
+          "data-ops-queue=review",
+          "data-ops-queue=payment_review",
+          "data-ops-queue=fulfillment",
+          "data-ops-queue=exception",
+          "date-start",
+          "date-end"
+        ]
+      }
+    },
+    {
+      "账号": "operations",
+      "模块": "订单管理",
+      "操作项数": 52,
+      "已操作": {
+        "页面": [
+          "data-channel-review",
+          "data-view-collection-rates",
+          "data-import=order",
+          "data-export-orders",
+          "date-mode",
+          "ops-order-search",
+          "ops-order-flow",
+          "ops-order-type",
+          "customer-filter",
+          "category-filter",
+          "data-clear-ops-orders",
+          "data-refresh-table=1",
+          "data-order-detail",
+          "data-view-payment-proofs",
+          "data-edit-operations-order",
+          "data-review-order-open",
+          "date-start",
+          "date-end"
+        ],
+        "代收方式与手续费": [
+          "close-drawer"
+        ],
+        "订单明细 · SO-261204-0002": [
+          "close-drawer",
+          "order-detail-search"
+        ],
+        "付款凭证 · SO-261204-0002": [
+          "close-drawer"
+        ],
+        "修改订单 · SO-261204-0002": [
+          "close-drawer",
+          "data-correct-order-type",
+          "ops-edit-referenceNo",
+          "ops-edit-date",
+          "ops-edit-recipientName",
+          "ops-edit-address1",
+          "ops-edit-address2",
+          "ops-edit-city",
+          "ops-edit-state",
+          "ops-edit-postalCode",
+          "ops-edit-country",
+          "ops-edit-operation",
+          "ops-edit-logistics",
+          "ops-edit-reason",
+          "data-save-operations-order"
+        ],
+        "订单审核 · SO-261204-0002": [
+          "close-drawer",
+          "data-correct-order-type",
+          "data-routing-origin",
+          "review-operation-fee",
+          "review-logistics-fee",
+          "review-expedited",
+          "review-shipping-note",
+          "order-review-note",
+          "data-review-order"
+        ],
+        "更正订单类型 · SO-261204-0002": [
+          "close-drawer",
+          "correct-type",
+          "correct-method",
+          "correct-amount",
+          "correct-reason",
+          "data-save-order-type"
+        ]
+      }
+    },
+    {
+      "账号": "operations",
+      "模块": "分销商管理",
+      "操作项数": 29,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "customer-filter",
+          "category-filter",
+          "data-new-customer",
+          "data-manage-operation-fees",
+          "data-refresh-table=1",
+          "data-customer-detail",
+          "data-reset-customer-password",
+          "date-start",
+          "date-end"
+        ],
+        "开设分销商账号": [
+          "close-drawer",
+          "new-customer-name",
+          "new-customer-account",
+          "new-customer-contact",
+          "new-customer-password",
+          "data-save-customer"
+        ],
+        "分销商默认费用": [
+          "close-drawer",
+          "data-edit-operation-fee"
+        ],
+        "Demo Distributor": [
+          "close-drawer",
+          "data-filter-customer"
+        ],
+        "重置分销商密码 · Demo Distributor": [
+          "close-drawer",
+          "customer-reset-password",
+          "customer-reset-confirm",
+          "customer-reset-reason",
+          "data-confirm-customer-reset"
+        ],
+        "设置标准费用 · Demo Distributor": [
+          "close-drawer",
+          "operation-warehouse-profit",
+          "operation-logistics-fee",
+          "data-save-operation-fee"
+        ]
+      }
+    },
+    {
+      "账号": "operations",
+      "模块": "SKU 管理",
+      "操作项数": 60,
+      "已操作": {
+        "页面": [
+          "data-new-sku",
+          "data-import=sku",
+          "data-template=sku",
+          "data-sku-review-list",
+          "category-filter",
+          "sku-supplier-filter",
+          "sku-class-filter",
+          "sku-search-input",
+          "data-search-sku",
+          "data-refresh-table=1",
+          "data-select-all-skus",
+          "data-select-sku",
+          "data-sku-image",
+          "data-edit-sku",
+          "data-delete-sku",
+          "data-clear-sku-search",
+          "data-delete-selected-skus"
+        ],
+        "新增单个 SKU": [
+          "close-drawer",
+          "new-sku-code",
+          "new-sku-name",
+          "new-sku-category",
+          "new-sku-currency",
+          "new-sku-spec-type",
+          "new-sku-classifications",
+          "new-sku-channel1",
+          "new-sku-price",
+          "origin-domestic",
+          "origin-domestic-currency",
+          "origin-foreign",
+          "origin-foreign-currency",
+          "new-sku-low",
+          "new-sku-reason",
+          "data-save-new-skus"
+        ],
+        "SKU 审核": [
+          "close-drawer",
+          "sku-request-filter",
+          "sku-review-supplier",
+          "data-sku-request",
+          "sku-review-batch"
+        ],
+        "产品图片 · PLAT-A": [
+          "close-drawer",
+          "sku-image-file",
+          "data-save-sku-image"
+        ],
+        "编辑 SKU · PLAT-A": [
+          "close-drawer",
+          "edit-sku-name",
+          "edit-sku-category",
+          "edit-sku-currency",
+          "edit-sku-spec-type",
+          "edit-sku-classifications",
+          "edit-sku-channel1",
+          "edit-sku-price",
+          "origin-domestic",
+          "origin-domestic-currency",
+          "origin-foreign",
+          "origin-foreign-currency",
+          "edit-sku-low",
+          "edit-sku-reason",
+          "data-save-sku"
+        ],
+        "删除 SKU · PLAT-A": [
+          "close-drawer"
+        ],
+        "批量删除 2 个 SKU": [
+          "close-drawer"
+        ],
+        "EXT-B · 已通过": [
+          "close-drawer",
+          "data-sku-review-list"
+        ]
+      }
+    },
+    {
+      "账号": "operations",
+      "模块": "供应商履约",
+      "操作项数": 12,
+      "已操作": {
+        "页面": [
+          "data-supplier-refresh",
+          "supplier-search",
+          "fulfillment-group",
+          "fulfillment-supplier",
+          "fulfillment-progress",
+          "fulfillment-issue",
+          "data-reset-fulfillment",
+          "data-fulfillment-detail",
+          "data-supplier-task"
+        ],
+        "订单明细 · SO-261204-0002": [
+          "close-drawer",
+          "order-detail-search"
+        ],
+        "SO-261204-0001": [
+          "close-drawer"
+        ]
+      }
+    },
+    {
+      "账号": "operations",
+      "模块": "供应商结算",
+      "操作项数": 22,
+      "已操作": {
+        "页面": [
+          "data-settlement-refresh",
+          "data-settlement-tab=bills",
+          "data-settlement-tab=available",
+          "data-settlement-tab=batches",
+          "data-settlement-tab=payments",
+          "settlement-query",
+          "settlement-currency",
+          "settlement-month",
+          "settlement-due",
+          "settlement-status",
+          "data-settlement-open",
+          "data-bill-filter",
+          "data-bill-reset",
+          "暂不可结算订单（0）",
+          "历史逐单付款（0，不重复结算）"
+        ],
+        "ST-20261204-d2b7083c-a413-4e8d-bc69-932df9092892": [
+          "close-drawer",
+          "data-settlement-csv",
+          "data-settlement-print",
+          "订单与商品明细（1笔）",
+          "付款凭证 1 · PAY-EXT-B.pdf",
+          "付款分摊明细",
+          "结算操作记录"
+        ]
+      }
+    },
+    {
+      "账号": "operations",
+      "模块": "报价导出",
+      "操作项数": 7,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "customer-filter",
+          "category-filter",
+          "data-export=quote",
+          "data-refresh-table=1",
+          "date-start",
+          "date-end"
+        ]
+      }
+    },
+    {
+      "账号": "operations",
+      "模块": "导入模板",
+      "操作项数": 6,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "category-filter",
+          "data-template=sku",
+          "data-template=order",
+          "date-start",
+          "date-end"
+        ]
+      }
+    },
+    {
+      "账号": "distributor",
+      "模块": "业务概览",
+      "操作项数": 11,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "data-page=2",
+          "data-refresh-table=1",
+          "data-order-detail",
+          "date-start",
+          "date-end"
+        ],
+        "订单明细 · SO-261204-0001": [
+          "close-drawer",
+          "order-detail-search",
+          "在线查看",
+          "下载",
+          "data-reload-statement"
+        ]
+      }
+    },
+    {
+      "账号": "distributor",
+      "模块": "商品与价格",
+      "操作项数": 52,
+      "已操作": {
+        "页面": [
+          "dist-product-search",
+          "dist-category-filter",
+          "data-export-price-list",
+          "data-sku-image",
+          "data-profit-add",
+          "data-save-trial-history",
+          "data-history-open",
+          "ExchangeRate-API",
+          "data-refresh-fx",
+          "profit-goods-income",
+          "profit-shipping-income",
+          "profit-operation-fee",
+          "profit-fee-rate",
+          "data-clear-product-filters",
+          "data-profit-qty",
+          "data-profit-remove",
+          "data-customer-quote",
+          "data-create-from-trial"
+        ],
+        "产品图片 · EXT-B": [
+          "close-drawer"
+        ],
+        "历史试算与报价": [
+          "close-drawer",
+          "history-search",
+          "data-history-search"
+        ],
+        "英文客户报价单": [
+          "close-drawer",
+          "data-quote-field",
+          "data-quote-item",
+          "data-save-quote-history",
+          "data-quote-pdf"
+        ],
+        "从试算创建订单": [
+          "close-drawer",
+          "single-reference",
+          "single-date",
+          "single-recipient",
+          "single-address1",
+          "single-address2",
+          "single-city",
+          "single-state",
+          "single-postal",
+          "single-country",
+          "data-add-order-line",
+          "data-remove-order-line",
+          "甲类乙类",
+          "data-selected-sku",
+          "×",
+          "number",
+          "single-order-type",
+          "single-paid",
+          "data-single-proof-clipboard",
+          "single-pay-note",
+          "data-submit-single-order",
+          "text",
+          "data-pick-single-sku",
+          "single-collection-method",
+          "single-collection-amount"
+        ]
+      }
+    },
+    {
+      "账号": "distributor",
+      "模块": "创建与导入订单",
+      "操作项数": 36,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "data-history-open",
+          "data-single-order",
+          "data-import=distorder",
+          "data-page=1",
+          "data-template=distorder",
+          "date-start",
+          "date-end"
+        ],
+        "历史试算与报价": [
+          "close-drawer",
+          "history-search",
+          "data-history-search"
+        ],
+        "手动创建单个订单": [
+          "close-drawer",
+          "single-reference",
+          "single-date",
+          "single-recipient",
+          "single-address1",
+          "single-address2",
+          "single-city",
+          "single-state",
+          "single-postal",
+          "single-country",
+          "data-add-order-line",
+          "data-remove-order-line",
+          "甲类乙类",
+          "text",
+          "×",
+          "number",
+          "single-order-type",
+          "single-paid",
+          "data-single-proof-clipboard",
+          "single-pay-note",
+          "data-submit-single-order",
+          "data-selected-sku",
+          "data-pick-single-sku",
+          "single-collection-method",
+          "single-collection-amount"
+        ]
+      }
+    },
+    {
+      "账号": "distributor",
+      "模块": "我的订单",
+      "操作项数": 16,
+      "已操作": {
+        "页面": [
+          "data-page=2",
+          "data-export-orders",
+          "date-mode",
+          "dist-order-search",
+          "dist-order-flow",
+          "dist-order-type",
+          "data-clear-dist-orders",
+          "data-refresh-table=1",
+          "data-order-detail",
+          "date-start",
+          "date-end"
+        ],
+        "订单明细 · SO-261204-0001": [
+          "close-drawer",
+          "order-detail-search",
+          "在线查看",
+          "下载",
+          "data-reload-statement"
+        ]
+      }
+    },
+    {
+      "账号": "distributor",
+      "模块": "采购付款",
+      "操作项数": 10,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "data-refresh-table=1",
+          "data-order-detail",
+          "date-start",
+          "date-end"
+        ],
+        "订单明细 · SO-261204-0001": [
+          "close-drawer",
+          "order-detail-search",
+          "在线查看",
+          "下载",
+          "data-reload-statement"
+        ]
+      }
+    },
+    {
+      "账号": "distributor",
+      "模块": "代收返款",
+      "操作项数": 4,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "data-refresh-table=1",
+          "date-start",
+          "date-end"
+        ]
+      }
+    },
+    {
+      "账号": "distributor",
+      "模块": "账户资料",
+      "操作项数": 14,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "data-edit-contact",
+          "data-account-password",
+          "date-start",
+          "date-end"
+        ],
+        "编辑联系方式": [
+          "close-drawer",
+          "contact",
+          "phone",
+          "保存联系方式"
+        ],
+        "修改登录密码": [
+          "close-drawer",
+          "current-password",
+          "new-password",
+          "confirm-password",
+          "data-submit-password"
+        ]
+      }
+    },
+    {
+      "账号": "distributor",
+      "模块": "分销商往来账",
+      "操作项数": 10,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "data-refresh-table=1",
+          "data-statement-link",
+          "date-start",
+          "date-end"
+        ],
+        "订单明细 · SO-261204-0001": [
+          "close-drawer",
+          "order-detail-search",
+          "在线查看",
+          "下载",
+          "data-reload-statement"
+        ]
+      }
+    },
+    {
+      "账号": "distributor",
+      "模块": "我的下级",
+      "操作项数": 3,
+      "已操作": {
+        "页面": [
+          "data-refresh-table=1",
+          "account",
+          "提交申请"
+        ]
+      }
+    },
+    {
+      "账号": "distributor",
+      "模块": "渠道定价",
+      "操作项数": 5,
+      "已操作": {
+        "页面": [
+          "childId",
+          "target",
+          "add",
+          "保存定价",
+          "data-refresh-table=1"
+        ]
+      }
+    },
+    {
+      "账号": "distributor",
+      "模块": "渠道收益",
+      "操作项数": 1,
+      "已操作": {
+        "页面": [
+          "data-refresh-table=1"
+        ]
+      }
+    },
+    {
+      "账号": "audit.child",
+      "模块": "业务概览",
+      "操作项数": 8,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "data-page=2",
+          "data-refresh-table=1",
+          "data-order-detail",
+          "date-start",
+          "date-end"
+        ],
+        "订单明细 · SO-261204-0002": [
+          "close-drawer",
+          "order-detail-search"
+        ]
+      }
+    },
+    {
+      "账号": "audit.child",
+      "模块": "商品与价格",
+      "操作项数": 53,
+      "已操作": {
+        "页面": [
+          "dist-product-search",
+          "dist-category-filter",
+          "data-export-price-list",
+          "data-sku-image",
+          "data-profit-add",
+          "data-save-trial-history",
+          "data-history-open",
+          "ExchangeRate-API",
+          "data-refresh-fx",
+          "profit-goods-income",
+          "profit-shipping-income",
+          "profit-operation-fee",
+          "profit-fee-rate",
+          "data-clear-product-filters",
+          "data-profit-qty",
+          "data-profit-remove",
+          "data-customer-quote",
+          "data-create-from-trial"
+        ],
+        "产品图片 · EXT-B": [
+          "close-drawer"
+        ],
+        "历史试算与报价": [
+          "close-drawer",
+          "history-search",
+          "data-history-search"
+        ],
+        "英文客户报价单": [
+          "close-drawer",
+          "data-quote-field",
+          "data-quote-item",
+          "data-save-quote-history",
+          "data-quote-pdf"
+        ],
+        "从试算创建订单": [
+          "close-drawer",
+          "single-reference",
+          "single-date",
+          "single-recipient",
+          "single-address1",
+          "single-address2",
+          "single-city",
+          "single-state",
+          "single-postal",
+          "single-country",
+          "data-add-order-line",
+          "data-remove-order-line",
+          "乙类",
+          "data-selected-sku",
+          "×",
+          "number",
+          "single-order-type",
+          "single-paid",
+          "data-single-proof-clipboard",
+          "single-pay-note",
+          "data-submit-single-order",
+          "text",
+          "data-pick-single-sku",
+          "single-pay-method",
+          "single-pay-reference",
+          "single-pay-balance"
+        ]
+      }
+    },
+    {
+      "账号": "audit.child",
+      "模块": "创建与导入订单",
+      "操作项数": 37,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "data-history-open",
+          "data-single-order",
+          "data-import=distorder",
+          "data-page=1",
+          "data-template=distorder",
+          "date-start",
+          "date-end"
+        ],
+        "历史试算与报价": [
+          "close-drawer",
+          "history-search",
+          "data-history-search"
+        ],
+        "手动创建单个订单": [
+          "close-drawer",
+          "single-reference",
+          "single-date",
+          "single-recipient",
+          "single-address1",
+          "single-address2",
+          "single-city",
+          "single-state",
+          "single-postal",
+          "single-country",
+          "data-add-order-line",
+          "data-remove-order-line",
+          "乙类",
+          "text",
+          "×",
+          "number",
+          "single-order-type",
+          "single-paid",
+          "data-single-proof-clipboard",
+          "single-pay-note",
+          "data-submit-single-order",
+          "data-selected-sku",
+          "data-pick-single-sku",
+          "single-pay-method",
+          "single-pay-reference",
+          "single-pay-balance"
+        ]
+      }
+    },
+    {
+      "账号": "audit.child",
+      "模块": "我的订单",
+      "操作项数": 13,
+      "已操作": {
+        "页面": [
+          "data-page=2",
+          "data-export-orders",
+          "date-mode",
+          "dist-order-search",
+          "dist-order-flow",
+          "dist-order-type",
+          "data-clear-dist-orders",
+          "data-refresh-table=1",
+          "data-order-detail",
+          "date-start",
+          "date-end"
+        ],
+        "订单明细 · SO-261204-0002": [
+          "close-drawer",
+          "order-detail-search"
+        ]
+      }
+    },
+    {
+      "账号": "audit.child",
+      "模块": "采购付款",
+      "操作项数": 7,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "data-refresh-table=1",
+          "data-order-detail",
+          "date-start",
+          "date-end"
+        ],
+        "订单明细 · SO-261204-0002": [
+          "close-drawer",
+          "order-detail-search"
+        ]
+      }
+    },
+    {
+      "账号": "audit.child",
+      "模块": "代收返款",
+      "操作项数": 4,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "data-refresh-table=1",
+          "date-start",
+          "date-end"
+        ]
+      }
+    },
+    {
+      "账号": "audit.child",
+      "模块": "账户资料",
+      "操作项数": 14,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "data-edit-contact",
+          "data-account-password",
+          "date-start",
+          "date-end"
+        ],
+        "编辑联系方式": [
+          "close-drawer",
+          "contact",
+          "phone",
+          "保存联系方式"
+        ],
+        "修改登录密码": [
+          "close-drawer",
+          "current-password",
+          "new-password",
+          "confirm-password",
+          "data-submit-password"
+        ]
+      }
+    },
+    {
+      "账号": "audit.child",
+      "模块": "分销商往来账",
+      "操作项数": 4,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "data-refresh-table=1",
+          "date-start",
+          "date-end"
+        ]
+      }
+    },
+    {
+      "账号": "audit.child",
+      "模块": "订单售后",
+      "操作项数": 0,
+      "已操作": {}
+    },
+    {
+      "账号": "sup.split.platform",
+      "模块": "工作概览",
+      "操作项数": 9,
+      "已操作": {
+        "页面": [
+          "data-supplier-refresh",
+          "data-supplier-metric",
+          "data-supplier-all-orders",
+          "data-supplier-task"
+        ],
+        "待发货": [
+          "close-drawer"
+        ],
+        "SO-261204-0001": [
+          "close-drawer",
+          "data-unified-copy",
+          "历史操作记录",
+          "data-unified-close"
+        ]
+      }
+    },
+    {
+      "账号": "sup.split.platform",
+      "模块": "商品与 SKU",
+      "操作项数": 46,
+      "已操作": {
+        "页面": [
+          "data-sku-propose",
+          "data-import=supplier-sku",
+          "data-template=supplier-sku",
+          "data-sku-review-list",
+          "data-supplier-refresh",
+          "supplier-search",
+          "supplier-product-category",
+          "data-supplier-filter-reset",
+          "data-supplier-product"
+        ],
+        "提交新品": [
+          "close-drawer",
+          "sku",
+          "name",
+          "category",
+          "currency",
+          "supplyPrice",
+          "referenceUnitCost",
+          "costCurrency",
+          "origin-domestic",
+          "origin-domestic-currency",
+          "origin-foreign",
+          "origin-foreign-currency",
+          "specType",
+          "classifications",
+          "image",
+          "提交审核"
+        ],
+        "申请记录": [
+          "close-drawer",
+          "sku-request-filter",
+          "data-sku-request"
+        ],
+        "PLAT-A": [
+          "close-drawer",
+          "data-sku-propose"
+        ],
+        "PLAT-A · 已通过": [
+          "close-drawer",
+          "data-sku-review-list"
+        ],
+        "申请修改 · PLAT-A": [
+          "close-drawer",
+          "name",
+          "category",
+          "supplyPrice",
+          "referenceUnitCost",
+          "costCurrency",
+          "origin-domestic",
+          "origin-domestic-currency",
+          "origin-foreign",
+          "origin-foreign-currency",
+          "specType",
+          "classifications",
+          "image",
+          "提交审核"
+        ]
+      }
+    },
+    {
+      "账号": "sup.split.platform",
+      "模块": "采购入库",
+      "操作项数": 12,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "category-filter",
+          "data-template=purchase",
+          "data-purchase-import",
+          "data-refresh-table=1",
+          "data-purchase-detail",
+          "date-start",
+          "date-end"
+        ],
+        "导入采购": [
+          "close-drawer",
+          "file-purchase"
+        ],
+        "采购批次 · STOCK-5": [
+          "close-drawer",
+          "purchase-detail-search"
+        ]
+      }
+    },
+    {
+      "账号": "sup.split.platform",
+      "模块": "库存管理",
+      "操作项数": 5,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "category-filter",
+          "data-refresh-table=1",
+          "date-start",
+          "date-end"
+        ]
+      }
+    },
+    {
+      "账号": "sup.split.platform",
+      "模块": "订单管理",
+      "操作项数": 12,
+      "已操作": {
+        "页面": [
+          "data-supplier-refresh",
+          "supplier-search",
+          "supplier-order-status",
+          "supplier-order-bill-status",
+          "supplier-order-from",
+          "supplier-order-to",
+          "data-supplier-filter-reset",
+          "data-supplier-task"
+        ],
+        "SO-261204-0001": [
+          "close-drawer",
+          "data-unified-copy",
+          "历史操作记录",
+          "data-unified-close"
+        ]
+      }
+    },
+    {
+      "账号": "sup.split.platform",
+      "模块": "财务中心",
+      "操作项数": 29,
+      "已操作": {
+        "页面": [
+          "data-settlement-refresh",
+          "data-settlement-tab=earnings",
+          "data-settlement-tab=available",
+          "data-settlement-tab=batches",
+          "data-settlement-tab=payments",
+          "settlement-query",
+          "settlement-currency",
+          "settlement-month",
+          "settlement-due",
+          "data-settlement-preview",
+          "data-settlement-all",
+          "data-settlement-clear",
+          "暂不可结算订单（0）",
+          "supplier-earnings-month",
+          "data-supplier-task",
+          "settlement-status",
+          "data-settlement-open",
+          "历史逐单付款（0，不重复结算）"
+        ],
+        "SO-261204-0001": [
+          "close-drawer",
+          "data-unified-copy",
+          "历史操作记录",
+          "data-unified-close"
+        ],
+        "ST-20261204-721c20ba-b5bd-4481-9ba7-3a68d7d8038a": [
+          "close-drawer",
+          "data-settlement-csv",
+          "data-settlement-print",
+          "订单与商品明细（1笔）",
+          "付款凭证 1 · PAY-PLAT-A.pdf",
+          "付款分摊明细",
+          "结算操作记录"
+        ]
+      }
+    },
+    {
+      "账号": "sup.split.external",
+      "模块": "工作概览",
+      "操作项数": 9,
+      "已操作": {
+        "页面": [
+          "data-supplier-refresh",
+          "data-supplier-metric",
+          "data-supplier-all-orders",
+          "data-supplier-task"
+        ],
+        "待发货": [
+          "close-drawer"
+        ],
+        "SO-261204-0001": [
+          "close-drawer",
+          "data-unified-copy",
+          "历史操作记录",
+          "data-unified-close"
+        ]
+      }
+    },
+    {
+      "账号": "sup.split.external",
+      "模块": "商品与 SKU",
+      "操作项数": 42,
+      "已操作": {
+        "页面": [
+          "data-sku-propose",
+          "data-import=supplier-sku",
+          "data-template=supplier-sku",
+          "data-sku-review-list",
+          "data-supplier-refresh",
+          "supplier-search",
+          "supplier-product-category",
+          "data-supplier-filter-reset",
+          "data-supplier-product"
+        ],
+        "提交新品": [
+          "close-drawer",
+          "sku",
+          "name",
+          "category",
+          "currency",
+          "supplyPrice",
+          "origin-domestic",
+          "origin-domestic-currency",
+          "origin-foreign",
+          "origin-foreign-currency",
+          "specType",
+          "classifications",
+          "image",
+          "提交审核"
+        ],
+        "申请记录": [
+          "close-drawer",
+          "sku-request-filter",
+          "data-sku-request"
+        ],
+        "EXT-B": [
+          "close-drawer",
+          "data-sku-propose"
+        ],
+        "EXT-B · 已通过": [
+          "close-drawer",
+          "data-sku-review-list"
+        ],
+        "申请修改 · EXT-B": [
+          "close-drawer",
+          "name",
+          "category",
+          "supplyPrice",
+          "origin-domestic",
+          "origin-domestic-currency",
+          "origin-foreign",
+          "origin-foreign-currency",
+          "specType",
+          "classifications",
+          "image",
+          "提交审核"
+        ]
+      }
+    },
+    {
+      "账号": "sup.split.external",
+      "模块": "采购入库",
+      "操作项数": 9,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "category-filter",
+          "data-template=purchase",
+          "data-purchase-import",
+          "data-refresh-table=1",
+          "date-start",
+          "date-end"
+        ],
+        "导入采购": [
+          "close-drawer",
+          "file-purchase"
+        ]
+      }
+    },
+    {
+      "账号": "sup.split.external",
+      "模块": "库存管理",
+      "操作项数": 6,
+      "已操作": {
+        "页面": [
+          "date-mode",
+          "category-filter",
+          "历史平台台账",
+          "date-start",
+          "date-end",
+          "data-refresh-table=1"
+        ]
+      }
+    },
+    {
+      "账号": "sup.split.external",
+      "模块": "订单管理",
+      "操作项数": 12,
+      "已操作": {
+        "页面": [
+          "data-supplier-refresh",
+          "supplier-search",
+          "supplier-order-status",
+          "supplier-order-bill-status",
+          "supplier-order-from",
+          "supplier-order-to",
+          "data-supplier-filter-reset",
+          "data-supplier-task"
+        ],
+        "SO-261204-0001": [
+          "close-drawer",
+          "data-unified-copy",
+          "历史操作记录",
+          "data-unified-close"
+        ]
+      }
+    },
+    {
+      "账号": "sup.split.external",
+      "模块": "财务中心",
+      "操作项数": 22,
+      "已操作": {
+        "页面": [
+          "data-settlement-refresh",
+          "data-settlement-tab=available",
+          "data-settlement-tab=batches",
+          "data-settlement-tab=payments",
+          "settlement-query",
+          "settlement-currency",
+          "settlement-month",
+          "settlement-due",
+          "data-settlement-preview",
+          "data-settlement-all",
+          "data-settlement-clear",
+          "暂不可结算订单（0）",
+          "settlement-status",
+          "data-settlement-open",
+          "历史逐单付款（0，不重复结算）"
+        ],
+        "ST-20261204-865d7c2a-a6c4-4ed4-86cc-46184c72afef": [
+          "close-drawer",
+          "data-settlement-csv",
+          "data-settlement-print",
+          "订单与商品明细（1笔）",
+          "付款凭证 1 · PAY-EXT-B.pdf",
+          "付款分摊明细",
+          "结算操作记录"
+        ]
+      }
+    }
+  ]
+}

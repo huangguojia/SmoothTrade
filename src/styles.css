@@ -1239,9 +1239,9 @@ textarea,option{color:var(--ink);font-family:inherit}
 .purchase-access-list article>button {justify-self:start}
 @media(max-width:720px){.purchase-access-list article {grid-template-columns:1fr;gap:8px}}
 @media(min-width:721px){
-  #workspace-content:has(.distributor-accounts) {display:block;overflow-y:auto}
-  #workspace-content:has(.distributor-accounts)>.panel {margin-top:8px}
-  #workspace-content:has(.distributor-accounts)>.panel>.scroll {flex:none;max-height:60vh;overflow:auto}
+  #workspace-content:is(:has(.distributor-accounts),:has(>.panel ~ .panel)) {display:block;overflow-y:auto}
+  #workspace-content:is(:has(.distributor-accounts),:has(>.panel ~ .panel))>.panel {margin-top:8px}
+  #workspace-content:is(:has(.distributor-accounts),:has(>.panel ~ .panel))>.panel>.scroll {flex:none;max-height:60vh;overflow:auto}
 }
 #workspace-content .distributor-accounts .data-table {min-width:980px}
 #workspace-content .distributor-accounts .data-table :is(th,td):last-child {min-width:188px}

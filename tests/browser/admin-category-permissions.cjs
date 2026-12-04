@@ -74,6 +74,7 @@ async function run(origin,password,root,seed=seedFullCatalog) {
         part.check(),
       ]);
       grantSaved=request.response();
+      assert.notEqual(await p.locator('#toast').textContent(),'运营品类权限已更新','服务器仍未保存时不能提示已更新');
       await p.locator('[data-new-category]').click();
       await p.locator('#new-category-name').fill('旅行用品');
       await p.locator('#new-category-reason').fill('授权保存期间提交');

@@ -90,7 +90,7 @@ async function prepare(origin,password,root){
   const db=new DatabaseSync(join(root,'db','profitflow.db'));
   try{
     const stamp=Date.now();
-    const quote={base:'USD',quote:'CNY',rate:7,source:'测试报价',updatedAt:new Date(stamp).toISOString(),validUntil:stamp+86400000};
+    const quote={base:'USD',quote:'CNY',rate:7,source:'测试报价',updatedAt:new Date(stamp).toISOString(),fetchedAt:stamp,validUntil:stamp+86400000};
     db.prepare('INSERT OR REPLACE INTO fx_rate_cache(pair,payload) VALUES(?,?)').run('USD/CNY',JSON.stringify(quote));
   }finally{db.close();}
   await completeSplitOrder(origin,password);
@@ -277,5 +277,6 @@ async function audit(origin,password,root){
   assert.deepEqual(issues,[]);
 }
 
-runLocalSite(audit).then(()=>console.log('PASS all role menus, workspaces and settlement tabs on desktop and mobile'))
+module.exports={menus,prepare,checkContent};
+if(require.main===module) runLocalSite(audit).then(()=>console.log('PASS all role menus, workspaces and settlement tabs on desktop and mobile'))
   .catch(e=>{console.error(e);process.exitCode=1;});

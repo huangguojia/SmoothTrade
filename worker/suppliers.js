@@ -165,11 +165,12 @@ async function suppliersApi(req,env,u,url){
   if(u.role!=='admin')return json({error:'仅管理员可以指定原本仓台账归属'},403);
   const id=path.split('/')[3];
   if(state.legacyWarehouseSupplierId)return json({error:'原本仓台账已归属供应商'},409);
-  if(!await env.DB.prepare("SELECT id FROM supplier_accounts WHERE id=? AND status='正常'").bind(id).first())return json({error:'请选择启用的供应商'},422);
+  const eligible="SELECT id FROM supplier_accounts WHERE id=? AND status='正常' AND supplier_type='self_operated'";
+  if(!await env.DB.prepare(eligible).bind(id).first())return json({error:'请选择启用的公司自营供应商承接原本仓台账'},422);
   const book = state.supplierStockBooks?.[id];
   if(book?.purchases?.length || book?.issues?.length)return json({error:'请选择尚无库存记录的供应商，避免合并两套存货成本'},409);
   const guard="EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=? AND json_extract(payload,'$.legacyWarehouseSupplierId')=?)";
-  const writes=await env.DB.batch([env.DB.prepare("UPDATE app_state SET payload=json_set(payload,'$.legacyWarehouseSupplierId',?),version=version+1,updated_by=?,updated_at=? WHERE id=1 AND version=?").bind(id,u.username,stamp,row.version),
+  const writes=await env.DB.batch([env.DB.prepare("UPDATE app_state SET payload=json_set(payload,'$.legacyWarehouseSupplierId',?),version=version+1,updated_by=?,updated_at=? WHERE id=1 AND version=? AND EXISTS ("+eligible+")").bind(id,u.username,stamp,row.version,id),
     supplierEvent(env,u,id,'承接原本仓台账',id,stamp,guard,[row.version+1,id])]);
   return writes[0].meta.changes?json({ok:true}):json({error:'台账已更新，请刷新'},409);
  }

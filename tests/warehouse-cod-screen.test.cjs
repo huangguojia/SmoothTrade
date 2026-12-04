@@ -43,7 +43,7 @@ summary({cancellationStatus:'已退款',cancellationRefundedAmount:20},'已退�
 summary({guaranteeStatus:'已担保',guaranteeAmount:15},'待核实代收 $60.00');
 summary({settlementStatus:'无需返款',creditDebt:3.5},'待冲抵授信 $3.50');
 summary({settlementStatus:'待补差额',paymentDue:2.4},'待补差额 $2.40');
-use('orderGroups','generateOrderNo');
+use('orderGroups','nextPurchaseBatch');
 use('outstandingCredit','reconcileCreditDebt');
 browser.db.orders=[
   {...sku,orderNo:'HELD',distributor:'Buyer',orderReviewStatus:'已确认',creditDebt:15,guaranteeStatus:'已担保'},

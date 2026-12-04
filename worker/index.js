@@ -1070,6 +1070,54 @@ async function commitCustomerGrant(env,row,state,u,customer,action,detail) {
     return json({error:'所选供应商已停用或不供应该品类，请重新选择'},422);
   return json({error:'数据已更新，请重新核对后保存',code:'VERSION_CONFLICT'},409);
 }
+async function updateAdminCustomerSetting(env, u, id, setting, body) {
+  if (u.role !== 'admin') return json({error:'仅管理员可修改此设置'},403);
+  if (!body || !Object.hasOwn(body,'expected')) return json({error:'请刷新并核对当前设置'},422);
+  const row = await env.DB.prepare('SELECT payload,version FROM business_state WHERE id=1').first();
+  const state = JSON.parse(row.payload), customer = state.customers.find(c => c.id === id);
+  if (!customer) return json({error:'分销商不存在'},404);
+  const value = body.value;
+  let before, action, target = customer.name, detail;
+  if (setting === 'status') {
+    if (!['正常','停用'].includes(value)) return json({error:'账号状态无效'},422);
+    before = customer.status;
+    customer.status = value;
+    action = '变更分销商账号状态';
+    detail = value;
+  } else {
+    const {kind,key} = body, reason = String(body.reason || '').trim();
+    if (!['sku','category'].includes(kind) || typeof key !== 'string' || !reason)
+      return json({error:'请填写价格对象和修改原因'},422);
+    const isSku = kind === 'sku';
+    const category = isSku ? state.skus.find(s => s.sku === key)?.category : key;
+    if (!customer.visibleCategories?.includes(category)) return json({error:'价格对象不在此分销商的品类范围内'},422);
+    if (value !== null && (!Number.isFinite(value) || orderMoney(value) !== value ||
+        (isSku ? value <= 0 : value < 0 || value > 1000))) return json({error:'价格或加价比例无效，最多两位小数'},422);
+    const field = isSku ? 'priceOverrides' : 'categoryMarkups';
+    const rules = {...state[field]?.[customer.name]};
+    before = Object.hasOwn(rules,key) ? rules[key] : null;
+    if (value === null) delete rules[key];
+    state[field] = {...state[field],[customer.name]:value === null ? rules : {...rules,[key]:value}};
+    action = (value === null ? '移除' : '修改') + (isSku ? '专属价格' : '品类成本加价');
+    target += '/' + key;
+    detail = JSON.stringify({before,after:value,reason});
+  }
+  if (before === value) return json({ok:true,state:publicState(state,u),version:row.version});
+  if (before !== body.expected) return json({error:'此设置已变更，请刷新并核对'},409);
+  const stamp = new Date().toISOString(), writer = u.username + ':' + crypto.randomUUID();
+  state.auditLogs = [{time:stamp,user:u.username,action,orderNo:target,detail},...(state.auditLogs || [])].slice(0,1000);
+  const guard = ' EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)';
+  const writes = [
+    env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?')
+      .bind(JSON.stringify(state),stamp,writer,row.version),
+    env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE'+guard)
+      .bind(stamp,u.username,u.role,action,target,detail,row.version+1,writer),
+  ];
+  if (setting === 'status' && value === '停用')
+    writes.push(env.DB.prepare('DELETE FROM sessions WHERE distributor_id=? AND'+guard).bind(id,row.version+1,writer));
+  const [saved] = await env.DB.batch(writes);
+  return saved.meta.changes ? json({ok:true,state:publicState(state,u),version:row.version+1}) : json({error:'记录已更新，请重新核对后保存'},409);
+}
 function buyerSupplierScopes(state,customer) {
   const parentId=state.channelProgram?.links?.find(l=>l.childId===customer?.id)?.parentId;
   const parent=parentId && state.customers.find(c=>c.id===parentId);
@@ -1077,14 +1125,20 @@ function buyerSupplierScopes(state,customer) {
 }
 // Omitting purchase scopes checks master-data ownership only. An empty purchase scope
 // still requires a live supplier, including accounts predating supplier-specific grants.
-function skuOwnerGuard(products,scopes=null) {
+function skuOwnerRequirements(products,scopes) {
   const pairs=new Map(products.map(p=>[p.sku,p.category]));
-  const args=pairs.size?[JSON.stringify(Array.from(pairs,([sku,category])=>{
+  return Array.from(pairs,([sku,category])=>{
     if(!scopes)return {sku,category};
     const lists=scopes.map(scope=>scope.find(r=>r.category===category)?.supplierIds).filter(Boolean);
     return {sku,category,purchase:true,allowed:lists.length?lists[0].filter(id=>lists.every(ids=>ids.includes(id))):undefined};
-  }))]:[];
+  });
+}
+function buildSkuOwnerGuard(requirements) {
+  const args=requirements.length?[JSON.stringify(requirements)]:[];
   return {args,sql:args.length?' AND NOT EXISTS ('+missingSkuOwnerSql+')':''};
+}
+function skuOwnerGuard(products,scopes=null) {
+  return buildSkuOwnerGuard(skuOwnerRequirements(products,scopes));
 }
 async function missingSkuOwnerError(env,guard) {
   if(!guard.args.length)return '';
@@ -2207,7 +2261,7 @@ function normalizeIncomingOrder(raw, label) {
     items,
   };
 }
-function groupedImportOrders(lines) {
+function groupedImportOrders(lines, byDistributor = false) {
   const groups = new Map(),
     fields = [
       "date",
@@ -2224,7 +2278,12 @@ function groupedImportOrders(lines) {
       "collectionAmount",
     ];
   for (const [i, line] of (lines || []).entries()) {
-    const key = String(line?.importGroup || `ROW-${i + 2}`).trim();
+    const label = String(line?.importGroup || `ROW-${i + 2}`).trim();
+    const name = String(line?.distributor || '').trim();
+    if (byDistributor && !name) throw Error(`第 ${i+2} 行缺少分销商`);
+    const key = byDistributor ? JSON.stringify([name,label]) : label;
+    if (!['','否','是','0','1','true','false','no','yes'].includes(String(line?.cod ?? '').trim().toLowerCase()))
+      throw Error(`第 ${i+2} 行的是否代收无效`);
     if (!groups.has(key)) groups.set(key, { ...line, items: [] });
     else {
       const head = groups.get(key);
@@ -2242,7 +2301,7 @@ function groupedImportOrders(lines) {
     groups.get(key).items.push({ sku: line.sku, qty: line.qty });
   }
   return [...groups.entries()].map(([key, value]) =>
-    normalizeIncomingOrder(value, key),
+    ({...normalizeIncomingOrder(value, key),distributor:String(value.distributor || '').trim()}),
   );
 }
 async function incomingPaymentProof(env,u,payment,cod,requestId,state){
@@ -2262,7 +2321,9 @@ async function incomingPaymentProof(env,u,payment,cod,requestId,state){
 }
 
 async function performOrderCollectionAction(env, u, action, body) {
-  if (u.role !== "distributor")
+  const opsImport = action === 'operations_import' && u.role === 'operations';
+  if (opsImport) action = 'import';
+  if (u.role !== "distributor" && !opsImport)
     return { error: "仅分销商可以创建或导入订单", status: 403 };
   if (!["create", "import"].includes(action))
     return { error: "不支持的订单操作", status: 404 };
@@ -2274,11 +2335,11 @@ async function performOrderCollectionAction(env, u, action, body) {
     ).first();
     if (!row) return { error: "数据库尚未初始化", status: 409 };
     const state = normalizeState(JSON.parse(row.payload)),
-      customer = (state.customers || []).find((c) => c.id === u.distributorId);
-    if (!customer || customer.status !== "正常")
+      buyer = (state.customers || []).find((c) => c.id === u.distributorId);
+    if (!opsImport && (!buyer || buyer.status !== "正常"))
       return { error: "分销商账号不可用", status: 403 };
     if (requestId) {
-      const prior = state.orders.filter(o => o.creationRequestId === requestId && o.distributor === customer.name);
+      const prior = state.orders.filter(o => o.creationRequestId === requestId && (opsImport ? o.importedBy === u.username : o.distributor === buyer.name));
       if (prior.length) return {ok:true,version:row.version,state:await orderResponseState(env,state,u),orderNos:[...new Set(prior.map(o=>o.orderNo))],lineCount:prior.length};
     }
   if(action === "create" && typeof body.order?.cod !== "boolean") return {error:"请明确选择订单类型",status:422};
@@ -2293,21 +2354,24 @@ async function performOrderCollectionAction(env, u, action, body) {
     try {
       incoming =
         action === "import"
-          ? groupedImportOrders(body.lines)
+          ? groupedImportOrders(body.lines,opsImport)
           : [normalizeIncomingOrder(body.order, "手动订单")];
     } catch (e) {
       return { error: e.message, status: 422 };
     }
     if (!incoming.length) return { error: "没有可导入的订单", status: 422 };
-    const refs = new Set(), orderProducts = [],
+    const refs = new Set(), productsByCustomer = new Map(), codByCustomer = new Map(),
       created = [],
       stamp = new Date().toLocaleString("sv-SE", {
         timeZone: "Asia/Shanghai",
         hour12: false,
-      }),
-      outstanding = serverCodOutstanding(state, customer.name);
-    let pendingCod = 0;
+      });
     for (const order of incoming) {
+      const customer = opsImport ? state.customers.find(c=>c.name===order.distributor) : buyer;
+      if (!customer || customer.status !== '正常') return {error:'分销商不存在或已停用',status:422};
+      if (opsImport && (channelLink(state,customer.id) || channelWaiting(state,customer)))
+        return {error:'二级分销订单须由分销商本人提交',status:403};
+      if (!productsByCustomer.has(customer)) productsByCustomer.set(customer,[]);
       const required = [
           ["date", "订单日期"],
           ["recipientName", "收件人"],
@@ -2326,6 +2390,7 @@ async function performOrderCollectionAction(env, u, action, body) {
       if (
         !/^\d{4}-\d{2}-\d{2}$/.test(order.date) ||
         Number.isNaN(Date.parse(`${order.date}T00:00:00Z`)) ||
+        new Date(`${order.date}T00:00:00Z`).toISOString().slice(0,10) !== order.date ||
         Number(order.date.slice(0, 4)) < 2000 ||
         Number(order.date.slice(0, 4)) > 2100
       )
@@ -2339,6 +2404,8 @@ async function performOrderCollectionAction(env, u, action, body) {
           return { error: `SKU 不存在：${item.sku || "未填写"}`, status: 422 };
         if (!(customer.visibleCategories || []).includes(sku.category))
           return { error: `无权采购品类 ${sku.category}`, status: 403 };
+        if (opsImport && !(u.categories || state.assignedCategories || []).includes(sku.category))
+          return {error:`运营账号未获授权管理品类 ${sku.category}`,status:403};
         if (!Number.isInteger(item.qty) || item.qty <= 0)
           return {
             error: `${order.label} 的 SKU ${item.sku} 数量必须为正整数`,
@@ -2354,12 +2421,13 @@ async function performOrderCollectionAction(env, u, action, body) {
         const expected = body.expectedPrices?.[item.sku];
         if (action === "create" && expected && (Number(expected.price) !== serverEffectivePrice(state,customer.name,item.sku) || expected.currency !== (sku.currency || "USD")))
           return {error:`SKU ${item.sku} 的价格或币种已更新，请刷新商品价格后重新确认订单`,status:409};
-        orderProducts.push(sku);
+        productsByCustomer.get(customer).push(sku);
         skuSeen.add(item.sku);
       }
       if (order.referenceNo) {
         const key = order.referenceNo.toLocaleLowerCase();
-        if (refs.has(key))
+        const refKey = JSON.stringify([customer.id,key]);
+        if (refs.has(refKey))
           return {
             error: `分销商订单号 ${order.referenceNo} 在本次提交中重复`,
             status: 422,
@@ -2374,7 +2442,7 @@ async function performOrderCollectionAction(env, u, action, body) {
             error: `分销商订单号 ${order.referenceNo} 已存在于系统订单 ${prior.orderNo}`,
             status: 409,
           };
-        refs.add(key);
+        refs.add(refKey);
       }
       let method = "",
         preset = { rate: 0, fixed: 0 };
@@ -2402,7 +2470,10 @@ async function performOrderCollectionAction(env, u, action, body) {
             error: `代收金额必须大于 0 且不超过单笔额度 ${customer.codLimit || 0}`,
             status: 422,
           };
-        pendingCod += order.collectionAmount;
+        if (!codByCustomer.has(customer)) codByCustomer.set(customer,{outstanding:serverCodOutstanding(state,customer.name),pending:0});
+        const amounts = codByCustomer.get(customer);
+        amounts.pending += order.collectionAmount;
+        const {outstanding,pending:pendingCod} = amounts;
         if (
           outstanding + pendingCod >
           Number(customer.codOutstandingLimit || 0)
@@ -2423,6 +2494,7 @@ async function performOrderCollectionAction(env, u, action, body) {
         state.orders.push({
           orderNo,
           creationRequestId: requestId,
+          ...(opsImport ? {importedBy:u.username} : {}),
           sourceHistoryId: sourceHistory?.id || null,
           referenceNo: order.referenceNo,
           date: order.date,
@@ -2473,7 +2545,7 @@ async function performOrderCollectionAction(env, u, action, body) {
     const errors = [...validate(state,previous,createdNos), ...validateOrderStateMachine({orders:newLines})];
     if (errors.length) return { error: errors[0], status: 422 };
     const label =
-        action === "import" ? "分销商批量导入订单" : "分销商手动创建订单",
+        opsImport ? "运营批量导入订单" : action === "import" ? "分销商批量导入订单" : "分销商手动创建订单",
       detail = `${created.length} 个订单，${created.reduce((n, x) => n + x.items, 0)} 条 SKU 明细`;
     state.auditLogs = [
       {
@@ -2488,7 +2560,8 @@ async function performOrderCollectionAction(env, u, action, body) {
     ].slice(0, 1000);
     const now=new Date().toISOString(),writer=u.username+':create:'+crypto.randomUUID();
     const guard=' WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)';
-    const ownership=skuOwnerGuard(orderProducts,buyerSupplierScopes(state,customer));
+    const requirements=Array.from(productsByCustomer,([customer,products])=>skuOwnerRequirements(products,buyerSupplierScopes(state,customer)));
+    const ownership=buildSkuOwnerGuard(requirements.flat());
     const stored = {...state,orders:[...previous.orders,...newLines]};
     const statements=[env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?'+ownership.sql).bind(JSON.stringify(stored),now,writer,row.version,...ownership.args)];
     for(const entry of created){
@@ -4384,11 +4457,17 @@ async function saveWorkspacePatch(env, row, state, u, body, scope) {
   const stamp = new Date().toISOString(), writer = u.username + ':' + crypto.randomUUID();
   const action = scope ? body.auditLogs[0].action : warehouse ? '供应商采购入库' : '维护内部账号';
   const ids = scope ? String(body.auditLogs[0].orderNo || '').slice(0,1000) : body.changes.filter(c=>c.key).map(c=>c.key).join(', ').slice(0,1000);
+  const revoked = !scope && !warehouse ? body.changes.flatMap(change =>
+    change.before.filter(old => !change.after.some(account => account.username === old.username &&
+      account.role === old.role && account.status === '正常')).map(old => old.username)
+  ) : [];
   const writes = await env.DB.batch([
     env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?')
       .bind(JSON.stringify(next),stamp,writer,row.version),
     env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)')
       .bind(stamp,u.username,u.role,action,ids,collection ? next.auditLogs[0].detail : action,row.version+1,writer),
+    ...(revoked.length ? [env.DB.prepare('DELETE FROM sessions WHERE username IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)')
+      .bind(JSON.stringify(revoked),row.version+1,writer)] : []),
   ]);
   if (!writes[0].meta.changes) return null;
   return json({ok:true,state:warehouse ? await supplierStockState(env,next,u) : publicState(next,u),version:row.version+1});
@@ -4463,6 +4542,9 @@ async function api(req, env, url, ctx) {
   }
   const u = await session(req, env);
   if (!u) return json({ error: "登录已失效" }, 401);
+  const adminSetting = url.pathname.match(/^\/api\/customers\/([^/]+)\/(pricing|status)$/);
+  if (adminSetting && req.method === 'POST')
+    return updateAdminCustomerSetting(env,u,decodeURIComponent(adminSetting[1]),adminSetting[2],await req.json().catch(()=>null));
   if (/^\/api\/customers\/[^/]+\/default-fees$/.test(url.pathname) && req.method==='POST') {
     if(!['admin','operations'].includes(u.role))return json({error:'当前角色只能查看分销商默认费用'},403);
     const id=decodeURIComponent(url.pathname.split('/')[3]),body=await req.json().catch(()=>null);
@@ -4837,7 +4919,7 @@ async function api(req, env, url, ctx) {
         },
         409,
       );
-    const state = normalizeState(JSON.parse(row.payload)),
+    const state = JSON.parse(row.payload),
       target = (state.systemUsers || []).find((x) => x.id === userId);
     if (!target) return json({ error: "内部账号不存在" }, 404);
     target.passwordHash = await strongHash(newPassword);
@@ -4894,7 +4976,7 @@ async function api(req, env, url, ctx) {
         },
         409,
       );
-    const state = normalizeState(JSON.parse(row.payload)),
+    const state = JSON.parse(row.payload),
       customer = (state.customers || []).find((c) => c.id === customerId);
     if (!customer) return json({ error: "分销商不存在" }, 404);
     customer.passwordHash = await strongHash(newPassword);
@@ -4934,7 +5016,7 @@ async function api(req, env, url, ctx) {
       "SELECT payload,version FROM business_state WHERE id=1",
     ).first();
     if (!row) return json({ error: "数据库尚未初始化" }, 409);
-    const state = normalizeState(JSON.parse(row.payload)),
+    const state = JSON.parse(row.payload),
       account = stateUser(state, u.username);
     if (!account || !(await verifyPassword(currentPassword, account.hash)))
       return json({ error: "当前密码不正确" }, 401);
@@ -5164,10 +5246,17 @@ async function api(req, env, url, ctx) {
     if (row && !secureAuditLogs(oldState, next, u))
       return json({ error: "审计记录只能由系统追加，不能修改或删除" }, 403);
     await credentials(oldState, next);
-    const errors = validate(next, oldState);
+    const changedOrders = scoped && body.changes.length && body.changes.every(c=>c.field==='orders')
+      ? new Set(body.changes.map(c=>c.key)) : null;
+    const errors = validate(next, oldState, changedOrders);
     if (errors.length) return json({ error: "数据验证失败", errors }, 422);
     if (row && !allowed(oldState, next, u))
       return json({ error: "当前角色无权修改这些数据" }, 403);
+    if (changedOrders) {
+      // StatePatch preserves the order of untouched rows, including duplicate historical lines.
+      const untouched = JSON.parse(row.payload).orders.filter(o=>!changedOrders.has(o.orderNo)).values();
+      next.orders = next.orders.map(o=>changedOrders.has(o.orderNo) ? o : untouched.next().value);
+    }
     const now = new Date().toISOString(),
       payload = JSON.stringify(next);
     const previousSkus=new Map((oldState?.skus||[]).map(p=>[p.sku,p]));
