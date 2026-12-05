@@ -1216,10 +1216,84 @@ textarea,option{color:var(--ink);font-family:inherit}
 }
 
 .channel-workspace {display:grid;gap:16px;min-width:0}
-.portal-results {display:grid;gap:16px;min-width:0}
-.channel-workspace .portal-filters {padding:0}
-.portal-filters input[type="search"] {min-width:15rem;max-width:100%}
-.portal-results .metric .channel-order-link {color:inherit;text-underline-offset:4px;text-decoration-thickness:1px}
+.distributor-portal,.portal-results {display:grid;grid-template-columns:minmax(0,1fr);gap:14px;min-width:0}
+.portal-head,.portal-report-head,.portal-detail-summary {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.portal-head h2 {font-size:var(--fs-lg);margin:0}
+.portal-head>div,.portal-report-actions,.portal-money-summary {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.distributor-portal .portal-filters {display:grid;grid-template-columns:minmax(130px,.85fr) repeat(2,minmax(130px,.8fr)) minmax(170px,1.55fr);align-items:end;padding:14px 16px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius)}
+.distributor-portal .portal-filters :is(label,input,select) {min-width:0;width:100%;box-sizing:border-box}
+.portal-results .metric-grid {margin:0;gap:10px;min-width:0}
+.portal-results .portal-metric {min-width:0;padding:0;position:relative}
+.portal-card-button,.portal-card-static {display:grid;align-content:start;gap:7px;padding:15px 17px;width:100%;height:100%;text-align:start;box-sizing:border-box}
+.portal-card-button {border:0;border-radius:inherit;background:transparent;color:inherit;font:inherit;cursor:pointer}
+.portal-card-button:hover,.portal-card-button[aria-pressed=true] {background:var(--brand-tint);box-shadow:inset 0 0 0 1px var(--brand-strong)}
+.portal-arrow {position:absolute;right:14px;top:12px;color:var(--brand-strong)}
+.portal-metric-label {color:var(--muted);font-size:var(--fs-1);padding-right:14px}
+.portal-metric .portal-card-button strong {color:var(--brand-strong)}
+.portal-results .metric strong {margin:0;font-size:var(--fs-xl);line-height:1.25}
+.portal-metric small,.portal-table,.portal-money-summary {font-variant-numeric:tabular-nums}
+.portal-results [hidden],.portal-cell-label,.portal-feedback:empty {display:none}
+.portal-results .portal-report {min-width:0;padding:0;overflow:hidden}
+.portal-report-head {padding:16px 18px;border-bottom:1px solid var(--line)}
+.portal-report-head h3 {margin:0;font-size:var(--fs-4)}
+.portal-report-head p {margin:5px 0 0;color:var(--muted);font-size:var(--fs-1);overflow-wrap:anywhere}
+.portal-feedback {margin:0;color:var(--muted);font-size:var(--fs-1)}
+.portal-switch {display:inline-flex;border:1px solid var(--line);border-radius:7px;padding:2px;margin:12px 16px 0;gap:2px}
+.portal-switch button {border:0;background:transparent;color:var(--muted);font:inherit;font-size:var(--fs-1);border-radius:5px;padding:6px 11px;cursor:pointer}
+.portal-switch button[aria-pressed=true] {color:var(--brand-strong);background:var(--brand-tint);font-weight:650}
+.portal-detail-summary {justify-content:flex-start;padding:10px 18px;gap:6px 20px}
+.portal-count,.portal-money-summary {margin:0;color:var(--muted);font-size:var(--fs-1)}
+.portal-count b,.portal-money-summary b {color:var(--ink);margin-left:4px}
+.portal-money-summary {gap:5px 18px}
+.portal-table-wrap {width:100%;min-width:0;overflow-x:auto}
+.portal-table {width:100%;border-collapse:collapse;font-size:var(--fs-1);line-height:1.5;text-align:start}
+.portal-table th,.portal-table td {padding:9px 11px;border-bottom:1px solid var(--line);text-align:start;overflow-wrap:anywhere;vertical-align:middle}
+.portal-table th {background:var(--surface-3);color:var(--muted);font-weight:600;white-space:nowrap}
+.portal-table tr:last-child td {border-bottom:0}
+.portal-table tbody tr:hover {background:var(--surface-3)}
+.portal-table .portal-number,.portal-kind {white-space:nowrap}
+.portal-table .channel-order-link {max-width:100%;overflow-wrap:anywhere;text-align:start;min-height:28px}
+.portal-kind {color:var(--green-ok);font-weight:650}
+.portal-kind.is-refund {color:var(--amber)}
+.portal-empty {margin:0;padding:24px 18px;color:var(--muted)}
+.portal-return {display:flex}
+.channel-workspace:has(>.portal-return) {grid-template-columns:minmax(0,1fr)}
+.channel-workspace:has(>.portal-return) :is(.panel,[data-child-funds],.scroll) {min-width:0;max-width:100%;box-sizing:border-box}
+.channel-workspace:has(>.portal-return) .scroll {overflow-x:auto}
+.channel-workspace:has(>.portal-return) [data-child-funds] select {max-width:100%}
+.drawer:has(#portal-original) {width:min(780px,100%);max-width:100vw;box-sizing:border-box;overflow:auto}
+.drawer:has(#portal-original) .drawer-head {position:sticky;top:0;background:var(--surface);z-index:1}
+.portal-order-meta {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin:16px 0;gap:12px}
+.portal-order-meta dt {color:var(--muted);font-size:var(--fs-1)}
+.portal-order-meta dd {margin:3px 0 0;overflow-wrap:anywhere}
+.portal-original-section {margin:16px 0;min-width:0}
+.portal-original-section h4 {margin:0 0 10px}
+.portal-original-section .portal-money-summary {margin:0 0 10px}
+.distributor-portal :is(button,input,select):focus-visible,#action-drawer:has(#portal-original) button:focus-visible {outline:2px solid var(--brand-strong);outline-offset:2px}
+@media(max-width:900px){
+  .distributor-portal .portal-filters {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:720px){
+  .portal-head,.portal-report-head {align-items:flex-start}
+  .portal-head>div,.portal-report-actions {gap:5px}
+  .distributor-portal .portal-filters {padding:10px;gap:8px}
+  .erp-shell .portal-results .metric-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .portal-card-static,.portal-card-button {padding:12px}
+  .portal-metric small {overflow-wrap:anywhere}
+  .portal-report-head {padding:12px}
+  .portal-switch {margin-left:12px}
+  .portal-detail-summary {padding:10px 12px}
+  .portal-table-wrap {overflow:visible}
+  .portal-table,.portal-table tbody {display:block;min-width:0}
+  .portal-table thead {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .portal-table tbody tr {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px;padding:12px;border-bottom:1px solid var(--line)}
+  .portal-table td {display:block;min-width:0;border:0;padding:0}
+  .portal-table td:nth-child(2),.portal-table .portal-reference {grid-column:1/-1}
+  .portal-table .portal-sequence {display:none}
+  .portal-cell-label {display:block;color:var(--muted);font-size:var(--fs-xs,11px)}
+  .portal-table .channel-order-link {min-height:30px}
+  .portal-table .portal-cell-value {overflow-wrap:anywhere}
+}
 .channel-form {display:flex;align-items:end;flex-wrap:wrap;gap:10px;padding:12px 16px}
 .channel-form label {display:grid;gap:4px;color:var(--muted);font-size:13px}
 .channel-form :is(input,select) {min-height:34px;padding:5px 9px;border:1px solid #cbd5e1;border-radius:5px;background:white;color:#172333}

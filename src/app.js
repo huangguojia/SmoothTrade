@@ -5905,6 +5905,7 @@ function closeDrawer() {
   if(typeof clearSupplierOrderPanel==='function')clearSupplierOrderPanel();
   byId("action-drawer").classList.remove("show");
   byId("drawer-backdrop").classList.remove("show");
+  if(typeof restorePortalOrderFocus==='function')restorePortalOrderFocus();
 }
 function updateCollectionFee(orderNo, method, rate, fixed) {
   const lines = db.orders.filter((x) => x.orderNo === orderNo),

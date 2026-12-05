@@ -1825,3 +1825,15 @@ B 净消费	Sub-distributor net spend	Consumo neto de subdistribuidores
 近 7 天	Last 7 days	Últimos 7 días
 历史流水日期待核对	Historical transactions with unverified dates	Movimientos históricos con fechas por verificar
 日期待核对	Date pending verification	Fecha por verificar
+入账日期	Posting date	Fecha de registro
+关闭订单详情	Close order details	Cerrar el detalle del pedido
+订单商品	Order items	Artículos del pedido
+订单商品 0 件	0 order items	0 artículos del pedido
+返回下级明细	Back to sub-distributors	Volver a los subdistribuidores
+返回 My Portal	Back to My Portal	Volver a My Portal
+明细类型	Detail view	Tipo de detalle
+流水笔数	Transactions	Movimientos
+原单实付	Order payments	Pagos del pedido
+原单已退	Order refunds	Reembolsos del pedido
+原单净消费	Order net spend	Consumo neto del pedido
+按下单日期列出，金额含原单全部收退款。	Orders use their placement date. Amounts include all payments and refunds for each order.	Los pedidos se filtran por fecha de creación. Los importes incluyen todos sus pagos y reembolsos.

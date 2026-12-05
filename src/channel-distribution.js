@@ -13,10 +13,11 @@ function channelTable(headers,rows,message){
   return rows.length?table(headers,rows):`<p class="channel-empty">${message}</p>`;
 }
 const channelMoney=cents=>money(cents/100,'USD');
-function childFundsPanel(accounts,role,selectedId=''){
+function childFundsPanel(accounts,role,selectedId='',links=[]){
   if(!accounts.length)return '';
   const w=accounts.find(account=>account.childId===selectedId)||accounts[0],buyer=role==='child';
-  const chooser=buyer?'':`<label>二级账号<select data-child-funds-select>${accounts.map(c=>`<option value="${esc(c.childId)}"${c.childId===w.childId?' selected':''}>${esc(c.name)} · ${esc(c.childId)}</option>`).join('')}</select></label>`;
+  const logins=new Map(links.map(l=>[l.childId,l.account]));
+  const chooser=buyer?'':`<label>二级账号<select data-child-funds-select>${accounts.map(c=>`<option value="${esc(c.childId)}"${c.childId===w.childId?' selected':''}>${esc(c.name)} · ${esc(logins.get(c.childId)||c.childId)}</option>`).join('')}</select></label>`;
   const summary=table(['可用余额','累计充值','累计余额支付','累计退回余额'],[[w.available,w.added,w.spent,w.returned].map(channelMoney)]);
   const deposit=role==='parent'?channelForm('child_topup',channelField('amount','实收充值金额 (USD)','type="number" min="0.01" step="0.01"')+
     channelField('reference','银行流水号','maxlength="100"')+channelField('voucher','凭证编号','maxlength="180"'),'登记充值到账',{childId:w.childId}):'';
@@ -173,12 +174,16 @@ document.addEventListener('change',e=>{
   if(e.target.name==='childId') filterChannelPrices(e.target.closest('[data-channel-action="price"]'));
 });
 let channelScrollToRefunds=false;
+async function fetchChannelData(){
+  const response=await fetch('/api/channels',{cache:'no-store'}),data=await response.json();
+  if(!response.ok)throw Error(data.error||'渠道数据读取失败');
+  return data;
+}
 async function loadChannelPanel(selected=''){
   const node=byId('channel-panel');if(!node)return;
   const role=currentRole,page=currentPage;
   try {
-    const response=await fetch('/api/channels',{cache:'no-store'}),d=await response.json();
-    if(!response.ok) throw Error(d.error||'渠道数据读取失败');
+    const d=await fetchChannelData();
     if(!node.isConnected) return;
     if(role==='distributor' && page===12){mountChannelPortal(node,d);return;}
     let html;
@@ -192,10 +197,18 @@ async function loadChannelPanel(selected=''){
       node.innerHTML=`<header class="orders-compact-head"><h2>${title}</h2></header>`+wallet+html;
     }else node.innerHTML=html+wallet;
     if(role==='finance')node.insertAdjacentHTML('beforeend','<div data-child-funds></div>');
+    if(role==='distributor' && d.tier===1 && [8,9,10].includes(page)){
+      node.insertAdjacentHTML('afterbegin','<div class="portal-return"><button type="button" class="action-button secondary" data-channel-portal-page="12">返回 My Portal</button></div>');
+    }
     const funds=node.querySelector('[data-child-funds]');
     if(funds){
-      const renderFunds=id=>{funds.innerHTML=childFundsPanel(d.childWallets,role==='finance'?'finance':d.tier===2?'child':'parent',id);};
+      const renderFunds=id=>{funds.innerHTML=childFundsPanel(d.childWallets,role==='finance'?'finance':d.tier===2?'child':'parent',id,role==='distributor'?d.links:[]);};
       renderFunds(channelSelectedChild);
+      if(page===8 && portalReturn?.owner===d.wallets[0]?.parentId && portalReturn?.balance){
+        const chooser=funds.querySelector('[data-child-funds-select]');
+        if(chooser?.value===portalReturn.balance){chooser.focus({preventScroll:true});funds.scrollIntoView({block:'nearest'});}
+        delete portalReturn.balance;
+      }
       funds.onchange=e=>{
         if(e.target.matches('[data-child-funds-select]')){channelSelectedChild=e.target.value;renderFunds(channelSelectedChild);}
       };

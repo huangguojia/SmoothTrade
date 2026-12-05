@@ -24,7 +24,8 @@ async function verifyPortalSample({a,b,finance},{orderCount,start,end}){
   const byOrder=new Map();
   for(const tr of await ledger.all()){
     const cells=await tr.locator('td').allInnerTexts();
-    const [,day,no,kind,amount,,ref,original]=cells;
+    const [,day,no,childName,kind,amount,,ref,original]=cells;
+    assert.equal(childName,'二级甲');
     if(!byOrder.has(no))byOrder.set(no,{});
     byOrder.get(no)[kind]={amount,day,ref,original};
   }
@@ -39,6 +40,12 @@ async function verifyPortalSample({a,b,finance},{orderCount,start,end}){
     assert.match(await drawer.innerText(),/CH-A/);
     for(const entry of [v['支付'],v['退款']])assert((await drawer.innerText()).includes(entry.ref));
     await a.locator('#close-drawer').click();
+  }
+  await detail.locator('.portal-switch [data-portal-view="orders"]').click();
+  for(const [no,v] of byOrder){
+    const row=await readRow(detail.locator('table'),no);
+    const net=Number(v['支付'].amount.slice(1))-Number(v['退款'].amount.slice(1));
+    assert.deepEqual([row['原单实付'],row['原单已退'],row['原单净消费']],[v['支付'].amount,v['退款'].amount,'$'+net.toFixed(2)]);
   }
   for(const [p,menu] of [[b,'订单售后'],[finance,'渠道收益结算']]){
     await go(p,menu);
