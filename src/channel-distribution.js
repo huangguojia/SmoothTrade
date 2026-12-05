@@ -78,6 +78,35 @@ function channelWallet(d,role,selected=''){
     (rows.length?panel('二级收退款与订单对账',child?'余额支付的退款自动退回「我的充值」。逐单付款的退款由一级分销商登记。':'商品差价归一级。平台按一级采购金额和订单费用扣款。',table(child?[...retailHeads,'状态']:[...retailHeads,'本单冻结','平台已扣','平台已退','原差价','已冲回差价','一级净差价','状态','操作'],rows)):'')+
     (entries.length?panel('预存款与收退款流水',child?'':'冻结金额按本账户的资金入账顺序列示来源。',table(child?['日期','系统订单号','业务','金额','流水号','原支付流水']:['一级分销商','日期','系统订单号','业务','金额','流水号','凭证编号','关联流水','资金来源与去向'],entries)):'');
 }
+const childManageButton='<button type="button" class="action-button secondary" data-child-screen="manage">管理下级</button>';
+const childCreateButton='<button type="button" class="action-button secondary" data-child-screen="create">创建下级</button>';
+function childCreatePanel(){
+  const fields='<label>姓名（选填）<input name="name" maxlength="80" autocomplete="off"></label>'+
+    channelField('account','登录邮箱','type="email" maxlength="254" autocomplete="off"')+
+    '<p class="child-create-help">系统会生成初始密码，创建成功后可复制给下级。</p>'+
+    '<label>初始充值（USD，选填）<input name="amount" type="number" min="0" step="0.01" placeholder="0.00"></label>'+
+    '<div class="child-create-proof" hidden>'+channelField('reference','银行流水号','disabled maxlength="100"')+channelField('voucher','凭证编号','disabled maxlength="180"')+'</div>';
+  return panel('我的下级','', '<div class="child-create-card"><h4>创建下级</h4>'+channelForm('create_child',fields,'创建账号')+'</div>',childManageButton);
+}
+function showChildCredentials(form,account,password){
+  const card=form.closest('.child-create-card');
+  card.innerHTML='<h4 tabindex="-1">下级账号已创建</h4><p>请将以下登录信息交给下级。离开此页后，初始密码将隐藏。</p>'+
+    '<label>登录邮箱<input readonly data-i18n-raw value="'+esc(account)+'"></label>'+
+    '<label>初始密码<input readonly data-i18n-raw value="'+esc(password)+'"></label>'+
+    '<div class="child-create-actions"><button type="button" class="action-button" data-child-copy>复制登录信息</button>'+childCreateButton+'</div><small role="status"></small>';
+  card.querySelector('h4').focus();
+  card.querySelector('[data-child-copy]').onclick=async()=>{
+    try{await navigator.clipboard.writeText(account+'\n'+password);card.querySelector('[role=status]').textContent='登录信息已复制';}
+    catch{card.querySelector('[role=status]').textContent='请手动复制邮箱与初始密码';}
+  };
+}
+document.addEventListener('input',e=>{
+  const form=e.target.closest('[data-channel-action="create_child"]');
+  if(!form || e.target.name!=='amount')return;
+  const required=e.target.valueAsNumber>0,proof=form.querySelector('.child-create-proof');
+  proof.hidden=!required;
+  for(const input of proof.querySelectorAll('input'))input.disabled=!required;
+});
 function channelRequests(d,role){
   const propose=role==='distributor'?channelForm('propose',channelField('account','下级登录账号','maxlength="50"'),'提交申请'):'';
   const rows=d.requests.map(r=>{
@@ -86,9 +115,9 @@ function channelRequests(d,role){
     if(role==='admin' && r.status==='待启用') action=channelForm('activate','','启用关系',{id:r.id});
     return [esc(r.parent),esc(r.account),esc(r.status),esc(r.decision||'—'),action||'—'];
   });
-  return panel(role==='distributor'?'我的下级':'二级分销关系','一级提交下级登录账号，运营审核后由管理员启用。新账号可在「账号与角色」中创建。',propose+
-    channelTable(['所属一级','下级账号','状态','审核意见','操作'],rows,'暂无渠道申请。'))+
-    (d.links.length?panel('已启用关系','',table(['一级分销商','二级分销商','启用日期'],d.links.map(l=>[esc(l.parent),esc(l.child),esc(l.at.slice(0,10))]))):'');
+  return panel(role==='distributor'?'管理下级':'二级分销关系','已有账号的绑定申请由运营审核、管理员启用。',propose+
+    channelTable(['所属一级','下级账号','状态','审核意见','操作'],rows,'暂无渠道申请。'),role==='distributor'?childCreateButton:'')+
+    (d.links.length?panel('已启用关系','',table(['一级分销商','二级分销商','登录账号','启用日期'],d.links.map(l=>[esc(l.parent),esc(l.child),esc(l.account),esc(l.at.slice(0,10))]))):'');
 }
 function channelPortalAccess(accounts){
   const options=accounts.filter(c=>!c.enabled).map(c=>`<option value="${esc(c.id)}">${esc(c.name)} · ${esc(c.account)}</option>`).join('');
@@ -98,7 +127,7 @@ function channelPortalAccess(accounts){
     channelTable(['已开通的一级','登录账号','状态','经办人','开通日期'],rows,'已开通 0 个账号'));
 }
 function channelPrices(d){
-  if(!d.links.length) return panel('渠道定价','','<p class="channel-empty">请先在「我的下级」申请并启用一个下级账号。</p>');
+  if(!d.links.length) return panel('渠道定价','','<p class="channel-empty">请先在「我的下级」创建或绑定下级账号。</p>');
   const children=d.links.map(l=>`<option value="${esc(l.childId)}" data-categories="${esc(JSON.stringify(l.categories))}">${esc(l.child)}</option>`).join('');
   const options=new Map();
   for(const p of d.products) for(const [scope,key,desc] of [['category',p.category,'品类'],['sku',p.sku,'SKU']]) {
@@ -229,7 +258,7 @@ async function openParentJournalOrder(button){
     portalOriginal(order,button,data.walletSales.find(s=>s.orderNo===no));
   }catch(error){if(button.isConnected)toast(error.message||'读取原单失败');}
 }
-async function loadChannelPanel(selected=''){
+async function loadChannelPanel(selected='',childScreen='create'){
   const node=byId('channel-panel');if(!node)return;
   const role=currentRole,page=currentPage;
   try {
@@ -238,7 +267,11 @@ async function loadChannelPanel(selected=''){
     if(role==='distributor' && page===12){mountChannelPortal(node,d);return;}
     let html;
     if(role==='distributor' && page===13)html='<div data-child-funds></div>';
-    else if(role==='distributor') html=page===8?channelRequests(d,role)+'<div data-child-funds></div>':page===9?channelPrices(d):page===10?channelEarnings(d,role)+channelRefunds(d,role):channelRefunds(d,role,selected);
+    else if(role==='distributor' && page===8){
+      html=childScreen==='manage' || (portalReturn?.owner===d.wallets[0]?.parentId && portalReturn?.balance)
+        ?channelRequests(d,role)+'<div data-child-funds></div>':childCreatePanel();
+    }
+    else if(role==='distributor') html=page===9?channelPrices(d):page===10?channelEarnings(d,role)+channelRefunds(d,role):channelRefunds(d,role,selected);
     else html=role==='finance'?channelEarnings(d,role)+channelRefunds(d,role):channelPortalAccess(d.portalAccounts)+channelRequests(d,role)+(role==='operations'?channelRefunds(d,role):'');
     const showWallet=role==='finance' || role==='distributor' && [10,11].includes(page);
     const wallet=showWallet?channelWallet(d,role,selected):'';
@@ -278,6 +311,8 @@ async function loadChannelPanel(selected=''){
   } catch(e) {if(node.isConnected) node.innerHTML=`<p>${esc(e.message)} <button class="action-button secondary" data-channel-retry>重新读取</button></p>`;}
 }
 document.addEventListener('click',e=>{
+  const childScreen=e.target.closest('[data-child-screen]');
+  if(childScreen)return loadChannelPanel('',childScreen.dataset.childScreen);
   const parentOrder=e.target.closest('[data-channel-parent-order]');
   if(parentOrder)return openParentJournalOrder(parentOrder);
   const order=e.target.closest('[data-channel-original-order]');
@@ -299,9 +334,23 @@ document.addEventListener('submit',async e=>{
     if(b.target){[b.scope,b.key,b.currency]=JSON.parse(b.target);delete b.target;}
     if(b.expected!==undefined)b.expected=Number(b.expected);
     const signature=JSON.stringify(b);
-    if(form.dataset.signature!==signature){form.dataset.signature=signature;form.dataset.request=crypto.randomUUID();}
+    if(form.dataset.signature!==signature){
+      form.dataset.signature=signature;form.dataset.request=crypto.randomUUID();
+      if(b.action==='create_child')form.initialPassword='Aa9!'+crypto.randomUUID().replaceAll('-','');
+    }
+    if(b.action==='create_child'){
+      // Kept only on this form so a lost response can be retried with the same credentials.
+      b.password=form.initialPassword;
+    }
     const r=await fetch('/api/channels',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...b,requestId:form.dataset.request})});
     const data=await r.json();if(!r.ok)throw Error(data.error||'保存失败');
+    if(b.action==='create_child'){
+      if(form.isConnected)showChildCredentials(form,b.account.trim().toLowerCase(),b.password);
+      return;
+    }
+    if(currentRole==='distributor' && currentPage===8 && form.isConnected){
+      await loadChannelPanel('','manage');toast('渠道记录已更新');return;
+    }
     await hydrateState();renderRole(currentRole,currentPage);toast('渠道记录已更新');
   } catch(error){msg.textContent=error.message;} finally{button.disabled=false;}
 });

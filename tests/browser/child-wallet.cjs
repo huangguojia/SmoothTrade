@@ -5,6 +5,7 @@ async function acceptChildFunds(context){
   const {a,b,finance,panel,submit,purchase,review,shipAndApproveRefund,checkFunds}=context;
   async function checkBook(page,menu,expected){
     await go(page,menu);
+    if(menu==='我的下级')await page.getByRole('button',{name:'管理下级',exact:true}).click();
     const section=panel(page,page===b?'我的充值':'下级充值与余额');
     const summary=section.locator('table').first();
     const row=await readRow(summary,/./);

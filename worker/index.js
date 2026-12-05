@@ -1056,6 +1056,32 @@ const permittedSkuOwnerSql = `a.id=${skuOwnerIdSql} AND (json_type(p.value,'$.pu
 const missingSkuOwnerSql = `SELECT json_extract(p.value,'$.sku') AS sku,json_type(p.value,'$.allowed') AS restricted,
   (SELECT status FROM supplier_accounts WHERE id=${skuOwnerIdSql}) AS ownerStatus FROM json_each(?) p
   WHERE NOT EXISTS (SELECT 1 FROM supplier_accounts a WHERE ${permittedSkuOwnerSql})`;
+function newDistributorCustomer(state,name,account,contact,passwordHash) {
+  const nextId = Math.max(0,...state.customers.map(c=>Number(String(c.id||"").match(/\d+/)?.[0]||0)))+1;
+  return {
+    id: `CUS-${String(nextId).padStart(3, "0")}`,
+    name,
+    company: name,
+    account,
+    passwordHash,
+    contact,
+    phone: "—",
+    visibleCategories: [],
+    supplierScope: [],
+    defaultPayment: "PayPal",
+    defaultShipping: "Company Direct",
+    allowCod: false,
+    codLimit: 0,
+    codOutstandingLimit: 0,
+    allowedCollectionMethods: [],
+    riskLevel: "待审核",
+    codEffectiveDate: "",
+    codApprovalReason: "",
+    riskNote: "待审核",
+    status: "正常",
+    createdAt: new Date().toISOString().slice(0, 10),
+  };
+}
 function customerPurchaseGrant(customer) {
   return {visibleCategories:customer.visibleCategories || [],supplierScope:customer.supplierScope || []};
 }
@@ -4910,36 +4936,7 @@ async function api(req, env, url, ctx) {
       )
     )
       return json({ error: "该分销商名称已存在" }, 409);
-    const nextId =
-        Math.max(
-          0,
-          ...(state.customers || []).map((c) =>
-            Number(String(c.id || "").match(/\d+/)?.[0] || 0),
-          ),
-        ) + 1,
-      customer = {
-        id: `CUS-${String(nextId).padStart(3, "0")}`,
-        name,
-        company: name,
-        account,
-        passwordHash: await strongHash(password, 60000),
-        contact,
-        phone: "—",
-        visibleCategories: [],
-        supplierScope: [],
-        defaultPayment: "PayPal",
-        defaultShipping: "Company Direct",
-        allowCod: false,
-        codLimit: 0,
-        codOutstandingLimit: 0,
-        allowedCollectionMethods: [],
-        riskLevel: "待审核",
-        codEffectiveDate: "",
-        codApprovalReason: "",
-        riskNote: "待审核",
-        status: "正常",
-        createdAt: new Date().toISOString().slice(0, 10),
-      };
+    const customer=newDistributorCustomer(state,name,account,contact,await strongHash(password,60000));
     state.customers.push(customer);
     const failed=await commitCustomerGrant(env,row,state,u,customer,'创建分销商账号',{account,...customerPurchaseGrant(customer)});
     if(failed)return failed;

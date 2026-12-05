@@ -27,6 +27,7 @@ async function openWalletPages({a,b,finance},childId,returned){
   const books=[];
   for(const [page,menu] of [[b,'我的充值'],[a,'我的下级'],[finance,'渠道收益结算']]){
     await go(page,menu);
+    if(menu==='我的下级')await page.getByRole('button',{name:'管理下级',exact:true}).click();
     const book=panel(page,page===b?'我的充值':'下级充值与余额');
     if(page!==b)await book.locator('[data-child-funds-select]').selectOption(childId);
     const summary=await readRow(book.locator('table').first(),/./);

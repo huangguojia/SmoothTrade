@@ -352,6 +352,24 @@ function channelTransfer(state,b) {
   channelCheck(!serverRefundReferenceOwner(state,reference,'','channel') && !paymentReferenceOwner(state,reference),'该流水已用于订单收退款',409);
   return {reference,voucher};
 }
+async function createPortalChild(env,state,u,b) {
+  const parent=channelCustomer(state,u.distributorId),book=channelBook(state);
+  channelCheck(u.role==='distributor' && channelPortalEligible(state,parent) && channelPortalGrant(state,parent.id),'仅已开通门户的一级分销商可发展下级',403);
+  const account=String(b.account||'').trim().toLowerCase(),name=String(b.name||'').trim()||account;
+  channelCheck(account.length<=254 && /^[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(account),'请输入有效的登录邮箱');
+  channelCheck((name===account || name.length<=80) && !/[<>\x00-\x1f]/.test(name),'请填写有效的下级姓名');
+  channelCheck(typeof b.password==='string' && b.password.length>=10 && b.password.length<=128 &&
+    /[a-z]/.test(b.password) && /[A-Z]/.test(b.password) && /\d/.test(b.password) && /[^a-zA-Z0-9]/.test(b.password),'初始密码格式无效');
+  channelCheck(!stateUser(state,account) && !book.requests.some(r=>r.account===account && r.status!=='已驳回') &&
+    !await env.DB.prepare('SELECT 1 FROM supplier_accounts WHERE username=? COLLATE NOCASE').bind(account).first(),'该登录账号已存在或已有绑定申请',409);
+  channelCheck(!state.customers.some(c=>String(c.name).trim().toLowerCase()===name.toLowerCase()),'该分销商名称已存在',409);
+  const amount=b.amount??'';
+  channelCheck(['string','number'].includes(typeof amount) && (amount==='' || /^\d+(?:\.\d{1,2})?$/.test(String(amount))),'初始充值须为非负金额，最多两位小数');
+  const child=newDistributorCustomer(state,name,account,account,await strongHash(b.password,60000));
+  state.customers.push(child);
+  book.links.push({childId:child.id,parentId:parent.id,at:new Date().toISOString(),by:u.username});
+  if(Number(amount)>0)walletMutate(state,u,{action:'child_topup',childId:child.id,amount,reference:b.reference,voucher:b.voucher});
+}
 async function channelApi(req,env,u) {
   if(!['distributor','operations','finance','admin'].includes(u.role)) return json({error:'当前角色无权访问渠道账'},403);
   if(!['GET','POST'].includes(req.method)) return json({error:'请求方法无效'},405);
@@ -391,7 +409,8 @@ async function channelApi(req,env,u) {
         if(product && scopes.length && await missingSkuOwnerError(env,skuOwnerGuard([product],scopes)))
           return json({error:'商品不在双方可采购的供应商范围内'},422);
       }
-      await channelMutate(state,u,b);
+      if(b.action==='create_child')await createPortalChild(env,state,u,b);
+      else await channelMutate(state,u,b);
       receipts.push({key,fingerprint});
       const at=new Date().toISOString(),writer=u.username+':channel:'+crypto.randomUUID();
       const result=await env.DB.batch([

@@ -24,7 +24,8 @@ async function check({origin,password,first,child}){
   }
   try{
     const [a,b,ops,finance]=await Promise.all(['distributor',child.account,'operations','finance'].map(pageFor));
-    await go(a,'我的下级');await a.locator('#channel-panel').getByText(child.name,{exact:true}).waitFor();
+    await go(a,'我的下级');await a.getByRole('button',{name:'管理下级',exact:true}).click();
+    await a.locator('#channel-panel').getByText(child.name,{exact:true}).waitFor();
     await go(a,'渠道定价');
     const price=a.locator('[data-channel-action=price]');
     await price.locator('[name=childId]').selectOption(child.id);
