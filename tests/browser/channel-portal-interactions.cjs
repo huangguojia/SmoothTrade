@@ -2,7 +2,7 @@ const assert=require('node:assert/strict');
 const {join}=require('node:path');
 
 // The same read-only checks run on an isolated journey and the retained acceptance orders.
-async function exercisePortal(page,{count,screenshots}){
+async function exercisePortal(page,{count,otherBuyers={},screenshots}){
   const portal=page.locator('#channel-panel'),summary=portal.locator('[data-portal-overview]'),detail=portal.locator('[data-portal-detail]');
   const period=portal.locator('[name=period]'),child=portal.locator('[name=child]');
   const card=v=>portal.locator('.metric-grid [data-portal-view="'+v+'"]');
@@ -22,6 +22,16 @@ async function exercisePortal(page,{count,screenshots}){
     const rows=summary.locator('tbody tr');await rows.first().waitFor();
     const children=await rows.evaluateAll(rr=>rr.map(r=>({id:r.querySelector('[data-child]').dataset.child,name:r.querySelectorAll('.portal-cell-value')[0].textContent})));
     assert(children.length>0);
+    const activity=name=>name.endsWith(' · channel.child')?[count,6]:otherBuyers[name.split(' · ').at(-1)]||[0,0];
+    const totals=children.reduce(([orders,events],c)=>{const [o,e]=activity(c.name);return [orders+o,events+e];},[0,0]);
+    assert.equal(await card('overview').locator('strong').innerText(),String(children.length));
+    async function openOverview(){
+      await card('overview').click();
+      assert.equal(await card('overview').getAttribute('aria-pressed'),'true');
+      assert(await summary.getByRole('heading',{name:'下级经营明细'}).evaluate(e=>e===document.activeElement));
+      assert(await detail.isHidden());
+    }
+    await openOverview();
     for(const p of months){await period.selectOption(p);await summary.locator('h3').waitFor();}
     await period.selectOption('custom');
     const start=portal.locator('[name=start]'),end=portal.locator('[name=end]'),valid=await start.inputValue();
@@ -32,12 +42,13 @@ async function exercisePortal(page,{count,screenshots}){
     for(const view of ['orders','ledger']){
       await card(view).click();
       assert.equal(await card(view).getAttribute('aria-pressed'),'true');
-      assert.equal(await detail.locator('tbody tr').count(),view==='orders'?count:6);
+      assert.equal(await card('overview').getAttribute('aria-pressed'),'false');
+      assert.equal(await detail.locator('tbody tr').count(),totals[view==='orders'?0:1]);
       assert.match(await detail.locator('.portal-report-head').innerText(),/全部直属 B/);
       await widthCheck(detail,width);
       await detail.locator('[data-portal-refresh]').click();
       await portal.getByText('已读取数据库最新数据',{exact:true}).waitFor();
-      assert.equal(await detail.locator('tbody tr').count(),view==='orders'?count:6);
+      assert.equal(await detail.locator('tbody tr').count(),totals[view==='orders'?0:1]);
       await snap(detail,view+'-'+width);
       const source=detail.locator('[data-portal-original]').first(),no=await source.textContent();
       await source.click();
@@ -51,18 +62,19 @@ async function exercisePortal(page,{count,screenshots}){
       if(view==='orders')await page.keyboard.press('Escape');else await dialog.getByRole('button',{name:'关闭订单详情'}).click();
       assert(await source.evaluate(e=>e===document.activeElement));
       await closeDetail();assert(await card(view).evaluate(e=>e===document.activeElement));
+      await card(view).click();await openOverview();
     }
     for(const c of children){
       const row=summary.locator('tr').filter({hasText:c.name});
       await row.locator('[data-portal-view="orders"]').click();
       assert.match(await detail.locator('.portal-report-head').innerText(),new RegExp(c.name));
-      const active=c.name.endsWith('channel.child');
-      assert.equal(await detail.locator('tbody tr').count(),active?count:0);
+      const [orders,events]=activity(c.name);
+      assert.equal(await detail.locator('tbody tr').count(),orders);
       await detail.locator('.portal-switch [data-portal-view="ledger"]').click();
-      assert.equal(await detail.locator('tbody tr').count(),active?6:0);
+      assert.equal(await detail.locator('tbody tr').count(),events);
       await detail.locator('.portal-switch [data-portal-view="orders"]').click();await closeDetail();
       await row.locator('[data-portal-view="ledger"]').click();
-      assert.equal(await detail.locator('tbody tr').count(),active?6:0);await closeDetail();
+      assert.equal(await detail.locator('tbody tr').count(),events);await closeDetail();
       await row.locator('[data-portal-view="balance"]').click();
       const chooser=portal.locator('[data-child-funds-select]');
       await chooser.waitFor();assert.equal(await chooser.inputValue(),c.id);
@@ -73,7 +85,11 @@ async function exercisePortal(page,{count,screenshots}){
     await period.selectOption('previous');assert.equal(await detail.locator('tbody tr').count(),0);
     await period.selectOption('month');assert.equal(await detail.locator('tbody tr').count(),6);
     await child.fill('没有这个客户');assert.equal(await detail.locator('tbody tr').count(),0);
-    await child.fill('二级甲');
+    await openOverview();assert.equal(await rows.count(),0);
+    assert.equal(await child.inputValue(),'没有这个客户');
+    await child.fill('二级甲');await card('orders').click();await openOverview();
+    assert.equal(await rows.count(),1);assert.equal(await child.inputValue(),'二级甲');
+    await card('ledger').click();
     for(const [id,heading] of [[8,'我的下级'],[9,'渠道定价'],[10,'渠道收益']]){
       await portal.locator('[data-channel-portal-page="'+id+'"]').click();
       await portal.getByRole('heading',{name:heading,exact:true}).first().waitFor();

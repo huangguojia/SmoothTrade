@@ -1,4 +1,4 @@
-const portalViews={orders:'下级订单',ledger:'收退款流水',undated:'历史流水日期待核对'};
+const portalViews={overview:'下级经营明细',orders:'下级订单',ledger:'收退款流水',undated:'历史流水日期待核对'};
 const portalNumber=(cents)=>'<span class="portal-number">'+channelMoney(cents)+'</span>';
 function portalLink(action,label,childId,name){
   return `<button type="button" class="channel-order-link" data-portal-view="${action}" data-child="${esc(childId)}" aria-label="${esc(name)}">${label}</button>`;
@@ -119,7 +119,7 @@ function mountChannelPortal(node,initialData){
     const t=report.totals,wallet=data.wallets[0];
     if(selected?.childId && !report.rows.some(r=>r.id===selected.childId))selected=null;
     cards.innerHTML=portalMetric('我的可用预存款',channelMoney(wallet.available),'当前 · 已冻结 '+channelMoney(wallet.frozen))+
-      portalMetric('直属 B 数量',data.links.length,'期间下单 B 数 '+t.active)+
+      portalMetric('直属 B 数量',data.links.length,'期间下单 B 数 '+t.active,'overview',!selected)+
       portalMetric('B 订单数',t.orders,'按下单日期','orders',selected?.view==='orders'&&!selected.childId)+
       portalMetric('B 净消费',channelMoney(t.net),'支付 '+channelMoney(t.paid)+' · 退款 '+channelMoney(t.refunded),'ledger',selected?.view==='ledger'&&!selected.childId);
     overview.hidden=!!selected;detail.hidden=!selected;
@@ -128,7 +128,7 @@ function mountChannelPortal(node,initialData){
       const rows=report.rows.map(c=>[esc(c.label),portalLink('orders',c.orders.length,c.id,c.label+' · 下级订单'),portalNumber(c.paid),portalNumber(c.refunded),
         portalLink('ledger',channelMoney(c.net),c.id,c.label+' · 收退款流水'),portalLink('balance',channelMoney(c.balance),c.id,c.label+' · 当前充值余额'),c.orders[0]?.day||'—']);
       const undated=report.undated.length?portalLink('undated','历史流水日期待核对 · '+report.undated.length,'','历史流水日期待核对'):'';
-      overview.innerHTML=reportPanel('下级经营明细',scopeText(),undated+portalTable(
+      overview.innerHTML=reportPanel(portalViews.overview,scopeText(),undated+portalTable(
         ['二级分销商','订单数','支付总额','退款总额','净消费','当前充值余额','期间最近下单日'],rows,'符合条件的下级 0 个'),false);
       return;
     }
@@ -184,7 +184,8 @@ function mountChannelPortal(node,initialData){
     if(!button.hasAttribute('data-portal-view'))return;
     const view=button.dataset.portalView,childId=button.dataset.child||'';
     if(view==='balance'){portalReturn={owner,selected,balance:childId};channelSelectedChild=childId;renderRole('distributor',8);return;}
-    selected={view,childId};render();detail.querySelector('h3')?.focus();
+    selected=view==='overview'?null:{view,childId};render();
+    (selected?detail:overview).querySelector('h3')?.focus();
   };
   updateOptions();render();
 }
