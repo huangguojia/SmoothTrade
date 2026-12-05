@@ -1216,6 +1216,10 @@ textarea,option{color:var(--ink);font-family:inherit}
 }
 
 .channel-workspace {display:grid;gap:16px;min-width:0}
+.portal-results {display:grid;gap:16px;min-width:0}
+.channel-workspace .portal-filters {padding:0}
+.portal-filters input[type="search"] {min-width:15rem;max-width:100%}
+.portal-results .metric .channel-order-link {color:inherit;text-underline-offset:4px;text-decoration-thickness:1px}
 .channel-form {display:flex;align-items:end;flex-wrap:wrap;gap:10px;padding:12px 16px}
 .channel-form label {display:grid;gap:4px;color:var(--muted);font-size:13px}
 .channel-form :is(input,select) {min-height:34px;padding:5px 9px;border:1px solid #cbd5e1;border-radius:5px;background:white;color:#172333}

@@ -101,6 +101,9 @@ async function journey(origin,password,root,onReady){
     await ops(path+'delivery',{});
   }
   await reviewAndShip(first,'CH-BUY-1',39,3,{'CH-A':2,'CH-B':1});
+  const [legacyReceipt]=(await view(a)).legacyRetailEntries;
+  assert.deepEqual([legacyReceipt.orderNo,legacyReceipt.kind,legacyReceipt.amount],[first,'receipt',3900]);
+  assert(!legacyReceipt.reference.includes('CH-BUY-1'));
   for(const api of [a,finance,ops]){
     const s=await snap(api,first);assert.deepEqual([s.gross,s.net,s.available],[600,600,600]);
   }
@@ -126,6 +129,8 @@ async function journey(origin,password,root,onReady){
   }
   const ret=await refund('goods',{sku:'CH-A',qty:1},'CH-REFUND-1');assert.equal(ret.amount,1200);
   const fee=await refund('fee',{amount:1},'CH-FEE-1');assert.equal(fee.amount,100);
+  const legacyRefunds=(await view(a)).legacyRetailEntries.filter(e=>e.orderNo===first && e.kind==='repay');
+  assert.deepEqual(legacyRefunds.map(e=>e.amount),[1200,100]);
   for(const api of [a,ops,finance]){
     const s=await snap(api,first);assert.deepEqual([s.gross,s.paid,s.reversal,s.net,s.available,s.status],[600,600,200,400,-200,'待抵扣']);
   }

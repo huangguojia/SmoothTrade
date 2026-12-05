@@ -320,7 +320,7 @@ async function accept(origin,password,receiptScenario){
     await enable.locator('select').selectOption(parentId);
     await channelSubmit(ops,enable);
     await go(a,'My Portal');
-    await a.getByRole('heading',{name:'下级订单',exact:true}).waitFor();
+    await a.getByRole('heading',{name:'下级经营明细',exact:true}).waitFor();
     await a.locator('[data-channel-portal-page="8"]').click();
     await channelSubmit(a,form(a,'propose'),{account:child.account});
     await go(ops,'分销商管理');let row=await readRow(panel(ops,'二级分销关系'),child.account);

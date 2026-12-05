@@ -4,6 +4,7 @@ const {runLocalSite}=require('../helpers/local-site.cjs');
 const {setup}=require('../channel-prepaid-journey.test.cjs');
 const {go,write,readRow}=require('./workspace-helpers.cjs');
 const {acceptChildFunds,acceptChildImport}=require('./child-wallet.cjs');
+const {verifyPortalSample}=require('./channel-portal-report.cjs');
 const {cancelSecondOrder}=require('./channel-prepaid-cancellation.cjs');
 
 async function shipAndApproveRefund({s1,s2,b,ops,submit},no){
@@ -99,8 +100,9 @@ async function accept(origin,password,{child,vendors},{childPassword=password,ch
     }
     await go(b,'采购付款');const payment=await readRow(panel(b,'付款记录'),no);
     assert.deepEqual([payment['应付金额'],payment['实付金额'],payment['付款方式']],['$39.00','$39.00','向一级付款']);
-    await cancelSecondOrder(context,no);
+    await cancelSecondOrder(context,no,checkRejection?3:2);
     await acceptChildFunds(context);
+    await verifyPortalSample(context,{orderCount:checkRejection?4:3});
     await acceptChildImport(context);
     assert.deepEqual(errors,[]);
     console.log('PASS Chromium prepaid USD 39 across A, B, operations, finance and two suppliers; freeze, reject, charge, ship and separate refunds.');

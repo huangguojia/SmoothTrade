@@ -55,7 +55,7 @@ function channelWallet(d,role,selected=''){
   const entries=d.walletEntries.filter(e=>!selected || e.orderNo===selected).slice().reverse().map(e=>{
     const source=byId.get(e.sourceId), related=source?[names[source.kind],source.reference,channelMoney(source.amount)].filter(Boolean).join(' · '):'—';
     const label=e.retailMethod==='balance'?(e.kind==='repay'?'退款退回二级余额':'二级余额支付'):names[e.kind];
-    const row=[esc(e.at.slice(0,10)),esc(e.orderNo||'充值'),esc(label),channelMoney(e.amount),esc(e.reference||'—')];
+    const row=[esc(channelBusinessDay(e.at)),esc(e.orderNo||'充值'),esc(label),channelMoney(e.amount),esc(e.reference||'—')];
     const trace=traceRows(e.fundingSources,'取自')+traceRows(e.fundingUses,'用于')+(e.untracedAmount?'待核对 '+channelMoney(e.untracedAmount):'');
     return child?row:[esc(d.wallets.find(w=>w.parentId===e.parentId)?.name),...row,esc(e.voucher||'—'),esc(related),trace||'—'];
   });
@@ -82,18 +82,6 @@ function channelPortalAccess(accounts){
   const rows=accounts.filter(c=>c.enabled).map(c=>[esc(c.name),esc(c.account),c.existingLink?'沿用已启用关系':'已开通',esc(c.by||'—'),esc(c.at?.slice(0,10)||'—')]);
   return panel('二级分销开通','开通后，一级可在 My Portal 管理下级、定价和预存款。',form+
     channelTable(['已开通的一级','登录账号','状态','经办人','开通日期'],rows,'已开通 0 个账号'));
-}
-function channelPortal(d){
-  const wallet=d.wallets[0];
-  const pending=d.walletSales.reduce((sum,s)=>sum+s.outstanding,0);
-  const cards=metric('可用预存款',channelMoney(wallet.available),'可冻结到新订单','$')+
-    metric('已冻结',channelMoney(wallet.frozen),'等待运营审核','$')+
-    metric('已启用下级',d.links.length,'直属二级账号','♙')+
-    metric('待退给二级',channelMoney(pending),'待登记实际退款','↩');
-  const actions=[[8,'我的下级'],[9,'渠道定价'],[10,'渠道收益']].map(([page,label])=>`<button type="button" class="action-button secondary" data-channel-portal-page="${page}">${label}</button>`).join(' ');
-  const rows=d.sales.slice().reverse().map(s=>[esc(s.orderNo),esc(s.child),esc(s.fulfillmentStatus||'—'),esc(s.status),s.fxPending?'汇率待确认':channelMoney(s.net)]);
-  return '<header class="orders-compact-head"><h2>My Portal</h2><div>'+actions+'</div></header><div class="metric-grid">'+cards+'</div>'+
-    '<div data-child-funds></div>'+panel('下级订单','',channelTable(['系统订单号','二级分销商','履约状态','渠道状态','一级净差价'],rows,'下级订单 0 笔'));
 }
 function channelPrices(d){
   if(!d.links.length) return panel('渠道定价','','<p class="channel-empty">请先在「我的下级」申请并启用一个下级账号。</p>');
@@ -192,9 +180,10 @@ async function loadChannelPanel(selected=''){
     const response=await fetch('/api/channels',{cache:'no-store'}),d=await response.json();
     if(!response.ok) throw Error(d.error||'渠道数据读取失败');
     if(!node.isConnected) return;
+    if(role==='distributor' && page===12){mountChannelPortal(node,d);return;}
     let html;
     if(role==='distributor' && page===13)html='<div data-child-funds></div>';
-    else if(role==='distributor') html=page===12?channelPortal(d):page===8?channelRequests(d,role):page===9?channelPrices(d):page===10?channelEarnings(d,role)+channelRefunds(d,role):channelRefunds(d,role,selected);
+    else if(role==='distributor') html=page===8?channelRequests(d,role)+'<div data-child-funds></div>':page===9?channelPrices(d):page===10?channelEarnings(d,role)+channelRefunds(d,role):channelRefunds(d,role,selected);
     else html=role==='finance'?channelEarnings(d,role)+channelRefunds(d,role):channelPortalAccess(d.portalAccounts)+channelRequests(d,role)+(role==='operations'?channelRefunds(d,role):'');
     const showWallet=role==='finance' || role==='distributor' && [10,11].includes(page);
     const wallet=showWallet?channelWallet(d,role,selected):'';

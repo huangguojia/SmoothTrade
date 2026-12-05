@@ -1009,13 +1009,13 @@ function publicState(state, u) {
     out.distributorStatement = name ? FinancialReporting.distributorStatement(out.orders,name) : [];
     for(const e of state.channelProgram?.walletEntries||[]) {
       if(e.kind!=='receipt' || !state.channelProgram.sales.some(s=>s.orderNo===e.orderNo && s.childId===customer?.id)) continue;
-      out.distributorStatement.push({kind:e.retailMethod==='balance'?'二级余额支付':'一级收款',orderNo:e.orderNo,sourceOrderNo:'',amount:e.amount/100,date:e.at.slice(0,10),state:'已到账',reference:e.reference,voucher:e.voucher,issues:[],reviews:[]});
+      out.distributorStatement.push({kind:e.retailMethod==='balance'?'二级余额支付':'一级收款',orderNo:e.orderNo,sourceOrderNo:'',amount:e.amount/100,date:channelBusinessDay(e.at),state:'已到账',reference:e.reference,voucher:e.voucher,issues:[],reviews:[]});
     }
     if(state.channelProgram) for(const r of state.channelProgram.refunds) {
       if(r.status!=='已退款' || !state.channelProgram.sales.some(s=>s.orderNo===r.orderNo && s.childId===customer?.id)) continue;
       if(!r.postedAt) continue;
       out.distributorStatement.push({kind:r.kind==='cancel'?'一级取消退款':r.kind==='fee'?'售后费用退款':'售后商品退款',orderNo:r.orderNo,sourceOrderNo:'',amount:r.amount/100,
-        date:r.postedAt.slice(0,10),state:'已退款',reference:r.reference,voucher:r.voucher,issues:[],reviews:[]});
+        date:channelBusinessDay(r.postedAt),state:'已退款',reference:r.reference,voucher:r.voucher,issues:[],reviews:[]});
     }
     out.orders = (out.orders || []).filter((x) => name && x.distributor === name);
     const sources = new Set(out.orders.filter(o=>o.cod).map(o=>o.orderNo));

@@ -93,7 +93,7 @@ function channelSales(state) {
     const paid=book.payouts.reduce((n,p)=>n+(p.allocations.find(a=>a.orderNo===sale.orderNo)?.amount||0),0);
     const net=gross-reversal,available=eligible && !held ? net-paid : Math.min(0,net-paid);
     const result={orderNo:sale.orderNo,parentId:sale.parentId,childId:sale.childId,
-      parent:channelCustomer(state,sale.parentId)?.name,child:h.distributor,date:h.date,items,
+      parent:channelCustomer(state,sale.parentId)?.name,child:h.distributor,date:h.date,createdAt:sale.createdAt||h.submittedAt||h.date,items,
       fxPending:lines.some(l=>l.fxPending),orderStatus:h.orderStatus,fulfillmentStatus,signed,eligible,held,voided,goods:items.reduce((n,i)=>n+i.goods,0),fees:channelCents(receipts.operation+receipts.logisticsCharge),
       gross,reversal,refundAmount,paid,net,available,status:voided?'已取消':held?'退款处理中':!eligible?'待满足结算条件':available<0?'待抵扣':available>0?'待结算':'已结清'};
     if (sale.model==='prepaid') {
@@ -127,6 +127,30 @@ function channelPayableGroups(sales) {
 function channelAllocationKey(parentId,allocations) {
   return hash(JSON.stringify([parentId,allocations]));
 }
+// Older orders were paid to the platform. Project confirmed retail movements only.
+// Identify those entries by order and ledger key without sharing the buyer's bank details with A.
+function legacyPortalEntries(state,sales,refunds){
+  const legacy=new Set(sales.filter(s=>s.model!=='prepaid').map(s=>s.orderNo));
+  if(!legacy.size)return [];
+  const orders=state.orders.filter(o=>legacy.has(o.orderNo));
+  const heads=new Map();
+  for(const line of orders)if(!heads.has(line.orderNo))heads.set(line.orderNo,line);
+  const entries=[];
+  for(const name of new Set(orders.map(o=>o.distributor))){
+    for(const row of FinancialReporting.distributorStatement(orders,name)){
+      const receipt=['原收款','补差收款'].includes(row.kind);
+      if(!receipt && !['取消退款','代收返款'].includes(row.kind))continue;
+      const head=heads.get(row.orderNo);
+      const at=row.at || (receipt && (row.key==='supplement'?head.reviewedAt:head.paymentReviewedAt||head.reviewedAt)) || '';
+      entries.push({orderNo:row.orderNo,kind:receipt?'receipt':'repay',amount:channelCents(row.amount),at,
+        reference:row.orderNo+'/'+row.key,retailMethod:'platform'});
+    }
+  }
+  for(const r of refunds)if(legacy.has(r.orderNo) && r.status==='已退款' && r.postedAt){
+    entries.push({orderNo:r.orderNo,kind:'repay',amount:r.amount,at:r.postedAt,reference:r.orderNo+'/'+r.id,retailMethod:'platform'});
+  }
+  return entries;
+}
 async function channelView(state,u) {
   const book=channelBook(state),id=u.distributorId,buyer=u.role==='distributor',link=buyer && channelLink(state,id);
   const staff=!buyer,ops=u.role==='operations';
@@ -139,7 +163,7 @@ async function channelView(state,u) {
     const summary={id:r.id,orderNo:r.orderNo,sku:r.sku,kind:r.kind,qty:r.qty,status:r.status,date:r.date};
     return sale.childId===id?{...summary,amount:r.amount,reason:r.reason,decision:r.decision,reference:r.reference}:sale.model==='prepaid'?{...summary,amount:r.amount,credit:r.credit,reference:r.reference,reason:r.reason}:{...summary,reversal:r.reversal};
   });
-  const links=book.links.filter(l=>staff||l.parentId===id).map(l=>({...l,parent:channelCustomer(state,l.parentId)?.name,child:channelCustomer(state,l.childId)?.name,categories:channelCustomer(state,l.childId)?.visibleCategories||[]}));
+  const links=book.links.filter(l=>staff||l.parentId===id).map(l=>({...l,parent:channelCustomer(state,l.parentId)?.name,child:channelCustomer(state,l.childId)?.name,account:channelCustomer(state,l.childId)?.account,categories:channelCustomer(state,l.childId)?.visibleCategories||[]}));
   const rules=book.rules.filter(r=>staff || r.parentId===id);
   const own=channelCustomer(state,id);
   const serverInventoryCache=buyer && !link ? serverInventory(state) : {};
@@ -160,8 +184,9 @@ async function channelView(state,u) {
   const childWallets=walletLinks.map(l=>childWallet(state,l.parentId,l.childId,true));
   const walletSales=sales.filter(s=>s.model==='prepaid').map(s=>buyer && s.childId===id?{orderNo:s.orderNo,due:s.due,received:s.received,refunded:s.refunded,outstanding:s.outstanding,status:s.status}:s);
   const walletEntries=buyer && link?entries.map(e=>({kind:e.kind,amount:e.amount,orderNo:e.orderNo,reference:e.reference,retailMethod:e.retailMethod,at:e.at})):walletFundingTrace(entries);
-  return {tier:link?2:1,portalAccounts,links,rules,products,payoutKeys,wallets,walletSales,walletEntries,childWallets,requests:book.requests.filter(r=>staff || r.parentId===id),
-    sales:sales.map(s=>buyer && s.childId===id ? {orderNo:s.orderNo,items:s.items.map(({sku,qty,price,currency})=>({sku,qty,price,currency})),signed:s.signed,eligible:s.eligible,goods:s.goods,fees:s.fees,refundAmount:s.refundAmount} : buyer ? {orderNo:s.orderNo,parentId:s.parentId,childId:s.childId,child:s.child,date:s.date,fxPending:s.fxPending,orderStatus:s.orderStatus,fulfillmentStatus:s.fulfillmentStatus,items:s.items,goods:s.goods,gross:s.gross,reversal:s.reversal,paid:s.paid,net:s.net,available:s.available,status:s.status} : s),
+  const legacyRetailEntries=buyer && !link && grantedParents.has(id)?legacyPortalEntries(state,sales,book.refunds):undefined;
+  return {tier:link?2:1,portalAccounts,links,rules,products,payoutKeys,wallets,walletSales,walletEntries,childWallets,legacyRetailEntries,requests:book.requests.filter(r=>staff || r.parentId===id),
+    sales:sales.map(s=>buyer && s.childId===id ? {orderNo:s.orderNo,items:s.items.map(({sku,qty,price,currency})=>({sku,qty,price,currency})),signed:s.signed,eligible:s.eligible,goods:s.goods,fees:s.fees,refundAmount:s.refundAmount} : buyer ? {orderNo:s.orderNo,parentId:s.parentId,childId:s.childId,child:s.child,date:s.date,createdAt:s.createdAt,fxPending:s.fxPending,orderStatus:s.orderStatus,fulfillmentStatus:s.fulfillmentStatus,items:s.items,goods:s.goods,gross:s.gross,reversal:s.reversal,paid:s.paid,net:s.net,available:s.available,status:s.status} : s),
     payouts:book.payouts.filter(p=>u.role==='finance'||u.role==='admin'||buyer && p.parentId===id),refunds};
 }
 function channelOrderPatchAllowed(state,change,u) {

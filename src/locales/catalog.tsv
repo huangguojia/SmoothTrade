@@ -1797,3 +1797,31 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 已退回二级充值余额	Refunded to sub-distributor balance	Devuelto al saldo del subdistribuidor
 将退回二级充值余额	Refund due to sub-distributor balance	Por devolver al saldo del subdistribuidor
 选择订单文件	Select order file	Seleccionar archivo de pedidos
+日期范围（北京时间）	Date range (Beijing time)	Período (hora de Pekín)
+直属 B 名称或账号	Sub-distributor name or login	Nombre o cuenta del subdistribuidor
+全部直属 B	All direct sub-distributors	Todos los subdistribuidores directos
+我的可用预存款	My available prepaid funds	Mis fondos prepagados disponibles
+直属 B 数量	Direct sub-distributors	Subdistribuidores directos
+期间下单 B 数	Ordered in period	Con pedidos en el período
+B 订单数	Sub-distributor orders	Pedidos de subdistribuidores
+B 净消费	Sub-distributor net spend	Consumo neto de subdistribuidores
+按下单日期	By order date	Por fecha de pedido
+支付总额	Total paid	Total pagado
+退款总额	Total refunded	Total reembolsado
+净消费	Net spend	Consumo neto
+当前充值余额	Current prepaid balance	Saldo prepago actual
+期间最近下单日	Last order in period	Último pedido del período
+下级经营明细	Sub-distributor activity	Actividad de subdistribuidores
+金额均为 USD。收退款按入账日期统计。	All amounts in USD. Payments and refunds use their posting dates.	Importes en USD. Los pagos y reembolsos se contabilizan por fecha de registro.
+符合条件的下级 0 个	0 matching sub-distributors	0 subdistribuidores coincidentes
+原单全部收退款	All payments and refunds for this order	Todos los pagos y reembolsos del pedido
+二级成交单价	Sub-distributor unit price	Precio unitario del subdistribuidor
+平台统一收款	Platform collection	Cobro de la plataforma
+请选择有效的起止日期	Select a valid date range	Seleccione un período válido
+收起明细	Close details	Cerrar detalles
+收退款流水	Payments and refunds	Pagos y reembolsos
+收退款流水 0 笔	0 payments and refunds	0 pagos y reembolsos
+二级分销尚未开通	Sub-distribution has not been enabled	La subdistribución aún no está habilitada
+近 7 天	Last 7 days	Últimos 7 días
+历史流水日期待核对	Historical transactions with unverified dates	Movimientos históricos con fechas por verificar
+日期待核对	Date pending verification	Fecha por verificar

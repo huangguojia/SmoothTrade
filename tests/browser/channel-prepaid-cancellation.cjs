@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict');
 const {go,write,readRow}=require('./workspace-helpers.cjs');
 
-async function cancelSecondOrder({a,b,finance,ops,s1,s2,panel,submit,purchase,review,checkFunds},first) {
+async function cancelSecondOrder({a,b,finance,ops,s1,s2,panel,submit,purchase,review,checkFunds},first,count=2) {
   const expected=(...amounts)=>amounts.map(n=>'$'+n.toFixed(2));
   async function checkPair(p,menu,second,posted) {
     await go(p,menu);
@@ -62,7 +62,8 @@ async function cancelSecondOrder({a,b,finance,ops,s1,s2,panel,submit,purchase,re
   const portal=a.locator('#channel-panel');
   const cards=portal.locator('.metric');
   await cards.first().waitFor();
-  assert.deepEqual(await cards.locator('strong').allTextContents(),['$33.00','$0.00','1','$0.00']);
+  assert.deepEqual(await cards.locator('strong').allTextContents(),['$33.00','1',String(count),'$27.00']);
+  await portal.locator('.metric [data-portal-view="orders"]').click();
   const orders=panel(a,'下级订单');
   assert.equal((await readRow(orders,first))['一级净差价'],'$4.00');
   assert.equal((await readRow(orders,second))['一级净差价'],'$0.00');
