@@ -33,4 +33,26 @@ assert.deepEqual(report(data,{...december,query:'不存在'}).rows,[]);
 const longerAlias={childId:'other',child:'同名客户',account:'test.first2'};
 const similar={...data,links:[...links,longerAlias]};
 for(const query of ['test.first','同名客户 · test.first'])assert.equal(report(similar,{...december,query}).rows.length,1);
+// Three active relationships, only one purchasing child. Empty accounts still have their own rows.
+const accounts=['channel.child','channel.child.b','channel.child.c'];
+const names=['二级甲','二级乙','二级丙'];
+const three={
+  links:accounts.map((account,i)=>({childId:account,child:names[i],account})),
+  sales:[1,2,3].map(n=>({orderNo:'SO-'+n,childId:accounts[0],createdAt:'2026-12-05'})),
+  childWallets:[{childId:accounts[0],available:2300}],
+  walletEntries:[1200,3900,1200].flatMap((refund,i)=>['receipt','repay'].map(kind=>({
+    orderNo:'SO-'+(i+1),kind,amount:kind==='receipt'?3900:refund,at:'2026-12-05'}))),
+};
+const period={start:'2026-12-01',end:'2026-12-05'};
+const all=report(three,period);
+assert.equal(all.rows.length,3);
+assert.equal(all.rows[0].id,accounts[0]);
+assert.deepEqual(all.totals,{orders:3,active:1,paid:11700,refunded:6300,net:5400});
+assert.deepEqual(all.rows.slice(1).map(r=>r.id).sort(),accounts.slice(1));
+for(const query of [names[1],accounts[2]]){
+  const only=report(three,{...period,query});
+  assert.equal(only.rows.length,1);
+  assert.deepEqual([only.rows[0].balance,only.rows[0].orders.length,only.rows[0].events.length],[0,0,0]);
+  assert.deepEqual(only.totals,{orders:0,active:0,paid:0,refunded:0,net:0});
+}
 console.log('PASS Shanghai month boundaries, transaction dates, original order trace and scoped child totals');
