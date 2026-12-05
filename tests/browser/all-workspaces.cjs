@@ -15,7 +15,7 @@ const menus={
   operations:['运营概览','订单管理','分销商管理','SKU 管理','供应商履约','供应商结算','报价导出','导入模板'],
   finance:'财务概览 收款对账 代收资金 返款复核 采购成本 利润报表 异常与审计 供应商结算 渠道收益结算'.split(' '),
   distributor:[...distributor.split(' '),'My Portal','我的下级','渠道定价','渠道收益'],
-  'audit.child':(distributor+' 订单售后').split(' '),
+  'audit.child':(distributor+' 我的充值 订单售后').split(' '),
   'sup.split.platform':suppliers,'sup.split.external':suppliers,
 };
 const pageTitles={'全局概览':'全局治理中心','专属价格':'分销商专属价格','代收费率':'代收方式与手续费','权限矩阵':'角色权限矩阵','审计日志':'全局审计日志','运营概览':'运营数据中心','报价导出':'报价与利润','财务概览':'财务控制中心','业务概览':'我的业务中心','商品与价格':'商品与专属价格'};

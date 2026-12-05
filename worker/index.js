@@ -1009,7 +1009,7 @@ function publicState(state, u) {
     out.distributorStatement = name ? FinancialReporting.distributorStatement(out.orders,name) : [];
     for(const e of state.channelProgram?.walletEntries||[]) {
       if(e.kind!=='receipt' || !state.channelProgram.sales.some(s=>s.orderNo===e.orderNo && s.childId===customer?.id)) continue;
-      out.distributorStatement.push({kind:'一级收款',orderNo:e.orderNo,sourceOrderNo:'',amount:e.amount/100,date:e.at.slice(0,10),state:'已到账',reference:e.reference,voucher:e.voucher,issues:[],reviews:[]});
+      out.distributorStatement.push({kind:e.retailMethod==='balance'?'二级余额支付':'一级收款',orderNo:e.orderNo,sourceOrderNo:'',amount:e.amount/100,date:e.at.slice(0,10),state:'已到账',reference:e.reference,voucher:e.voucher,issues:[],reviews:[]});
     }
     if(state.channelProgram) for(const r of state.channelProgram.refunds) {
       if(r.status!=='已退款' || !state.channelProgram.sales.some(s=>s.orderNo===r.orderNo && s.childId===customer?.id)) continue;
@@ -1173,7 +1173,9 @@ async function buyerCatalogState(env,state,u) {
   const view=publicState(state,u);
   if(view.channelTier===2){
     view.prepaidIntake=await channelPrepaidActive(env);
-    view.channelPayee=channelCustomer(state,channelLink(state,u.distributorId).parentId)?.name;
+    const parentId=channelLink(state,u.distributorId).parentId;
+    view.channelPayee=channelCustomer(state,parentId)?.name;
+    view.childAvailable=childWallet(state,parentId,u.distributorId).available;
   }
   if(u.role!=='distributor'||!view.skus.length)return view;
   const guard=skuOwnerGuard(view.skus,buyerSupplierScopes(state,view.customers[0]));
@@ -2361,7 +2363,10 @@ async function performOrderCollectionAction(env, u, action, body) {
       return { error: "分销商账号不可用", status: 403 };
     if (requestId) {
       const prior = state.orders.filter(o => o.creationRequestId === requestId && (opsImport ? o.importedBy === u.username : o.distributor === buyer.name));
-      if (prior.length) return {ok:true,version:row.version,state:await orderResponseState(env,state,u),orderNos:[...new Set(prior.map(o=>o.orderNo))],lineCount:prior.length};
+      if (prior.length) {
+        if(prior.some(o=>(o.channelRetailMethod||'direct')!==(body.retailMethod||'direct')))return {error:'该请求已按原付款方式提交，请核对原单',status:409};
+        return {ok:true,version:row.version,state:await orderResponseState(env,state,u),orderNos:[...new Set(prior.map(o=>o.orderNo))],lineCount:prior.length};
+      }
     }
   if(action === "create" && typeof body.order?.cod !== "boolean") return {error:"请明确选择订单类型",status:422};
     let sourceHistory = null;
@@ -2388,6 +2393,8 @@ async function performOrderCollectionAction(env, u, action, body) {
         hour12: false,
       });
     const prepaid=!!state.channelProgram && !!buyer && !!channelLink(state,buyer.id) && await channelPrepaidActive(env);
+    const retailMethod=body.retailMethod??'direct';
+    if(!['direct','balance'].includes(retailMethod) || (retailMethod==='balance' && !prepaid))return {error:'该订单不支持此付款方式',status:422};
     if(prepaid && (body.payment || incoming.some(order=>order.cod)))
       return {error:'二级新单由一级收款，请选择非代收，订单提交后向一级付款',status:422};
     for (const order of incoming) {
@@ -2563,7 +2570,7 @@ async function performOrderCollectionAction(env, u, action, body) {
     }
     try{for(const entry of created)await applyOrderFx(env,state,state.orders.filter(x=>x.orderNo===entry.orderNo));}catch(error){return {error:error.message,status:503};}
     if(prepaid) try {
-      for(const {orderNo} of created) walletReserve(state,prepaidSale(state,orderNo),state.orders.filter(x=>x.orderNo===orderNo),u);
+      for(const {orderNo} of created) walletReserve(state,prepaidSale(state,orderNo),state.orders.filter(x=>x.orderNo===orderNo),u,retailMethod);
     } catch(e) {return {error:e.message,status:e.status||422};}
     const createdNos = new Set(created.map(entry => entry.orderNo));
     const newLines = state.orders.filter(x => createdNos.has(x.orderNo));

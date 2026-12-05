@@ -1770,3 +1770,30 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 下级订单 0 笔	0 sub-distributor orders	0 pedidos de subdistribuidores
 渠道状态	Channel status	Estado del canal
 一级净差价	Parent net margin	Margen neto del distribuidor principal
+我的充值	My deposits	Mis recargas
+下级充值与余额	Sub-distributor deposits and balances	Recargas y saldos de subdistribuidores
+金额均为 USD，充值由所属一级按实际到账登记。	Amounts are in USD. Your parent distributor records deposits upon receipt.	Importes en USD. El distribuidor principal registra los depósitos recibidos.
+二级账号	Sub-distributor account	Cuenta de subdistribuidor
+可用余额	Available balance	Saldo disponible
+累计充值	Total deposits	Total recargado
+累计余额支付	Total paid from balance	Total pagado con saldo
+累计退回余额	Total refunded to balance	Total devuelto al saldo
+实收充值金额 (USD)	Deposit received (USD)	Depósito recibido (USD)
+登记充值到账	Record deposit	Registrar depósito
+充值到账	Deposit received	Depósito recibido
+余额支付	Balance payment	Pago con saldo
+退款退回余额	Refund to balance	Reembolso al saldo
+退款退回二级余额	Refund to sub-distributor balance	Reembolso al saldo del subdistribuidor
+二级余额支付	Sub-distributor balance payment	Pago con saldo del subdistribuidor
+北京时间	Beijing time	Hora de Pekín
+变动金额	Change	Movimiento
+变动后余额	Balance after entry	Saldo posterior
+原支付流水	Original payment reference	Referencia del pago original
+资金流水 0 笔	0 transactions	0 movimientos
+逐单向一级付款	Pay parent per order	Pagar al distribuidor principal por pedido
+使用充值余额全额付款	Pay in full from balance	Pagar todo con saldo
+我的充值余额	My prepaid balance	Mi saldo prepago
+充值余额支付	Paid from prepaid balance	Pagado con saldo prepago
+已退回二级充值余额	Refunded to sub-distributor balance	Devuelto al saldo del subdistribuidor
+将退回二级充值余额	Refund due to sub-distributor balance	Por devolver al saldo del subdistribuidor
+选择订单文件	Select order file	Seleccionar archivo de pedidos

@@ -155,10 +155,12 @@ async function channelView(state,u) {
     return {id:c.id,name:c.name,account:c.account,enabled:!!grant,existingLink:!!grant?.childId,by:grant?.by,at:grant?.at};
   }):undefined;
   const wallets=(u.role==='finance'||buyer&&!link)?walletParents.map(parentId=>({parentId,name:channelCustomer(state,parentId)?.name,...walletTotals(events.filter(e=>e.parentId===parentId))})):[];
-  const entries=events.filter(e=>u.role==='finance'||buyer && (e.parentId===id || myOrders.has(e.orderNo) && ['receipt','repay'].includes(e.kind)));
+  const entries=events.filter(e=>e.kind!=='child_topup' && (u.role==='finance'||buyer && (e.parentId===id || myOrders.has(e.orderNo) && ['receipt','repay'].includes(e.kind))));
+  const walletLinks=(buyer || u.role==='finance')?book.links.filter(l=>u.role==='finance'||l.parentId===id||l.childId===id):[];
+  const childWallets=walletLinks.map(l=>childWallet(state,l.parentId,l.childId,true));
   const walletSales=sales.filter(s=>s.model==='prepaid').map(s=>buyer && s.childId===id?{orderNo:s.orderNo,due:s.due,received:s.received,refunded:s.refunded,outstanding:s.outstanding,status:s.status}:s);
-  const walletEntries=buyer && link?entries.map(e=>({kind:e.kind,amount:e.amount,orderNo:e.orderNo,reference:e.reference,at:e.at})):walletFundingTrace(entries);
-  return {tier:link?2:1,portalAccounts,links,rules,products,payoutKeys,wallets,walletSales,walletEntries,requests:book.requests.filter(r=>staff || r.parentId===id),
+  const walletEntries=buyer && link?entries.map(e=>({kind:e.kind,amount:e.amount,orderNo:e.orderNo,reference:e.reference,retailMethod:e.retailMethod,at:e.at})):walletFundingTrace(entries);
+  return {tier:link?2:1,portalAccounts,links,rules,products,payoutKeys,wallets,walletSales,walletEntries,childWallets,requests:book.requests.filter(r=>staff || r.parentId===id),
     sales:sales.map(s=>buyer && s.childId===id ? {orderNo:s.orderNo,items:s.items.map(({sku,qty,price,currency})=>({sku,qty,price,currency})),signed:s.signed,eligible:s.eligible,goods:s.goods,fees:s.fees,refundAmount:s.refundAmount} : buyer ? {orderNo:s.orderNo,parentId:s.parentId,childId:s.childId,child:s.child,date:s.date,fxPending:s.fxPending,orderStatus:s.orderStatus,fulfillmentStatus:s.fulfillmentStatus,items:s.items,goods:s.goods,gross:s.gross,reversal:s.reversal,paid:s.paid,net:s.net,available:s.available,status:s.status} : s),
     payouts:book.payouts.filter(p=>u.role==='finance'||u.role==='admin'||buyer && p.parentId===id),refunds};
 }
@@ -167,7 +169,7 @@ function channelOrderPatchAllowed(state,change,u) {
   const lines=state.orders.filter(o=>o.orderNo===change.key);
   if(!Array.isArray(change.after)) return false;
   if(!sale) return change.after.every(line=>{
-    if(line.channelModel || line.channelWalletCharged || line.channelWholesaleCents) return false;
+    if(line.channelModel || line.channelWalletCharged || line.channelWholesaleCents || line.channelRetailMethod) return false;
     const customer=state.customers.find(c=>c.name===line.distributor);
     return lines.some(o=>o.distributor===line.distributor) || !customer || (!channelLink(state,customer.id) && !channelWaiting(state,customer));
   });
@@ -192,7 +194,7 @@ function channelMutate(state,u,b) {
     channelCheck(parent && child && parent.id!==child.id && parent.status==='正常' && child.status==='正常','上下级账号必须不同且可用');
     channelCheck(!channelLink(state,parent.id) && !channelLink(state,child.id) && !channelPortalGrant(state,child.id),'该关系会形成重复绑定或超过二级',409);
   };
-  if(['topup','parent_receipt','parent_refund'].includes(b.action)) return walletMutate(state,u,b);
+  if(['topup','child_topup','parent_receipt','parent_refund'].includes(b.action)) return walletMutate(state,u,b);
   if(b.action==='enable_portal') {
     role('admin','operations');
     const customer=channelCustomer(state,b.parentId);
@@ -284,8 +286,8 @@ function channelMutate(state,u,b) {
       Object.assign(r,{status:b.action==='reject_refund'?'已驳回':'待财务退款',decision:text(b.reason),reviewedBy:u.username,reviewedAt:now});
       const sale=prepaidSale(state,r.orderNo);
       if(sale && b.action==='approve_refund'){
-        walletCredit(state,sale,u,r.credit,r);
         r.status='待一级退款';
+        walletCredit(state,sale,u,r.credit,r);
       }
     }
   } else if(b.action==='payout') {

@@ -240,7 +240,7 @@ function roleNavigation(role) {
   const entries=nav.map(([, label, page], index) => ({label, page: page ?? index}));
   if(role==='distributor'){
     const base=entries.filter(i=>i.page<8);
-    if(db?.channelTier===2)return [...base,{label:'订单售后',page:11}];
+    if(db?.channelTier===2)return [...base,{label:'我的充值',page:13},{label:'订单售后',page:11}];
     if(!db?.channelPortalEnabled)return base;
   }
   return entries;
@@ -740,7 +740,7 @@ async function persistOrderAction(orderNo, action, payload = {}) {
 let pendingImportRequest=null;
 async function persistOrderCollectionAction(action, payload) {
   const importing = action==='import' || action==='operations_import';
-  if(importing){const fingerprint=JSON.stringify([action,sessionUser.username,payload.lines]);if(pendingImportRequest?.fingerprint!==fingerprint)pendingImportRequest={fingerprint,id:crypto.randomUUID()};payload={...payload,requestId:pendingImportRequest.id};}
+  if(importing){const fingerprint=JSON.stringify([action,sessionUser.username,payload.lines,payload.retailMethod]);if(pendingImportRequest?.fingerprint!==fingerprint)pendingImportRequest={fingerprint,id:crypto.randomUUID()};payload={...payload,requestId:pendingImportRequest.id};}
   if (syncing) return (toast("数据正在同步，请稍候"), null);
   syncing = true;
   try {
@@ -2646,7 +2646,7 @@ function openSingleOrder(fromTrial = false, history = null) {
   if(db.prepaidIntake){
     const type=byId('single-order-type');
     type.innerHTML='<option value="direct">向一级分销商付款</option>';
-    type.closest('.drawer-section').querySelector('.field-hint').textContent='提交成功后，请按系统订单号向所属一级付款。一级确认到账后，运营审核发货。';
+    type.closest('.drawer-section').querySelector('.field-hint').outerHTML=childCheckoutChoice('single-retail-method');
     byId('single-proof-title').closest('.drawer-section').hidden=true;
   }
   updateSinglePaymentFields();
@@ -2822,6 +2822,7 @@ async function submitSingleOrder() {
   }
   const result = await persistOrderCollectionAction("create", {
     payment,
+    retailMethod:byId('single-retail-method')?.value,
     requestId: singleOrderContext?.requestId,
     sourceHistoryId: singleOrderContext?.sourceHistoryId,
     acceptExpiredQuote: singleOrderContext?.acceptExpiredQuote,
@@ -2999,7 +3000,7 @@ function distributorOffsetDetails(o, entries, heading) {
 }
 function distributorDirectPaymentSummary(o, charges, {inline = false, statementEntries} = {}) {
   if(o.channelModel==='prepaid'){
-    const summary=`收款方 ${esc(o.channelPayee||'一级分销商')} · 一级已收 ${money(o.parentReceived||0)}`
+    const summary=`${o.channelRetailMethod==='balance'?'充值余额支付 · ':''}收款方 ${esc(o.channelPayee||'一级分销商')} · 一级已收 ${money(o.parentReceived||0)}`
       +(o.parentRefundDue?' · 待一级退款 '+money(o.parentRefundDue):'')+(o.parentRefunded?' · 已退 '+money(o.parentRefunded):'');
     return inline?summary:`<div class="formula-row">${summary}</div>`;
   }
@@ -3098,6 +3099,7 @@ function openRejectedOrderEditor(orderNo) {
   );
   if(o.channelModel==='prepaid'){
     byId('edit-order-cod').closest('.drawer-section').hidden=true;
+    if(o.channelRetailMethod==='balance')byId('rejected-items').insertAdjacentHTML('afterend','<p class="field-hint">重新提交时将按本次订单金额再次从我的充值余额扣款。</p>');
     document.querySelector('.drawer-actions [data-delete-rejected-order]')?.remove();
   }
 }
@@ -3174,7 +3176,7 @@ function openCancelRequest(orderNo) {
   showDrawer(
     "CANCEL REQUEST",
     `申请取消订单 · ${esc(orderNo)}`,
-    `<div class="validation-alert">${o.channelModel==='prepaid'?'运营审核期间暂停发货。取消获批后，由一级分销商按本单实收货款退款。':'运营审核期间暂停发货。批准取消后，按核实的收款计算现金退款，退回原单抵扣余额并恢复相应授信额度。'}</div>${o.channelModel==='prepaid'?prepaidCancellationRows(o,true):''}<div class="drawer-section"><label>取消原因（必填）<textarea id="cancel-request-reason" placeholder="请说明取消原因，便于运营审核"></textarea></label></div><div class="drawer-actions one"><button class="reject" data-submit-cancel-request="${esc(orderNo)}">提交取消申请</button></div>`,
+    `<div class="validation-alert">${o.channelRetailMethod==='balance'?'运营审核期间暂停发货。取消获批后，原付款将退回你的充值余额。':o.channelModel==='prepaid'?'运营审核期间暂停发货。取消获批后，由一级分销商按本单实收货款退款。':'运营审核期间暂停发货。批准取消后，按核实的收款计算现金退款，退回原单抵扣余额并恢复相应授信额度。'}</div>${o.channelModel==='prepaid'?prepaidCancellationRows(o,true):''}<div class="drawer-section"><label>取消原因（必填）<textarea id="cancel-request-reason" placeholder="请说明取消原因，便于运营审核"></textarea></label></div><div class="drawer-actions one"><button class="reject" data-submit-cancel-request="${esc(orderNo)}">提交取消申请</button></div>`,
   );
 }
 async function submitCancelRequest(orderNo) {
@@ -3293,7 +3295,7 @@ function distributorPaymentPage() {
           status(o.cod ? "代收" : "非代收", o.cod ? "blue" : "gray"),
           due,
           o.channelModel==='prepaid'?money(o.parentReceived):o.paidAmount ? money(o.paidAmount) : "—",
-          o.channelModel==='prepaid'?'向一级付款':o.paymentMethod || "—",
+          o.channelRetailMethod==='balance'?'充值余额支付':o.channelModel==='prepaid'?'向一级付款':o.paymentMethod || "—",
           orderPaymentBadge(o),
           o.reviewNote || "—",
           action,
@@ -4588,7 +4590,7 @@ function renderRole(role, page = 0) {
       distributorSettlementPage,
       distributorAccountPage,
       distributorStatementPage,
-      channelPage,channelPage,channelPage,channelPage,channelPage,
+      channelPage,channelPage,channelPage,channelPage,channelPage,channelPage,
     ],
     financeViews = [
       financeHome,
@@ -4900,6 +4902,7 @@ function openPurchaseImport() {
 }
 async function importFile(type, file) {
   const importUser=sessionUser;
+  const retailMethod=type==='distorder' && db.prepaidIntake?(byId('import-retail-method')?.value||'direct'):undefined;
   if (type === "purchase" && currentRole !== "supplier") throw Error("请使用供应商账号登记采购入库");
   if (syncing) throw Error("数据正在保存，请稍候再导入");
   if (syncTimer) {
@@ -4913,6 +4916,7 @@ async function importFile(type, file) {
   if(['sku','supplier-sku'].includes(type))throw Error('当前账号不能使用此导入入口');
   const sourceType = type === "distorder" ? "order" : type;
   const inputRows = await readRows(file, sourceType);
+  if(type==='distorder' && sessionUser!==importUser)throw Error('账号已改变，请重新选择订单文件');
   if (type==='purchase' && (sessionUser!==importUser || currentRole!=='supplier')) throw Error('登录账号已改变，请重新选择采购文件');
   const wideOrder =
     sourceType === "order" &&
@@ -4956,8 +4960,10 @@ async function importFile(type, file) {
     const operations = type === 'order';
     const result = await persistOrderCollectionAction(operations ? 'operations_import' : 'import', {
       lines: rows,
+      retailMethod,
     });
     if (!result) return;
+    if(!operations && byId('import-retail-method'))closeDrawer();
     applyPreset("all");
     if (operations) {
       opsOrderFlow = opsOrderType = "all";
@@ -6515,7 +6521,9 @@ byId("workspace-content").addEventListener("click", (e) => {
   if (b.dataset.purchaseDetail)
     return openPurchaseDetail(b.dataset.purchaseDetail);
   if (b.hasAttribute('data-purchase-import')) return openPurchaseImport();
-  if (b.dataset.import) byId(`file-${b.dataset.import}`).click();
+  if (b.dataset.import==='distorder' && db.prepaidIntake){
+    showDrawer('IMPORT','批量导入订单',childCheckoutChoice('import-retail-method')+'<div class="drawer-actions"><button class="approve" data-child-import-file>选择订单文件</button></div>');
+  }else if (b.dataset.import) byId(`file-${b.dataset.import}`).click();
   if (b.dataset.template) {
     if (["order", "distorder"].includes(b.dataset.template))
       orderTemplateWorkbook();
@@ -6562,6 +6570,7 @@ byId("action-drawer").addEventListener("change", (e) => {
   }
 });
 byId("action-drawer").addEventListener("click", (e) => {
+  if(e.target.closest('[data-child-import-file]'))return byId('file-distorder').click();
   const proof = e.target.closest("[data-cancel-proof-review]");
   if (proof) return openPaymentDrawer(proof.dataset.cancelProofReview);
   const order = e.target.closest("[data-funding-order]");
@@ -7025,6 +7034,7 @@ function prepaidCancellationRows(o,preview) {
   const staff=db.channelAccounting?.[o.orderNo];
   const row=(label,amount)=>`<div class="detail-row"><span>${label}</span><strong>${money(amount)}</strong></div>`;
   let html=staff?row(preview?'平台将退回一级预存款':'平台已退回一级预存款',(preview?staff.charged:staff.credited)/100):'';
+  if(o.channelRetailMethod==='balance')return html+row(preview?'将退回二级充值余额':'已退回二级充值余额',preview?(staff?staff.due/100:o.parentReceived):(staff?staff.cancelRefunded/100:o.parentRefunded));
   if(preview)return html+row('一级应退给二级',staff?staff.due/100:o.parentReceived);
   html+=row('一级已退给二级',staff?staff.cancelRefunded/100:o.parentRefunded);
   return html+row('一级待退给二级',staff?staff.outstanding/100:o.parentRefundDue);
@@ -7669,6 +7679,9 @@ document.addEventListener('change',e=>{
   byId(e.target.id)?.focus();
 });
 
+function childCheckoutChoice(id){
+  return `<label>付款方式<select id="${id}"><option value="direct">逐单向一级付款</option><option value="balance">使用充值余额全额付款</option></select></label><p class="field-hint">我的充值余额 ${money((db.childAvailable||0)/100)} USD</p>`;
+}
 function updateSinglePaymentFields(){
  const type=byId('single-order-type')?.value;if(type===undefined)return;
  const cod=type==='cod';byId('single-cod').checked=cod;
@@ -7684,7 +7697,7 @@ function singleOrderSummaryText(){
  const p=distributorProfile(),fees=orderCategoryFees(db,p,items);let products=0,valid=true;
  for(const x of items){const sku=db.skus.find(s=>s.sku===x.sku);if(!sku){valid=false;continue;}const rate=sku.currency==='CNY'?(validLatestFx()?latestFx.rate:0):1;if(!rate){valid=false;continue;}products+=effectivePrice(p.name,x.sku)*x.qty/rate;}
  const cod=type==='cod',amount=Number(byId('single-collection-amount').value),method=byId('single-collection-method').value,preset=collectionMethods[method]||{},fee=roundMoney(amount*Number(preset.rate||0)/100+Number(preset.fixed||0)),total=roundMoney(products+fees.operation+fees.logistics),net=roundMoney(amount-fee-total);
- if(db.prepaidIntake)return valid?`向一级分销商 ${db.channelPayee||''} 支付 ${money(total)}（商品 ${money(products)} + 操作 ${money(fees.operation)} + 物流 ${money(fees.logistics)}）。请在订单提交成功后付款。`:'商品或汇率待核对';
+ if(db.prepaidIntake)return valid?`向一级分销商 ${db.channelPayee||''} 支付 ${money(total)}（商品 ${money(products)} + 操作 ${money(fees.operation)} + 物流 ${money(fees.logistics)}）。`+(byId('single-retail-method')?.value==='balance'?'提交时从我的充值余额全额扣款。':'请在订单提交成功后付款。'):'商品或汇率待核对';
  return [cod?'订单类型：公司代收客户货款':'订单类型：非代收 · 分销商自行收款',valid?`预计采购费用：${money(total)}（商品 ${money(products)} + 操作 ${money(fees.operation)} + 物流 ${money(fees.logistics)}）`:'预计采购费用：汇率或商品待核对',...(cod?[`代收方式：${method}；代收金额：${money(amount)}；手续费：${money(fee)}`,valid?`${net>=0?'预计待返':'预计资金缺口'}：${money(Math.abs(net))}`:'待返金额待核对']:[]),`凭证：${singleOrderProofFiles.length} 份；填报实际金额：${money(Number(byId('single-paid').value||0))}`,'预计金额以运营审核锁定为准；上传凭证不代表到账已确认。'].join('\n');
 }
 function updateSingleOrderSummary(){const el=byId('single-order-summary');if(el)el.textContent=singleOrderSummaryText();}

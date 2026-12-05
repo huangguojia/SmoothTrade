@@ -3,9 +3,27 @@ const {chromium}=require('playwright');
 const {runLocalSite}=require('../helpers/local-site.cjs');
 const {setup}=require('../channel-prepaid-journey.test.cjs');
 const {go,write,readRow}=require('./workspace-helpers.cjs');
+const {acceptChildFunds,acceptChildImport}=require('./child-wallet.cjs');
 const {cancelSecondOrder}=require('./channel-prepaid-cancellation.cjs');
 
-async function accept(origin,password,{child,vendors},{childPassword=password,checkRejection=true}={}){
+async function shipAndApproveRefund({s1,s2,b,ops,submit},no){
+    for(const [i,p] of [s1,s2].entries()){
+      await go(p,'订单管理');
+      const row=p.locator('.supplier-orders-table tr').filter({hasText:no});
+      assert.match(await row.innerText(),i?/\$7\.00/:/\$16\.00/);
+      await row.locator('[data-supplier-task]').click();await p.locator('#unified-carrier').selectOption({label:'UPS'});
+      await p.locator('#unified-tracking').fill(no+'-TRACK-'+i);
+      await write(p,p.locator('[data-unified-submit="ship"]'),'/action');
+    }
+    await go(ops,'订单管理');await write(ops,ops.locator('[data-confirm-delivery="'+no+'"]'),'/delivery');
+    await go(b,'我的订单');await b.locator('[data-channel-order="'+no+'"]').click();
+    const form=b.locator('[data-channel-action="refund"]').filter({has:b.locator('[name=kind][value=goods]')});
+    await form.locator('[name=sku]').selectOption('CH-A');await form.locator('[name=qty]').fill('1');await form.locator('[name=reason]').fill('退一件');
+    await write(b,form.getByRole('button'),'/channels');
+    await go(ops,'订单管理');await ops.locator('[data-channel-review]').click();await submit(ops,'approve_refund');
+}
+
+async function accept(origin,password,{child,vendors},{childPassword=password,checkRejection=true,fundedScenario}={}){
   const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
   const errors=[];
   async function login(username){
@@ -22,7 +40,7 @@ async function accept(origin,password,{child,vendors},{childPassword=password,ch
   }
   try {
     const [a,b,finance,ops,s1,s2]=await Promise.all(['distributor',child.account,'finance','operations',...vendors.map(v=>v.username)].map(login));
-    async function purchase(reference,short=false){
+    async function purchase(reference,short=false,retailMethod='direct'){
       await go(b,'创建与导入订单');
       await b.locator('[data-single-order]').first().click();
       for(const [k,v] of Object.entries({reference,recipient:'样单',address1:'1 Test Road',city:'City',state:'CA',postal:'90001'}))
@@ -34,6 +52,7 @@ async function accept(origin,password,{child,vendors},{childPassword=password,ch
         await item.locator('.single-sku').fill(v.sku);await item.locator('[data-pick-single-sku]').click();
         await item.locator('.single-qty').fill(i?'1':'2');
       }
+      await b.locator('#single-retail-method').selectOption(retailMethod);
       assert.equal(await b.locator('#single-paid').isVisible(),false);
       assert.match(await b.locator('#single-order-summary').innerText(),/向一级分销商.*39\.00/);
       const response=b.waitForResponse(r=>r.request().method()==='POST' && r.url().endsWith('/actions/create'));
@@ -52,6 +71,8 @@ async function accept(origin,password,{child,vendors},{childPassword=password,ch
       if(!approve)await ops.locator('#order-review-note').fill('地址待核实');
       await write(ops,ops.locator('[data-review-order][data-decision="'+(approve?'approve':'reject')+'"]'),'/review_order');
     }
+    const context={a,b,finance,ops,s1,s2,panel,submit,purchase,review,checkFunds,shipAndApproveRefund};
+    if(fundedScenario){await fundedScenario(context);assert.deepEqual(errors,[]);return;}
     await purchase('钱包余额不足',true);
     await go(finance,'渠道收益结算');
     await submit(finance,'topup',{amount:33,reference:'UI-DEP-33',voucher:'DEP'});
@@ -65,20 +86,7 @@ async function accept(origin,password,{child,vendors},{childPassword=password,ch
     await go(a,'渠道收益');await submit(a,'parent_receipt',{amount:39,reference:'UI-BUY-39',voucher:'BUY'});
     await review(no,true);
     await checkFunds(finance,'渠道收益结算',['$0.00','$0.00','$0.00']);
-    for(const [i,p] of [s1,s2].entries()){
-      await go(p,'订单管理');
-      const row=p.locator('.supplier-orders-table tr').filter({hasText:no});
-      assert.match(await row.innerText(),i?/\$7\.00/:/\$16\.00/);
-      await row.locator('[data-supplier-task]').click();await p.locator('#unified-carrier').selectOption({label:'UPS'});
-      await p.locator('#unified-tracking').fill('WALLET-TRACK-'+i);
-      await write(p,p.locator('[data-unified-submit="ship"]'),'/action');
-    }
-    await go(ops,'订单管理');await write(ops,ops.locator('[data-confirm-delivery="'+no+'"]'),'/delivery');
-    await go(b,'我的订单');await b.locator('[data-channel-order="'+no+'"]').click();
-    const form=b.locator('[data-channel-action="refund"]').filter({has:b.locator('[name=kind][value=goods]')});
-    await form.locator('[name=sku]').selectOption('CH-A');await form.locator('[name=qty]').fill('1');await form.locator('[name=reason]').fill('退一件');
-    await write(b,form.getByRole('button'),'/channels');
-    await go(ops,'订单管理');await ops.locator('[data-channel-review]').click();await submit(ops,'approve_refund');
+    await shipAndApproveRefund(context,no);
     await checkFunds(a,'渠道收益',['$10.00','$0.00','$10.00']);
     let r=await readRow(panel(a,'二级收退款与订单对账'),no);
     assert.deepEqual([r['平台已退'],r['待退二级'],r['已退二级'],r['一级净差价']],['$10.00','$12.00','$0.00','$4.00']);
@@ -91,7 +99,9 @@ async function accept(origin,password,{child,vendors},{childPassword=password,ch
     }
     await go(b,'采购付款');const payment=await readRow(panel(b,'付款记录'),no);
     assert.deepEqual([payment['应付金额'],payment['实付金额'],payment['付款方式']],['$39.00','$39.00','向一级付款']);
-    await cancelSecondOrder({a,b,finance,ops,s1,s2,panel,submit,purchase,review,checkFunds},no);
+    await cancelSecondOrder(context,no);
+    await acceptChildFunds(context);
+    await acceptChildImport(context);
     assert.deepEqual(errors,[]);
     console.log('PASS Chromium prepaid USD 39 across A, B, operations, finance and two suppliers; freeze, reject, charge, ship and separate refunds.');
   }finally{await browser.close();}
