@@ -57,7 +57,7 @@ function walletFundingTrace(entries) {
 function walletEntry(state,u,kind,amount,fields) {
   channelCheck(Number.isSafeInteger(amount) && amount>=0,'预存款金额无效');
   const e={id:crypto.randomUUID(),kind,amount,...fields,at:new Date().toISOString(),by:u.username};
-  if(e.retailMethod==='balance') e.reference='BW-'+e.id;
+  if(e.retailMethod==='balance' || (kind==='child_topup' && !e.reference)) e.reference='BW-'+e.id;
   (channelBook(state).walletEntries??=[]).push(e);
   return e;
 }
@@ -140,7 +140,9 @@ function walletMutate(state,u,b) {
     const amount=channelCents(Number(b.amount));
     channelCheck(['string','number'].includes(typeof b.amount) && Number.isSafeInteger(amount) && amount>0 && amount/100===Number(b.amount),'充值金额须为正数，最多两位小数');
     channelCheck(Number.isSafeInteger(childWallet(state,link.parentId,b.childId).available+amount),'充值后余额超出可记账范围');
-    walletEntry(state,u,'child_topup',amount,{parentId:link.parentId,childId:b.childId,...transfer()});
+    // Older clients supplied bank references. Keep their original reference and duplicate check.
+    const legacyTransfer=b.reference || b.voucher ? transfer() : {};
+    walletEntry(state,u,'child_topup',amount,{parentId:link.parentId,childId:b.childId,...legacyTransfer});
     return;
   }
   if (b.action==='topup') {

@@ -23,9 +23,7 @@ async function run(origin,password){
     }
     const email='New.User@example.test',normalized=email.toLowerCase();
     await form.getByLabel('登录邮箱').fill(email);await form.getByLabel('初始充值',{exact:false}).fill('7.25');
-    await form.getByRole('button',{name:'创建账号'}).click();
-    assert(await form.locator('[name=reference]').evaluate(el=>el.validity.valueMissing));
-    await form.locator('[name=reference]').fill('UI-OPEN-725');await form.locator('[name=voucher]').fill('UI-RECEIPT');
+    assert.equal(await form.locator('[name=reference],[name=voucher]').count(),0);
     // Lose the first response after the server commits. The retry must deliver the original credentials.
     await a.route('**/api/channels',async route=>{assert((await route.fetch()).ok());await route.abort();},{times:1});
     await form.getByRole('button',{name:'创建账号'}).click();await form.locator('[role=status]:not(:empty)').waitFor();
@@ -53,6 +51,7 @@ async function run(origin,password){
     await displayed.waitFor();assert((await displayed.inputValue())===generated);
     await key.getByRole('button',{name:'隐藏密码'}).click();assert.equal(await displayed.inputValue(),'');
     const d=await parent('channels');assert.equal(d.links.length,1);assert.equal(d.childWallets[0].entries.length,1);
+    assert.match(d.childWallets[0].entries[0].reference,/^BW-/);
     await a.locator('#channel-panel [data-channel-portal-page="8"]').click();await form.waitFor();
     await form.getByLabel('登录邮箱').fill(normalized);await form.getByRole('button',{name:'创建账号'}).click();
     await form.getByText('该登录账号已存在或已有绑定申请').waitFor();

@@ -86,7 +86,8 @@ async function exercisePortal(page,{count,otherBuyers={},screenshots}){
       await row.locator('[data-portal-view="balance"]').click();
       const heading=portal.locator('[data-managed-detail] h3').first();
       await heading.waitFor();
-      assert.equal(await heading.textContent(),c.name);await widthCheck(portal,width);
+      const login=await portal.locator('.managed-identity bdi').textContent();
+      assert.equal(await heading.textContent()+' · '+login,c.name);await widthCheck(portal,width);
       await portal.locator('[data-channel-portal-page="12"]').click();await summary.locator('h3').waitFor();
     }
     await child.fill('二级甲');await card('ledger').click();

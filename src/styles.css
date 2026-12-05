@@ -1264,8 +1264,20 @@ textarea,option{color:var(--ink);font-family:inherit}
 .managed-search label {display:grid;gap:4px;font-size:.85rem}
 .managed-search input {width:min(26rem,72vw);box-sizing:border-box;padding:8px 10px;border:1px solid var(--line);border-radius:5px}
 .managed-actions button:disabled {color:var(--muted);opacity:.6;cursor:default}
-.managed-detail-head {justify-content:space-between;background:var(--surface-3)}
-.managed-detail-head h3 {margin:0;overflow-wrap:anywhere}
+.managed-detail-head {justify-content:space-between;padding:14px 18px;border:1px solid var(--brand-ring);border-inline-start:4px solid var(--brand-strong);border-radius:var(--radius);background:var(--brand-tint)}
+.managed-identity {min-width:0}
+.managed-identity>span {color:var(--brand-strong);font-size:var(--fs-1);font-weight:650}
+.managed-identity h3 {margin:3px 0;color:var(--ink);font-size:var(--fs-xl);line-height:1.2;overflow-wrap:anywhere}
+.managed-identity p {margin:0;color:var(--muted);font-size:var(--fs-2);overflow-wrap:anywhere}
+.managed-identity bdi {color:var(--ink);margin-inline-start:4px}
+.child-wallet-totals {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:0;padding:12px 16px}
+.child-wallet-totals>div {min-width:0;padding:12px;border:1px solid var(--line);border-radius:var(--radius-sm)}
+.child-wallet-totals>div:first-child {border-color:var(--brand-ring);background:var(--brand-tint)}
+.child-wallet-totals dt {color:var(--muted);font-size:var(--fs-1)}
+.child-wallet-totals dd {margin:5px 0 0;color:var(--ink);font-size:clamp(1rem,1.7vw,1.4rem);font-weight:650;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.child-wallet-totals>div:first-child dd {color:var(--brand-strong)}
+.child-wallet-totals+.channel-form {border-top:1px solid var(--line-soft)}
+[data-child-funds]>.panel+.panel {margin-top:12px}
 .managed-binding summary {cursor:pointer}
 [data-managed-detail] {min-width:0}
 .managed-children {align-content:start}
@@ -1273,6 +1285,7 @@ textarea,option{color:var(--ink);font-family:inherit}
 .managed-children [data-key-result],.managed-children [data-key-confirm] {margin-top:14px}
 .managed-children [data-managed-detail] {scroll-margin-block-start:8px}
 .managed-children [data-managed-detail]>.panel {margin-block:8px}
+.managed-children [data-managed-detail] .panel-head .eyebrow {display:none}
 .managed-children .channel-form :is(input,select) {max-width:100%;min-width:0}
 .managed-children .channel-form label {min-width:0;max-width:100%}
 /* This page stacks several tables and forms. Scroll the whole workspace vertically. */
@@ -1298,6 +1311,7 @@ textarea,option{color:var(--ink);font-family:inherit}
   .distributor-portal .portal-filters {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-width:720px){
+  .child-wallet-totals {grid-template-columns:repeat(2,minmax(0,1fr));padding:10px}
   .managed-children [data-managed-list] td:last-child {grid-column:1/-1}
   .portal-head,.portal-report-head {align-items:flex-start}
   .portal-head>div,.portal-report-actions {gap:5px}
@@ -1314,6 +1328,8 @@ textarea,option{color:var(--ink);font-family:inherit}
   .portal-table tbody tr {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px;padding:12px;border-bottom:1px solid var(--line)}
   .portal-table td {display:block;min-width:0;border:0;padding:0}
   .portal-table td:nth-child(2),.portal-table .portal-reference {grid-column:1/-1}
+  .portal-table.unnumbered td:nth-child(2) {grid-column:auto}
+  .portal-table.unnumbered td:first-child {grid-column:1/-1}
   .portal-table .portal-sequence {display:none}
   .portal-cell-label {display:block;color:var(--muted);font-size:var(--fs-xs,11px)}
   .portal-table .channel-order-link {min-height:30px}
@@ -1326,7 +1342,7 @@ textarea,option{color:var(--ink);font-family:inherit}
 .channel-form [role=status]:empty {display:none}
 .child-create-card {width:min(100%,34rem);box-sizing:border-box;padding:18px clamp(16px,3vw,32px) 26px}
 .child-create-card h4 {margin:0 0 16px;font-size:1.05rem}
-.child-create-card :is(.channel-form,.child-create-proof:not([hidden])) {display:grid;align-items:start;gap:14px;padding:0}
+.child-create-card .channel-form {display:grid;align-items:start;gap:14px;padding:0}
 .child-create-card label {display:grid;gap:5px;margin-bottom:4px;font-size:.85rem;color:var(--muted)}
 .child-create-card input {box-sizing:border-box;width:100%;min-width:0;min-height:38px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:5px}
 .child-create-card p {margin:0 0 8px;color:var(--muted);font-size:.85rem}

@@ -7,14 +7,14 @@ function portalOriginalLink(no){
   return `<button type="button" class="channel-order-link" data-portal-original="${esc(no)}">${esc(no)}</button>`;
 }
 // Keep one accessible table for both layouts. On small screens each row becomes a labeled record.
-function portalTable(headers,rows,empty){
+function portalTable(headers,rows,empty,numbered=true){
   if(!rows.length)return '<p class="portal-empty">'+empty+'</p>';
-  return '<div class="portal-table-wrap"><table class="portal-table"><thead><tr>'+
-    ['序号',...headers].map(h=>'<th scope="col">'+h+'</th>').join('')+'</tr></thead><tbody>'+
-    rows.map((cells,i)=>'<tr><td class="portal-sequence">'+(i+1)+'</td>'+cells.map((cell,j)=>
+  return '<div class="portal-table-wrap"><table class="portal-table'+(numbered?'':' unnumbered')+'"><thead><tr>'+
+    (numbered?['序号',...headers]:headers).map(h=>'<th scope="col">'+h+'</th>').join('')+'</tr></thead><tbody>'+
+    rows.map((cells,i)=>'<tr>'+(numbered?'<td class="portal-sequence">'+(i+1)+'</td>':'')+cells.map((cell,j)=>
       '<td'+(['流水号','原支付流水'].includes(headers[j])?' class="portal-reference"':'')+'><span class="portal-cell-label" aria-hidden="true">'+headers[j]+'</span><span class="portal-cell-value">'+cell+'</span></td>').join('')+'</tr>').join('')+'</tbody></table></div>';
 }
-function portalLedger(events,orders,orderLink=portalOriginalLink){
+function portalLedger(events,orders,orderLink=portalOriginalLink,numbered=true){
   const rows=events.slice().sort((a,b)=>b.day.localeCompare(a.day)||String(b.at).localeCompare(String(a.at))).map(e=>{
     const payment=e.kind==='receipt';
     const cells=[esc(e.day||'日期待核对')];
@@ -23,7 +23,7 @@ function portalLedger(events,orders,orderLink=portalOriginalLink){
       e.retailMethod==='platform'?'平台统一收款':e.retailMethod==='balance'?'充值余额支付':'逐单向一级付款',
       esc(e.reference||'—'),esc(e.original||'—')];
   });
-  return portalTable(['入账日期',...(orders?['系统订单号','二级分销商']:[]),'业务','金额 (USD)','付款方式','流水号','原支付流水'],rows,'收退款流水 0 笔');
+  return portalTable(['入账日期',...(orders?['系统订单号','二级分销商']:[]),'业务','金额 (USD)','付款方式','流水号','原支付流水'],rows,'收退款流水 0 笔',numbered);
 }
 function portalRetailTotals(events){
   const totals={paid:0,refunded:0};

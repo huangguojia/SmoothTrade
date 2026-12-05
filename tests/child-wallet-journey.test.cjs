@@ -80,6 +80,19 @@ async function journey(origin,password){
   const siblingView=await siblingApi('channels');
   assert.deepEqual(siblingView.childWallets.map(w=>[w.childId,w.entries]),[[sibling.id,[]]]);
   assert(!JSON.stringify(siblingView).includes('BAL-50'));
+  const amountOnly={action:'child_topup',requestId:randomUUID(),childId:sibling.id,amount:'1.25'};
+  await Promise.all([a('channels',amountOnly),a('channels',amountOnly)]);
+  await a('channels',{...amountOnly,amount:'2.50'},409);
+  await a('channels',{...amountOnly,requestId:randomUUID()});
+  for(const user of [a,siblingApi,finance]){
+    const w=(await user('channels')).childWallets.find(w=>w.childId===sibling.id);
+    assert.deepEqual([w.available,w.added,w.spent,w.returned],[250,250,0,0]);
+    assert.deepEqual(w.entries.map(e=>e.balance),[125,250]);
+    for(const e of w.entries){assert.equal(e.reference,'BW-'+e.id);assert.equal(e.voucher,undefined);}
+    assert.notEqual(w.entries[0].reference,w.entries[1].reference);
+  }
+  await balances(2300,4300,0);
+  await post(finance,'topup',{parentId,amount:1},422);
   const {customer:other}=await admin('customers',{account:'wallet.other',name:'其他一级',password});
   await post(ops,'enable_portal',{parentId:other.id});
   const otherApi=await signIn(origin,other.account,password);

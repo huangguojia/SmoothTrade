@@ -13,7 +13,7 @@ async function test(origin,password,root){
   const request=create({amount:'16.25',reference:'TEST-OPEN-16',voucher:'TEST-VOUCHER'});
   await a('channels',request,403);await ops('channels',grant);
   await ops('channels',request,403);await finance('channels',request,403);
-  for(const fields of [{account:'invalid'},{amount:'-1'},{amount:'0.001'},{amount:5},{amount:2,reference:'TEST-REF'},{password:'short'}]){
+  for(const fields of [{account:'invalid'},{amount:'-1'},{amount:'0.001'},{amount:2,reference:'TEST-REF'},{password:'short'}]){
     await a('channels',create(fields),422);
   }
   assert.equal((await a('channels')).links.length,0);

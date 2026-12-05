@@ -99,17 +99,19 @@ function mountManagedChildren(node,d,initial={}){
       content=panel(stop?'停用账号':'启用账号',stop?'停用后将退出该下级的现有登录。余额、订单和交易流水继续保留。':'启用后该下级可重新登录。',form);
     }else{
       content=childFundsPanel([wallets.get(l.childId)],'parent',l.childId,[l],view);
-      if(view==='history'){
-        const orders=channelPortalOriginals(d,d.sales.filter(s=>s.childId===l.childId));
-        const direct=[...orders.values()].flatMap(o=>o.events.filter(e=>e.retailMethod!=='balance'));
-        content+=panel('逐单收退款流水','',portalLedger(direct,orders,no=>channelJournalOrder(no,true)));
-      }
+      const orders=channelPortalOriginals(d,d.sales.filter(s=>s.childId===l.childId));
+      const direct=[...orders.values()].flatMap(o=>o.events.filter(e=>e.retailMethod!=='balance'));
+      content+=panel('逐单收退款流水','',portalLedger(direct,orders,no=>channelJournalOrder(no,true),false));
     }
-    detail.innerHTML='<div class="managed-detail-head"><h3 tabindex="-1">'+esc(l.child)+' · '+esc(l.account)+'</h3>'+
+    detail.innerHTML='<div class="managed-detail-head"><div class="managed-identity"><span>'+(view==='topup'?'充值对象':'当前下级')+
+      '</span><h3 tabindex="-1" data-i18n-raw>'+esc(l.child)+'</h3><p>登录账号 <bdi data-i18n-raw>'+esc(l.account)+'</bdi></p></div>'+
       '<button type="button" class="action-button secondary" data-close-child>返回名单</button></div>'+content;
     filterChannelPrices(detail.querySelector('[data-channel-action=price]'));
     if(view==='password')mountManagedPassword(detail.querySelector('[data-managed-password]'),l.childId);
     if(focus){
+      const topbar=node.closest('main')?.querySelector('.topbar');
+      const pageScroll=document.scrollingElement.scrollHeight>document.documentElement.clientHeight;
+      detail.style.scrollMarginBlockStart=(8+(pageScroll && topbar?topbar.offsetHeight:0))+'px';
       detail.querySelector('h3').focus({preventScroll:true});
       detail.scrollIntoView({block:'start'});
     }
@@ -121,6 +123,9 @@ function mountManagedChildren(node,d,initial={}){
     state.childId=b.dataset.child;state.view=b.dataset.manage;renderDetail(true);
   };
   detail.onclick=e=>{
+    if(e.target.closest('[data-refresh-table]')){
+      e.stopPropagation();loadChannelPanel('',state);return;
+    }
     if(!e.target.closest('[data-close-child]'))return;
     const origin=[...list.querySelectorAll('[data-manage]')].find(b=>b.dataset.child===state.childId && b.dataset.manage===state.view);
     state.childId=state.view='';renderDetail(false);(origin||search).focus();

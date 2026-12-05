@@ -22,20 +22,25 @@ function childFundsPanel(accounts,role,selectedId='',links=[],view=''){
   const w=accounts.find(account=>account.childId===selectedId)||accounts[0],buyer=role==='child';
   const logins=new Map(links.map(l=>[l.childId,l.account]));
   const chooser=buyer||view?'':`<label>二级账号<select data-child-funds-select>${accounts.map(c=>`<option value="${esc(c.childId)}"${c.childId===w.childId?' selected':''}>${esc(c.name)} · ${esc(logins.get(c.childId)||c.childId)}</option>`).join('')}</select></label>`;
-  const summary=table(['可用余额','累计充值','累计余额支付','累计退回余额'],[[w.available,w.added,w.spent,w.returned].map(channelMoney)]);
-  const deposit=role==='parent' && view!=='history'?channelForm('child_topup',channelField('amount','实收充值金额 (USD)','type="number" min="0.01" step="0.01"')+
-    channelField('reference','银行流水号','maxlength="100"')+channelField('voucher','凭证编号','maxlength="180"'),'登记充值到账',{childId:w.childId}):'';
+  const metrics=[['可用余额',w.available],['累计充值',w.added],['累计余额支付',w.spent],['累计退回余额',w.returned]];
+  const summary='<dl class="child-wallet-totals">'+metrics.map(([label,cents])=>
+    '<div><dt>'+label+'</dt><dd>'+channelMoney(cents)+'</dd></div>').join('')+'</dl>';
+  const deposit=role==='parent' && view!=='history'?channelForm('child_topup',
+    channelField('amount','实收充值金额 (USD)','type="number" inputmode="decimal" min="0.01" step="0.01" placeholder="0.00"'),
+    '登记充值到账',{childId:w.childId}):'';
   const kinds={child_topup:'充值到账',receipt:'余额支付',repay:'退款退回余额'};
   const byId=new Map(w.entries.map(e=>[e.id,e]));
-  const localTime=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium'});
   const rows=w.entries.slice().reverse().map(e=>{
     const source=byId.get(e.sourceId);
     const original=source?.kind==='receipt' && source.orderNo===e.orderNo && source.reference;
-    return [esc(localTime.format(new Date(e.at))),kinds[e.kind],(e.kind==='receipt'?'−':'+')+channelMoney(e.amount),channelMoney(e.balance),
-      channelJournalOrder(e.orderNo,role==='parent'),esc(e.reference),esc(e.voucher||'—'),esc(e.kind==='repay'?(original||'待核对'):'—')];
+    let reference=esc(e.reference||e.id);
+    if(e.voucher && role==='finance')reference+='<small class="portal-wallet-note">凭证编号 · '+esc(e.voucher)+'</small>';
+    const delta='<span class="portal-number">'+(e.kind==='receipt'?'−':'+')+channelMoney(e.amount)+'</span>';
+    return [esc(portalWalletTime.format(new Date(e.at))),kinds[e.kind],delta,portalNumber(e.balance),
+      channelJournalOrder(e.orderNo,role==='parent'),reference,esc(e.kind==='repay'?(original||'待核对'):'—')];
   });
-  return panel(buyer?'我的充值':'下级充值与余额','金额均为 USD，充值由所属一级按实际到账登记。',chooser+summary+deposit+
-    channelTable(['北京时间','业务','变动金额','变动后余额','系统订单号','流水号','凭证编号','原支付流水'],rows,'资金流水 0 笔'));
+  return panel(buyer?'我的充值':'下级充值与余额','',chooser+summary+deposit)+
+    panel('余额变动流水','',portalTable(['北京时间','业务','变动金额','变动后余额','系统订单号','流水号','原支付流水'],rows,'资金流水 0 笔',false));
 }
 const channelEntryNames={topup:'充值到账',hold:'冻结',release:'解冻',charge:'审核扣款',credit:'退回预存款',receipt:'一级收到二级付款',repay:'一级退给二级'};
 function channelEntryLabel(e){
@@ -84,8 +89,7 @@ function childCreatePanel(){
   const fields='<label>姓名（选填）<input name="name" maxlength="80" autocomplete="off"></label>'+
     channelField('account','登录邮箱','type="email" maxlength="254" autocomplete="off"')+
     '<p class="child-create-help">系统会生成初始密码，创建成功后可复制给下级。</p>'+
-    '<label>初始充值（USD，选填）<input name="amount" type="number" min="0" step="0.01" placeholder="0.00"></label>'+
-    '<div class="child-create-proof" hidden>'+channelField('reference','银行流水号','disabled maxlength="100"')+channelField('voucher','凭证编号','disabled maxlength="180"')+'</div>';
+    '<label>初始充值（USD，选填）<input name="amount" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00"></label>';
   return panel('创建下级','', '<div class="child-create-card">'+channelForm('create_child',fields,'创建账号')+'</div>',childManageButton);
 }
 function showChildCredentials(form,account,password){
@@ -100,13 +104,6 @@ function showChildCredentials(form,account,password){
     catch{card.querySelector('[role=status]').textContent='请手动复制邮箱与初始密码';}
   };
 }
-document.addEventListener('input',e=>{
-  const form=e.target.closest('[data-channel-action="create_child"]');
-  if(!form || e.target.name!=='amount')return;
-  const required=e.target.valueAsNumber>0,proof=form.querySelector('.child-create-proof');
-  proof.hidden=!required;
-  for(const input of proof.querySelectorAll('input'))input.disabled=!required;
-});
 function channelRequests(d,role){
   const propose=role==='distributor'?channelForm('propose',channelField('account','下级登录账号','maxlength="50"'),'提交申请'):'';
   const rows=d.requests.map(r=>{

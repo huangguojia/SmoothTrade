@@ -26,4 +26,9 @@ function check(stage,actual,expected){
 }
 function dollar(n){return (n<0?'-$':'$')+Math.abs(n).toFixed(2);}
 
-module.exports={go,write,readRow,check,dollar};
+async function readWalletTotals(section){
+  const totals=section.locator('dl.child-wallet-totals');
+  await totals.waitFor();
+  return totals.evaluate(dl=>Object.fromEntries([...dl.querySelectorAll('dt')].map(dt=>[dt.textContent,dt.nextElementSibling.textContent])));
+}
+module.exports={go,write,readRow,readWalletTotals,check,dollar};

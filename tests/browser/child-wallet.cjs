@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict');
-const {go,readRow}=require('./workspace-helpers.cjs');
+const {go,readRow,readWalletTotals}=require('./workspace-helpers.cjs');
 
 async function acceptChildFunds(context){
   const {a,b,finance,panel,submit,purchase,review,shipAndApproveRefund,checkFunds}=context;
@@ -7,14 +7,13 @@ async function acceptChildFunds(context){
     await go(page,menu);
     if(page===a)await page.locator('[data-managed-list] tr').filter({hasText:'channel.child'}).first().locator('[data-manage=topup]').click();
     const section=panel(page,page===b?'我的充值':'下级充值与余额');
-    const summary=section.locator('table').first();
-    const row=await readRow(summary,/./);
+    const row=await readWalletTotals(section);
     assert.deepEqual(['可用余额','累计充值','累计余额支付','累计退回余额'].map(k=>row[k]),expected.map(v=>'$'+v.toFixed(2)));
-    return section;
+    return panel(page,'余额变动流水');
   }
   await checkBook(b,'我的充值',[0,0,0,0]);
   await checkBook(a,'管理下级',[0,0,0,0]);
-  await submit(a,'child_topup',{amount:50,reference:'DEMO-B-TOPUP-50',voucher:'DEMO-B-50'});
+  await submit(a,'child_topup',{amount:50});
   await checkBook(b,'我的充值',[50,50,0,0]);
   await checkFunds(a,'渠道收益',['$33.00','$0.00','$33.00']);
   const no=await purchase('B余额支付-39',false,'balance');
@@ -23,7 +22,7 @@ async function acceptChildFunds(context){
   await shipAndApproveRefund(context,no);
   for(const [page,menu] of [[b,'我的充值'],[a,'管理下级'],[finance,'渠道收益结算']]){
     const section=await checkBook(page,menu,[23,50,39,12]);
-    const journal=section.locator('table').nth(1);
+    const journal=section.locator('table');
     const payment=await readRow(journal,'余额支付');
     assert.equal((await readRow(journal,'退款退回余额'))['原支付流水'],payment['流水号']);
     for(const [kind,delta,balance] of [['充值到账','+$50.00','$50.00'],['余额支付','−$39.00','$11.00'],['退款退回余额','+$12.00','$23.00']]){
@@ -57,13 +56,13 @@ async function acceptChildImport({a,b,finance,panel,submit,review,checkFunds}){
   const [no]=result.orderNos;
   await checkFunds(a,'渠道收益',['$0.00','$13.00','$13.00']);
   await go(b,'我的充值');
-  const journal=panel(b,'我的充值').locator('table').nth(1);
+  const journal=panel(b,'余额变动流水').locator('table');
   const row=await readRow(journal,no);
   assert.deepEqual([row['变动金额'],row['变动后余额']],['−$15.00','$8.00']);
   await review(no,false);
   await checkFunds(a,'渠道收益',['$13.00','$0.00','$13.00']);
   await go(b,'我的充值');
-  const balance=await readRow(panel(b,'我的充值').locator('table').first(),/./);
+  const balance=await readWalletTotals(panel(b,'我的充值'));
   assert.equal(balance['可用余额'],'$23.00');
   console.log('PASS child wallet CSV file picker, payment, platform freeze and original-method rejection refund',no);
 }

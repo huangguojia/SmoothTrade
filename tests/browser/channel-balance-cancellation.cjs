@@ -2,7 +2,7 @@ const assert=require('node:assert/strict');
 const {randomUUID}=require('node:crypto');
 const {chromium}=require('playwright');
 const {signIn}=require('../helpers/local-site.cjs');
-const {go,write,readRow,dollar}=require('./workspace-helpers.cjs');
+const {go,write,readRow,readWalletTotals,dollar}=require('./workspace-helpers.cjs');
 
 const panel=(page,name)=>page.locator('section.panel').filter({has:page.getByRole('heading',{name,exact:true})});
 const amountFields=(row,keys)=>keys.map(k=>row[k]);
@@ -30,10 +30,10 @@ async function openWalletPages({a,b,finance},childId,returned){
     if(page===a)await page.locator('[data-manage=history][data-child="'+childId+'"]').click();
     const book=panel(page,page===b?'我的充值':'下级充值与余额');
     if(page===finance)await book.locator('[data-child-funds-select]').selectOption(childId);
-    const summary=await readRow(book.locator('table').first(),/./);
+    const summary=await readWalletTotals(book);
     assert.deepEqual(amountFields(summary,['可用余额','累计充值','累计余额支付','累计退回余额']),
       [returned?60:21,60,54,returned?54:15].map(dollar));
-    books.push([page,book.locator('table').nth(1)]);
+    books.push([page,panel(page,'余额变动流水').locator('table')]);
   }
   return books;
 }
