@@ -54,9 +54,9 @@ function channelWallet(d,role,selected=''){
     }).join('');
   }
   const entries=d.walletEntries.filter(e=>!selected || e.orderNo===selected).slice().reverse().map(e=>{
-    const source=byId.get(e.sourceId), related=source?[names[source.kind],source.reference,channelMoney(source.amount)].filter(Boolean).join(' · '):'—';
+    const source=byId.get(e.sourceId), related=source?[names[source.kind],source.reference||source.id,channelMoney(source.amount)].filter(Boolean).join(' · '):'—';
     const label=e.retailMethod==='balance'?(e.kind==='repay'?'退款退回二级余额':'二级余额支付'):names[e.kind];
-    const row=[esc(channelBusinessDay(e.at)),esc(e.orderNo||'充值'),esc(label),channelMoney(e.amount),esc(e.reference||'—')];
+    const row=[esc(channelBusinessDay(e.at)),esc(e.orderNo||'充值'),esc(label),channelMoney(e.amount),esc(e.reference||e.id||'—')];
     const trace=traceRows(e.fundingSources,'取自')+traceRows(e.fundingUses,'用于')+(e.untracedAmount?'待核对 '+channelMoney(e.untracedAmount):'');
     return child?row:[esc(d.wallets.find(w=>w.parentId===e.parentId)?.name),...row,esc(e.voucher||'—'),esc(related),trace||'—'];
   });
