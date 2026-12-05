@@ -58,6 +58,14 @@ async function cancelSecondOrder({a,b,finance,ops,s1,s2,panel,submit,purchase,re
   await submit(a,'parent_refund',{amount:39,reference:'UI-RET2-39',voucher:'RET2'});
   for(const [p,menu] of [[finance,'渠道收益结算'],[a,'渠道收益'],[b,'订单售后']])await checkPair(p,menu,second,true);
   await checkFunds(finance,'渠道收益结算',expected(33,0,33));
+  await go(a,'My Portal');
+  const portal=a.locator('#channel-panel');
+  const cards=portal.locator('.metric');
+  await cards.first().waitFor();
+  assert.deepEqual(await cards.locator('strong').allTextContents(),['$33.00','$0.00','1','$0.00']);
+  const orders=panel(a,'下级订单');
+  assert.equal((await readRow(orders,first))['一级净差价'],'$4.00');
+  assert.equal((await readRow(orders,second))['一级净差价'],'$0.00');
   await go(b,'我的订单');await b.locator('[data-order-detail="'+second+'"]').click();
   assert.match(await drawer.innerText(),/一级已退给二级\s*\$39\.00/);
   assert.match(await drawer.innerText(),/一级待退给二级\s*\$0\.00/);

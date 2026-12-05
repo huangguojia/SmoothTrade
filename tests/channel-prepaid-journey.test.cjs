@@ -8,6 +8,7 @@ async function setup(origin,password){
   const {categories,parentId,vendors,child}=await channelSite(origin,password,admin,ops);
   const b=await signIn(origin,child.account,password);
   const post=(api,action,fields={},status)=>api('channels',{action,requestId:randomUUID(),...fields},status);
+  await post(admin,'enable_portal',{parentId});
   await post(a,'propose',{account:child.account});
   const {id}=(await ops('channels')).requests.at(-1);
   await post(ops,'approve_link',{id});await post(admin,'activate',{id});

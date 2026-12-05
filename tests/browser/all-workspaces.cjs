@@ -14,7 +14,7 @@ const menus={
   admin:'全局概览 账号与角色 品类权限 专属价格 代收费率 权限矩阵 审计日志 分销商订单收费 供应商管理'.split(' '),
   operations:['运营概览','订单管理','分销商管理','SKU 管理','供应商履约','供应商结算','报价导出','导入模板'],
   finance:'财务概览 收款对账 代收资金 返款复核 采购成本 利润报表 异常与审计 供应商结算 渠道收益结算'.split(' '),
-  distributor:(distributor+' 我的下级 渠道定价 渠道收益').split(' '),
+  distributor:[...distributor.split(' '),'My Portal','我的下级','渠道定价','渠道收益'],
   'audit.child':(distributor+' 订单售后').split(' '),
   'sup.split.platform':suppliers,'sup.split.external':suppliers,
 };
@@ -98,6 +98,7 @@ async function prepare(origin,password,root){
   const {customer}=await admin('customers',{account:'audit.child',name:'页面验收二级',password});
   await grantCustomerCategories(admin,customer,['甲类','乙类']);
   const action=(actor,name,fields)=>actor('channels',{action:name,requestId:randomUUID(),...fields});
+  await action(admin,'enable_portal',{parentId:(await parent('session')).user.distributorId});
   await action(parent,'propose',{account:customer.account});
   const {id}=(await ops('channels')).requests.find(r=>r.account===customer.account);
   await action(ops,'approve_link',{id});

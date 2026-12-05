@@ -137,9 +137,10 @@ const roles = {
       ["↩", "代收返款"],
       ["♙", "账户资料"],
       ["⇄", "分销商往来账"],
-      ["♙", "我的下级"],
-      ["$", "渠道定价"],
-      ["$", "渠道收益"],
+      ["⌂", "My Portal", 12],
+      ["♙", "我的下级", 8],
+      ["$", "渠道定价", 9],
+      ["$", "渠道收益", 10],
     ],
   },
   operations: {
@@ -237,8 +238,11 @@ function navIcon(label){
 function roleNavigation(role) {
   const nav = roles[role].nav;
   const entries=nav.map(([, label, page], index) => ({label, page: page ?? index}));
-  if(role==='distributor' && typeof db!=='undefined' && db?.channelTier===2)
-    return [...entries.filter(i=>i.page<8),{label:'订单售后',page:11}];
+  if(role==='distributor'){
+    const base=entries.filter(i=>i.page<8);
+    if(db?.channelTier===2)return [...base,{label:'订单售后',page:11}];
+    if(!db?.channelPortalEnabled)return base;
+  }
   return entries;
 }
 function renderNav(role, page) {
@@ -4584,7 +4588,7 @@ function renderRole(role, page = 0) {
       distributorSettlementPage,
       distributorAccountPage,
       distributorStatementPage,
-      channelPage,channelPage,channelPage,channelPage,
+      channelPage,channelPage,channelPage,channelPage,channelPage,
     ],
     financeViews = [
       financeHome,

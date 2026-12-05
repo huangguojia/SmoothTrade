@@ -290,7 +290,7 @@ async function acceptThirdOrder(accounts,first,{second,stale,paidRequest},extern
 }
 async function accept(origin,password,receiptScenario){
   const [adminApi,opsApi]=await Promise.all(['admin','operations'].map(u=>signIn(origin,u,password)));
-  const {categories,child,vendors}=await channelSite(origin,password,adminApi,opsApi,true);
+  const {categories,child,vendors,parentId}=await channelSite(origin,password,adminApi,opsApi,true);
   for(const category of categories)await adminApi('category-fees',{category,settings:{operation:3,logistics:0},expected:null,reason:'验收合同'});
   const date=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'});
   await vendors[0].api('state/changes',{changes:[{field:'purchases',key:'UAT-IN',before:[],after:[{poNo:'UAT-IN',date,sku:'CH-A',qty:2,price:8,currency:'USD',status:'已入库'}]}],auditLogs:[]});
@@ -314,7 +314,15 @@ async function accept(origin,password,receiptScenario){
       });
       check(role+' 已明确授权的采购品类',allowed,categories);
     }
-    await go(a,'我的下级');await channelSubmit(a,form(a,'propose'),{account:child.account});
+    assert.equal(await a.locator('#role-nav').getByText('My Portal',{exact:true}).count(),0);
+    await go(ops,'分销商管理');
+    const enable=form(ops,'enable_portal');
+    await enable.locator('select').selectOption(parentId);
+    await channelSubmit(ops,enable);
+    await go(a,'My Portal');
+    await a.getByRole('heading',{name:'下级订单',exact:true}).waitFor();
+    await a.locator('[data-channel-portal-page="8"]').click();
+    await channelSubmit(a,form(a,'propose'),{account:child.account});
     await go(ops,'分销商管理');let row=await readRow(panel(ops,'二级分销关系'),child.account);
     check('运营接到申请',row['状态'],'待运营审核');await channelSubmit(ops,form(ops,'approve_link'));
     await go(admin,'账号与角色');row=await readRow(panel(admin,'二级分销关系'),child.account);

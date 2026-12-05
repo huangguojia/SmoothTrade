@@ -6,6 +6,15 @@ function channelFail(message,status=422) { throw Object.assign(new Error(message
 function channelCheck(condition,message,status) { if (!condition) channelFail(message,status); }
 function channelCustomer(state,id) { return state.customers.find(c=>c.id===id); }
 function channelLink(state,id) { return state.channelProgram?.links.find(link=>link.childId===id); }
+// Existing parent links were activated by an administrator before portal grants existed.
+function channelPortalGrant(state,id) {
+  const book=state.channelProgram;
+  return book?.portalGrants?.find(g=>g.parentId===id) || book?.links.find(l=>l.parentId===id);
+}
+function channelPortalEligible(state,customer) {
+  return customer?.status==='正常' && customer.account && !channelLink(state,customer.id) &&
+    !state.channelProgram?.requests.some(r=>r.account===customer.account && ['待运营审核','待启用'].includes(r.status));
+}
 function channelWaiting(state,customer) {
   return state.channelProgram?.requests.some(r=>r.account===customer?.account && r.status==='待启用');
 }
@@ -139,12 +148,17 @@ async function channelView(state,u) {
     Array.from(channelPayableGroups(sales),async ([parentId,allocations])=>[parentId,await channelAllocationKey(parentId,allocations)])
   )):undefined;
   const events=book.walletEntries||[];
-  const walletParents=[...new Set(links.map(l=>l.parentId))];
+  const grantedParents=new Set([...(book.portalGrants||[]),...book.links].map(g=>g.parentId));
+  const walletParents=buyer?(grantedParents.has(id)?[id]:[]):[...grantedParents];
+  const portalAccounts=['operations','admin'].includes(u.role)?state.customers.filter(c=>grantedParents.has(c.id)||channelPortalEligible(state,c)).map(c=>{
+    const grant=channelPortalGrant(state,c.id);
+    return {id:c.id,name:c.name,account:c.account,enabled:!!grant,existingLink:!!grant?.childId,by:grant?.by,at:grant?.at};
+  }):undefined;
   const wallets=(u.role==='finance'||buyer&&!link)?walletParents.map(parentId=>({parentId,name:channelCustomer(state,parentId)?.name,...walletTotals(events.filter(e=>e.parentId===parentId))})):[];
   const entries=events.filter(e=>u.role==='finance'||buyer && (e.parentId===id || myOrders.has(e.orderNo) && ['receipt','repay'].includes(e.kind)));
   const walletSales=sales.filter(s=>s.model==='prepaid').map(s=>buyer && s.childId===id?{orderNo:s.orderNo,due:s.due,received:s.received,refunded:s.refunded,outstanding:s.outstanding,status:s.status}:s);
   const walletEntries=buyer && link?entries.map(e=>({kind:e.kind,amount:e.amount,orderNo:e.orderNo,reference:e.reference,at:e.at})):walletFundingTrace(entries);
-  return {tier:link?2:1,links,rules,products,payoutKeys,wallets,walletSales,walletEntries,requests:book.requests.filter(r=>staff || r.parentId===id),
+  return {tier:link?2:1,portalAccounts,links,rules,products,payoutKeys,wallets,walletSales,walletEntries,requests:book.requests.filter(r=>staff || r.parentId===id),
     sales:sales.map(s=>buyer && s.childId===id ? {orderNo:s.orderNo,items:s.items.map(({sku,qty,price,currency})=>({sku,qty,price,currency})),signed:s.signed,eligible:s.eligible,goods:s.goods,fees:s.fees,refundAmount:s.refundAmount} : buyer ? {orderNo:s.orderNo,parentId:s.parentId,childId:s.childId,child:s.child,date:s.date,fxPending:s.fxPending,orderStatus:s.orderStatus,fulfillmentStatus:s.fulfillmentStatus,items:s.items,goods:s.goods,gross:s.gross,reversal:s.reversal,paid:s.paid,net:s.net,available:s.available,status:s.status} : s),
     payouts:book.payouts.filter(p=>u.role==='finance'||u.role==='admin'||buyer && p.parentId===id),refunds};
 }
@@ -176,12 +190,18 @@ function channelMutate(state,u,b) {
   const role=(...r)=>channelCheck(r.includes(u.role),'当前角色无权执行此操作',403);
   const distinct=(parent,child)=>{
     channelCheck(parent && child && parent.id!==child.id && parent.status==='正常' && child.status==='正常','上下级账号必须不同且可用');
-    channelCheck(!channelLink(state,parent.id) && !channelLink(state,child.id) && !book.links.some(l=>l.parentId===child.id),'该关系会形成重复绑定或超过二级',409);
+    channelCheck(!channelLink(state,parent.id) && !channelLink(state,child.id) && !channelPortalGrant(state,child.id),'该关系会形成重复绑定或超过二级',409);
   };
   if(['topup','parent_receipt','parent_refund'].includes(b.action)) return walletMutate(state,u,b);
-  if(b.action==='propose') {
+  if(b.action==='enable_portal') {
+    role('admin','operations');
+    const customer=channelCustomer(state,b.parentId);
+    channelCheck(channelPortalEligible(state,customer),'请选择可用的一级分销账号',409);
+    channelCheck(!channelPortalGrant(state,customer.id),'该账号已开通二级分销',409);
+    (book.portalGrants??=[]).push({parentId:customer.id,by:u.username,at:now});
+  } else if(b.action==='propose') {
     role('distributor');
-    channelCheck(!channelLink(state,actor) && !channelWaiting(state,own),'二级分销商不能发展下级',403);
+    channelCheck(channelPortalGrant(state,actor) && !channelLink(state,actor) && !channelWaiting(state,own),'仅已开通门户的一级分销商可发展下级',403);
     const account=text(b.account,51).toLowerCase();
     channelCheck(/^[a-z0-9._-]{4,50}$/.test(account) && account!==own.account,'请填写下级账号');
     channelCheck(!book.requests.some(r=>r.account===account && r.status!=='已驳回'),'该账号已有渠道申请',409);
@@ -195,6 +215,7 @@ function channelMutate(state,u,b) {
     if(b.action==='reject_link') {r.status='已驳回';r.decision=text(b.reason);channelCheck(r.decision,'请填写驳回原因');}
     else {
       const child=state.customers.find(c=>c.account===r.account),parent=channelCustomer(state,r.parentId);
+      channelCheck(channelPortalGrant(state,r.parentId),'请先为所属一级开通二级分销',409);
       if(child) distinct(parent,child);
       if(b.action==='activate') {
         channelCheck(child,'请先在账号与角色中创建该分销账号');
@@ -301,6 +322,8 @@ async function channelApi(req,env,u) {
     const state=normalizeState(JSON.parse(row.payload));
     if(u.role==='distributor' && channelCustomer(state,u.distributorId)?.status!=='正常') return json({error:'账号不可用'},403);
     try {
+      if(u.role==='distributor' && !channelLink(state,u.distributorId) && !channelPortalGrant(state,u.distributorId))
+        return json({error:'该账号尚未开通二级分销门户'},403);
       if(!b) {
         const view=await channelView(state,u);
         if(view.products.length && buyerSupplierScopes(state,channelCustomer(state,u.distributorId)).length){

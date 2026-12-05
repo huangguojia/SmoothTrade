@@ -968,7 +968,10 @@ function publicState(state, u) {
   delete out.supplierStockBooks;
   delete out.legacyWarehouseSupplierId;
   if (state.channelProgram) {
-    if (u.role==='distributor') out.channelTier=channelLink(state,u.distributorId)?2:1;
+    if (u.role==='distributor') {
+      out.channelTier=channelLink(state,u.distributorId)?2:1;
+      out.channelPortalEnabled=out.channelTier===1 && !!channelPortalGrant(state,u.distributorId);
+    }
     else {
       out.channelParents=Object.fromEntries(state.channelProgram.sales.map(s=>[s.orderNo,channelCustomer(state,s.parentId)?.name]));
       out.channelAccounting=channelAccounting(state);
@@ -5196,7 +5199,7 @@ async function api(req, env, url, ctx) {
            !equal(c.before[0]?.visibleCategories,c.after[0]?.visibleCategories) ||
            !equal(c.before[0]?.supplierScope,c.after[0]?.supplierScope))))
         return json({error:'运营仅可通过开户入口创建账号，采购范围由管理员配置'},403);
-      if(body.changes?.some(c=>['channelProgram','channelTier','channelParents','channelAccounting','prepaidIntake','channelPayee'].includes(c.field)))
+      if(body.changes?.some(c=>['channelProgram','channelTier','channelPortalEnabled','channelParents','channelAccounting','prepaidIntake','channelPayee'].includes(c.field)))
         return json({error:'请使用渠道业务入口'},403);
       if(oldState?.channelProgram && body.changes?.some(c=>c.field==='orders' && !channelOrderPatchAllowed(oldState,c,u)))
         return json({error:'渠道订单请由二级账号创建，审核和履约请使用订单操作'},403);

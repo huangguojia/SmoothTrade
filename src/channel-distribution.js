@@ -59,6 +59,25 @@ function channelRequests(d,role){
     channelTable(['所属一级','下级账号','状态','审核意见','操作'],rows,'暂无渠道申请。'))+
     (d.links.length?panel('已启用关系','',table(['一级分销商','二级分销商','启用日期'],d.links.map(l=>[esc(l.parent),esc(l.child),esc(l.at.slice(0,10))]))):'');
 }
+function channelPortalAccess(accounts){
+  const options=accounts.filter(c=>!c.enabled).map(c=>`<option value="${esc(c.id)}">${esc(c.name)} · ${esc(c.account)}</option>`).join('');
+  const form=options?channelForm('enable_portal','<label>一级分销商<select name="parentId" required><option value="">请选择账号</option>'+options+'</select></label>','开通二级分销'):'';
+  const rows=accounts.filter(c=>c.enabled).map(c=>[esc(c.name),esc(c.account),c.existingLink?'沿用已启用关系':'已开通',esc(c.by||'—'),esc(c.at?.slice(0,10)||'—')]);
+  return panel('二级分销开通','开通后，一级可在 My Portal 管理下级、定价和预存款。',form+
+    channelTable(['已开通的一级','登录账号','状态','经办人','开通日期'],rows,'已开通 0 个账号'));
+}
+function channelPortal(d){
+  const wallet=d.wallets[0];
+  const pending=d.walletSales.reduce((sum,s)=>sum+s.outstanding,0);
+  const cards=metric('可用预存款',channelMoney(wallet.available),'可冻结到新订单','$')+
+    metric('已冻结',channelMoney(wallet.frozen),'等待运营审核','$')+
+    metric('已启用下级',d.links.length,'直属二级账号','♙')+
+    metric('待退给二级',channelMoney(pending),'待登记实际退款','↩');
+  const actions=[[8,'我的下级'],[9,'渠道定价'],[10,'渠道收益']].map(([page,label])=>`<button type="button" class="action-button secondary" data-channel-portal-page="${page}">${label}</button>`).join(' ');
+  const rows=d.sales.slice().reverse().map(s=>[esc(s.orderNo),esc(s.child),esc(s.fulfillmentStatus||'—'),esc(s.status),s.fxPending?'汇率待确认':channelMoney(s.net)]);
+  return '<header class="orders-compact-head"><h2>My Portal</h2><div>'+actions+'</div></header><div class="metric-grid">'+cards+'</div>'+
+    panel('下级订单','',channelTable(['系统订单号','二级分销商','履约状态','渠道状态','一级净差价'],rows,'下级订单 0 笔'));
+}
 function channelPrices(d){
   if(!d.links.length) return panel('渠道定价','','<p class="channel-empty">请先在「我的下级」申请并启用一个下级账号。</p>');
   const children=d.links.map(l=>`<option value="${esc(l.childId)}" data-categories="${esc(JSON.stringify(l.categories))}">${esc(l.child)}</option>`).join('');
@@ -156,8 +175,8 @@ async function loadChannelPanel(selected=''){
     if(!response.ok) throw Error(d.error||'渠道数据读取失败');
     if(!node.isConnected) return;
     let html;
-    if(role==='distributor') html=page===8?channelRequests(d,role):page===9?channelPrices(d):page===10?channelEarnings(d,role)+channelRefunds(d,role):channelRefunds(d,role,selected);
-    else html=role==='finance'?channelEarnings(d,role)+channelRefunds(d,role):channelRequests(d,role)+(role==='operations'?channelRefunds(d,role):'');
+    if(role==='distributor') html=page===12?channelPortal(d):page===8?channelRequests(d,role):page===9?channelPrices(d):page===10?channelEarnings(d,role)+channelRefunds(d,role):channelRefunds(d,role,selected);
+    else html=role==='finance'?channelEarnings(d,role)+channelRefunds(d,role):channelPortalAccess(d.portalAccounts)+channelRequests(d,role)+(role==='operations'?channelRefunds(d,role):'');
     const showWallet=role==='finance' || role==='distributor' && [10,11].includes(page);
     const wallet=showWallet?channelWallet(d,role,selected):'';
     if(showWallet && d.walletSales.length){
@@ -179,6 +198,8 @@ async function loadChannelPanel(selected=''){
   } catch(e) {if(node.isConnected) node.innerHTML=`<p>${esc(e.message)} <button class="action-button secondary" data-channel-retry>重新读取</button></p>`;}
 }
 document.addEventListener('click',e=>{
+  const portalLink=e.target.closest('[data-channel-portal-page]');
+  if(portalLink && currentRole==='distributor')renderRole('distributor',Number(portalLink.dataset.channelPortalPage));
   const b=e.target.closest('[data-channel-order],[data-channel-retry],[data-channel-review]');
   if(b?.hasAttribute('data-channel-review')){channelScrollToRefunds=true;renderRole('operations',1);}
   if(b?.hasAttribute('data-channel-order')) {channelSelectedOrder=b.dataset.channelOrder;renderRole('distributor',11);}

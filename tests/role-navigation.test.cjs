@@ -3,8 +3,9 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 const app = fs.readFileSync('src/app.js', 'utf8');
+const db = {channelTier:1,channelPortalEnabled:true};
 const {roles, renderNav} = vm.runInNewContext(
-  app.slice(app.indexOf('const roles ='), app.indexOf('const seed =')) + '\n({roles, renderNav})'
+  app.slice(app.indexOf('const roles ='), app.indexOf('const seed =')) + '\n({roles, renderNav})', {db}
 );
 assert.deepEqual(Object.keys(roles).sort(), ['admin', 'distributor', 'finance', 'operations', 'supplier']);
 const company = renderNav('supplier',1,'self_operated');
@@ -30,4 +31,10 @@ for (const [role, {nav}] of Object.entries(roles)) {
     });
   }
 }
+db.channelPortalEnabled=false;
+assert.doesNotMatch(renderNav('distributor',0),/My Portal|我的下级|渠道定价|渠道收益|订单售后/);
+db.channelTier=2;
+const childMenu=renderNav('distributor',11);
+assert.match(childMenu,/订单售后/);
+assert.doesNotMatch(childMenu,/My Portal|我的下级|渠道定价|渠道收益/);
 console.log('PASS every role has a flat sidebar with a direct entry for each page');

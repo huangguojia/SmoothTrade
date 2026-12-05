@@ -1745,3 +1745,28 @@ SKU / 产品名称	SKU / Product name	SKU / Nombre del producto
 忘记当前密码时，请联系运营或管理员重置。	If you forgot your password, contact operations or an administrator to reset it.	Si has olvidado tu contraseña, pide a operaciones o a un administrador que la restablezca.
 未登记	Not recorded	Sin registrar
 未找到可访问的模块	No accessible module found	No se encontró ningún módulo accesible
+二级分销开通	Two-tier distribution access	Acceso a la distribución de dos niveles
+开通二级分销	Enable two-tier distribution	Habilitar la distribución de dos niveles
+开通后，一级可在 My Portal 管理下级、定价和预存款。	Once enabled, the parent distributor can manage sub-distributors, pricing and prepaid funds in My Portal.	Una vez habilitado, el distribuidor principal puede gestionar subdistribuidores, precios y saldo prepago en My Portal.
+已开通的一级	Enabled parent distributors	Distribuidores principales habilitados
+沿用已启用关系	Existing approved relationship	Relación aprobada existente
+经办人	Enabled by	Habilitado por
+开通日期	Activation date	Fecha de activación
+已开通 0 个账号	0 enabled accounts	0 cuentas habilitadas
+请选择账号	Select an account	Selecciona una cuenta
+一级分销商	Parent distributor	Distribuidor principal
+我的下级	My sub-distributors	Mis subdistribuidores
+渠道定价	Channel pricing	Precios del canal
+渠道收益	Channel earnings	Ganancias del canal
+可用预存款	Available prepaid balance	Saldo prepago disponible
+已冻结	Frozen funds	Fondos retenidos
+可冻结到新订单	Available for new orders	Disponible para pedidos nuevos
+等待运营审核	Awaiting operations review	Pendiente de revisión de operaciones
+已启用下级	Active sub-distributors	Subdistribuidores activos
+直属二级账号	Direct sub-distributor accounts	Cuentas de subdistribuidores directos
+待退给二级	Refunds owed to sub-distributors	Reembolsos pendientes a subdistribuidores
+待登记实际退款	Awaiting refund registration	Pendiente de registro del reembolso
+下级订单	Sub-distributor orders	Pedidos de subdistribuidores
+下级订单 0 笔	0 sub-distributor orders	0 pedidos de subdistribuidores
+渠道状态	Channel status	Estado del canal
+一级净差价	Parent net margin	Margen neto del distribuidor principal

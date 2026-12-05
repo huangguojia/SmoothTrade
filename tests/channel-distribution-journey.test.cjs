@@ -12,6 +12,16 @@ async function journey(origin,password,root,onReady){
   const post=(api,action,fields={},status)=>api('channels',{action,requestId:randomUUID(),...fields},status);
   const {categories,parent,parentId,vendors,child}=await channelSite(origin,password,admin,ops);
   const b=await signIn(origin,'channel.child',password);
+  assert(!(await a('state')).state.channelPortalEnabled);
+  await a('channels',undefined,403);
+  await post(a,'propose',{account:child.account},403);
+  await post(a,'enable_portal',{parentId},403);
+  await post(finance,'enable_portal',{parentId},403);
+  await post(ops,'enable_portal',{parentId});
+  await post(admin,'enable_portal',{parentId},409);
+  assert.equal((await a('state')).state.channelPortalEnabled,true);
+  assert.deepEqual((await a('channels')).wallets.map(w=>[w.parentId,w.balance]),[[parentId,0]]);
+  assert.equal((await ops('channels')).portalAccounts.find(c=>c.id===parentId).by,'operations');
   const {customer:sibling}=await admin('customers',{account:'channel.sibling',name:'二级乙',password});
   await grantCustomerCategories(admin,sibling,categories);
   const c=await signIn(origin,'channel.sibling',password);
@@ -29,6 +39,9 @@ async function journey(origin,password,root,onReady){
   await post(ops,'reject_link',{id:rejectedLink.id,reason:'补齐渠道资料'});
   assert.equal((await a('channels')).requests.find(r=>r.id===rejectedLink.id).decision,'补齐渠道资料');
   await attach(child.account);await attach(sibling.account);
+  await post(admin,'enable_portal',{parentId:child.id},409);
+  assert.equal((await b('state')).state.channelPortalEnabled,false);
+  assert.equal((await b('channels')).portalAccounts,undefined);
   await post(a,'propose',{account:child.account},409);
   await post(b,'propose',{account:parent.account},403);
   assert.equal((await b('state')).state.skus.length,0);

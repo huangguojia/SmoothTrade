@@ -96,7 +96,7 @@ function walletMutate(state,u,b) {
   const book=channelBook(state), transfer=()=>channelTransfer(state,b);
   if (b.action==='topup') {
     channelCheck(u.role==='finance','仅财务可按到账流水登记充值',403);
-    channelCheck(book.links.some(l=>l.parentId===b.parentId),'请选择已启用渠道的一级分销商');
+    channelCheck(channelPortalGrant(state,b.parentId) && channelCustomer(state,b.parentId)?.status==='正常','请选择已开通二级分销的可用一级账号');
     const amount=channelCents(Number(b.amount));
     channelCheck(Number.isSafeInteger(amount) && amount>0 && amount/100===Number(b.amount),'请输入正数 USD 金额，最多两位小数');
     const wallet=walletTotals((book.walletEntries||[]).filter(e=>e.parentId===b.parentId));
