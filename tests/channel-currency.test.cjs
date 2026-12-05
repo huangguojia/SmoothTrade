@@ -3,7 +3,7 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const {webcrypto}=require('node:crypto');
 const c=vm.createContext({crypto:webcrypto});
-for(const file of ['shared/finance.js','worker/channel-distribution.js','worker/channel-wallet.js'])vm.runInContext(fs.readFileSync(file,'utf8'),c);
+for(const file of ['shared/finance.js','shared/channel-pricing.js','worker/channel-distribution.js','worker/channel-wallet.js'])vm.runInContext(fs.readFileSync(file,'utf8'),c);
 vm.runInContext("function isVoidedOrder(o){return o.fulfillmentStatus==='已取消'}",c);
 const items=['A','B'].map(sku=>({sku,category:'货盘',currency:'CNY',price:10,base:8,qty:2}));
 const orders=items.map(i=>({orderNo:'FX',distributor:'二级',sku:i.sku,qty:i.qty,fxQuote:{rate:7},distributorPrice:1.428571,fulfillmentStatus:'已签收',

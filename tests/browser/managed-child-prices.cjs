@@ -41,20 +41,62 @@ async function acceptManagedPrices(origin,password,logins={}){
       assert.equal(await detail.locator('.managed-identity h3').innerText(),links[i].child);
       assert(await priceRow(scope,key).locator('[data-edit-price]').evaluate(el=>document.activeElement===el));
     }
-    async function check(expected,sources){
+    async function check(expected,sources,base=10){
       for(const [i,page] of buyers.entries()){
         await go(page,'商品与价格');
         const row=await readRow(page.locator('.product-catalog-panel table'),sku);
         assert.equal(row['我的分销价'],dollar(expected[i]));
         await choose(i);
         const cells=await priceRow('sku',sku).locator('.portal-cell-value').allTextContents();
-        assert.deepEqual(cells.slice(3,6),['$10.00',dollar(expected[i]),sources[i]]);
+        assert.deepEqual(cells.slice(3,6),[dollar(base),dollar(expected[i]),sources[i]]);
         if(i===1)assert.equal(await section('SKU 定价').getByText('CH-A',{exact:true}).count(),0);
       }
       console.log('PASS CH-B 甲 / 乙',expected.map(dollar).join(' / '));
     }
     const cat='沿用品类加价',own='SKU 单独定价';
     await check([12,15],[cat,cat]);
+    await go(parent,'下级价格总览');
+    const comparison=parent.locator('[data-price-comparison]'),filters=parent.locator('.child-price-filters');
+    const compareRow=i=>comparison.getByRole('row').filter({has:parent.getByText(links[i].account,{exact:true})})
+      .filter({has:parent.getByRole('cell',{name:sku,exact:true})});
+    assert.equal(await parent.locator('#channel-panel [data-channel-action=price]').count(),0);
+    await filters.getByLabel('搜索 SKU').fill('ch-b');await filters.getByLabel('品类',{exact:true}).selectOption(category);
+    for(const [i,value] of [12,15].entries())await compareRow(i).getByText(dollar(value),{exact:true}).waitFor();
+    await filters.getByLabel('下级账号').selectOption(links[0].childId);
+    assert.equal(await comparison.locator('tbody tr').count(),1);
+    await filters.getByLabel('品类',{exact:true}).selectOption('国内货盘');
+    await comparison.getByText('符合条件的价格记录 0 条').waitFor();
+    await filters.getByLabel('品类',{exact:true}).selectOption(category);
+    await parent.setViewportSize({width:390,height:844});
+    assert(await parent.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    await compareRow(0).getByRole('button',{name:'调整',exact:true}).click();
+    await drawer.getByText(links[0].account,{exact:true}).waitFor();await drawer.getByText(sku,{exact:true}).waitFor();
+    const firstForm=drawer.locator('form').first();
+    await firstForm.getByLabel('定价方式').selectOption('percent');await firstForm.locator('[name=rate]').fill('30');
+    assert.match(await firstForm.locator('output').innerText(),/每件加价 \+\$3\.00 · 二级采购价 \$13\.00/);
+    await firstForm.getByRole('button',{name:'保存定价'}).click();
+    await priceRow('sku',sku).getByText('$13.00',{exact:true}).waitFor();
+    await detail.getByRole('button',{name:'返回价格总览'}).click();
+    await compareRow(0).getByText('$13.00',{exact:true}).waitFor();
+    assert.equal(await filters.getByLabel('搜索 SKU').inputValue(),'ch-b');
+    assert.equal(await filters.getByLabel('品类',{exact:true}).inputValue(),category);
+    assert.equal(await filters.getByLabel('下级账号').inputValue(),links[0].childId);
+    await filters.getByLabel('下级账号').selectOption('');await compareRow(1).getByText('$15.00',{exact:true}).waitFor();
+    await parent.setViewportSize({width:1360,height:880});
+    await go(parent,'管理下级');await check([13,15],[own,cat]);
+    const admin=await signIn(origin,'admin',password),baseState=(await admin('state')).state;
+    const account=baseState.customers.find(c=>c.id===links[0].parentId);
+    const previousBase=baseState.priceOverrides?.[account.name]?.[sku]??null;
+    let expectedBase=previousBase;
+    for(const [value,base,prices] of [[12,12,[15.6,17]],[8,8,[10.4,13]],[previousBase,10,[13,15]]]){
+      await admin('customers/'+account.id+'/pricing',{kind:'sku',key:sku,value,expected:expectedBase,reason:'验收库核对两种加价规则'});
+      expectedBase=value;
+      await go(parent,'下级价格总览');
+      for(const [i,price] of prices.entries())await compareRow(i).getByText(dollar(price),{exact:true}).waitFor();
+      await go(parent,'管理下级');await check(prices,[own,cat],base);
+      assert.deepEqual((await a('channels')).sales,before.sales);
+    }
+    await edit(0,'sku',null,true);await check([12,15],[cat,cat]);
     await edit(0,'category',4.25);await check([14.25,15],[cat,cat]);
     await edit(0,'sku',16.75);await check([16.75,15],[own,cat]);
     await edit(1,'category',1.5);await check([16.75,11.5],[own,cat]);
@@ -63,6 +105,11 @@ async function acceptManagedPrices(origin,password,logins={}){
     assert(await parent.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
     await edit(0,'category',1);await check([16.75,10],[own,own]);
     await edit(0,'sku',null,true);await check([11,10],[cat,own]);
+    await choose(0);await priceRow('category',category).locator('[data-edit-price]').click();
+    const categoryForm=drawer.locator('form').first();
+    await categoryForm.getByLabel('定价方式').selectOption('percent');await categoryForm.locator('[name=rate]').fill('25');
+    await categoryForm.getByRole('button',{name:'保存定价'}).click();await drawer.waitFor({state:'hidden'});
+    await check([12.5,10],[cat,own]);
     const after=await a('channels');
     assert.deepEqual(after.sales,before.sales);
     const unchanged=r=>!links.some(l=>l.childId===r.childId) || ![sku,category].includes(r.key);

@@ -25,8 +25,8 @@ function channelQuote(state,link,sku,cost) {
   const rule=rules.find(r=>r.scope==='sku' && r.key===sku.sku) || rules.find(r=>r.scope==='category' && r.key===sku.category);
   if (!rule) return null;
   const base=platformDistributorPrice(state,parent.name,sku,cost);
-  if (!Number.isFinite(base) || base<0) return null;
-  return {sku:sku.sku,currency:sku.currency||'USD',base,price:orderMoney(base+rule.add),category:sku.category};
+  const price=channelRulePrice(base,rule);
+  return price===null?null:{sku:sku.sku,currency:sku.currency||'USD',base,price,category:sku.category};
 }
 function channelSnapshot(state,customer,orderNo,items,amend=false,prepaid=false) {
   const book=state.channelProgram;
@@ -284,26 +284,41 @@ function channelMutate(state,u,b) {
     const product=state.skus.find(s=>(scope==='sku'?s.sku:s.category)===key && (s.currency||'USD')===currency && own.visibleCategories?.includes(s.category) && child.visibleCategories?.includes(s.category));
     channelCheck(['sku','category'].includes(scope) && product,'请选取双方均可采购的 SKU 或品类及对应币种');
     const old=book.rules.find(r=>r.parentId===actor && r.childId===child.id && r.scope===scope && r.key===key && r.currency===currency);
-    if(Object.hasOwn(b,'expectedAdd'))channelCheck((old?.add??null)===b.expectedAdd,'定价已变更，请刷新后核对',409);
+    const expected=Object.hasOwn(b,'expectedRule')?b.expectedRule:b.expectedAdd;
+    if(expected!==undefined)channelCheck(channelRuleValue(old)===expected,'定价已变更，请刷新后核对',409);
     const categoryRule=scope==='sku' && book.rules.find(r=>r.parentId===actor && r.childId===child.id && r.scope==='category' && r.key===product.category && r.currency===currency);
-    if(Object.hasOwn(b,'expectedCategoryAdd'))channelCheck((categoryRule?.add??null)===b.expectedCategoryAdd,'品类加价已变更，请刷新后核对',409);
+    const expectedCategory=Object.hasOwn(b,'expectedCategoryRule')?b.expectedCategoryRule:b.expectedCategoryAdd;
+    if(expectedCategory!==undefined)channelCheck(channelRuleValue(categoryRule)===expectedCategory,'品类加价已变更，请刷新后核对',409);
+    const percent=Object.hasOwn(b,'rate');
+    channelCheck(['add','unitPrice','rate'].filter(k=>Object.hasOwn(b,k)).length+Number(b.inherit===true)===1,'请选择一种定价方式');
     let add=Number(b.add);
-    if(Object.hasOwn(b,'unitPrice') || b.inherit===true){
+    if(Object.hasOwn(b,'unitPrice') || b.inherit===true || (percent && scope==='sku')){
       channelCheck(scope==='sku','请选取 SKU');
       const base=platformDistributorPrice(state,own.name,product,serverInventory(state)[product.sku]?.avg);
       channelCheck(Number.isFinite(base) && base>=0 && base===b.expectedBase,'一级采购价已变更，请刷新后核对',409);
       if(b.inherit===true){
-        channelCheck(old && categoryRule && Object.hasOwn(b,'expectedAdd') && Object.hasOwn(b,'expectedCategoryAdd'),'请先核对 SKU 专价和品类加价',409);
+        channelCheck(old && categoryRule && expected!==undefined && expectedCategory!==undefined,'请先核对 SKU 专价和品类加价',409);
         book.rules.splice(book.rules.indexOf(old),1);
         return;
       }
-      const price=Number(b.unitPrice);
-      channelCheck(['string','number'].includes(typeof b.unitPrice) && String(b.unitPrice).trim()!=='' && Number.isFinite(price) && price>=orderMoney(base) && orderMoney(price)===price,'二级采购价须不低于一级采购价，最多两位小数');
-      add=orderMoney(price-orderMoney(base));
-    }else channelCheck(['number','string'].includes(typeof b.add) && String(b.add).trim()!=='','请填写每件加价');
-    channelCheck(Number.isFinite(add) && add>=0 && add<=1e7 && orderMoney(add)===add,'加价须为非负金额，最多两位小数');
-    const rule={parentId:actor,childId:child.id,scope,key,currency,add,at:now};
-    if(old) Object.assign(old,rule);else book.rules.push(rule);
+      if(!percent){
+        const price=Number(b.unitPrice);
+        channelCheck(['string','number'].includes(typeof b.unitPrice) && String(b.unitPrice).trim()!=='' && Number.isFinite(price) && price>=orderMoney(base) && orderMoney(price)===price,'二级采购价须不低于一级采购价，最多两位小数');
+        add=orderMoney(price-orderMoney(base));
+      }
+    }else if(!percent)channelCheck(['number','string'].includes(typeof b.add) && String(b.add).trim()!=='','请填写每件加价');
+    const rule={parentId:actor,childId:child.id,scope,key,currency,at:now};
+    if(percent){
+      const rate=Number(b.rate);
+      channelCheck(['string','number'].includes(typeof b.rate) && String(b.rate).trim()!=='' && rate>=0 &&
+        Number.isSafeInteger(Math.round(rate*100)) && orderMoney(rate)===rate,'加价比例须为非负百分数，最多两位小数');
+      rule.rate=rate;
+      if(scope==='sku')channelCheck(channelRulePrice(b.expectedBase,rule)!==null,'报价金额超出范围');
+    }else{
+      channelCheck(Number.isFinite(add) && add>=0 && add<=1e7 && orderMoney(add)===add,'加价须为非负金额，最多两位小数');
+      rule.add=add;
+    }
+    if(old)book.rules[book.rules.indexOf(old)]=rule;else book.rules.push(rule);
   } else if(b.action==='refund') {
     role('distributor');
     const sale=book.sales.find(s=>s.orderNo===b.orderNo && s.childId===actor);

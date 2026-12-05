@@ -99,7 +99,7 @@ async function exercisePortal(page,{count,otherBuyers={},screenshots}){
     await child.fill('二级甲');await card('orders').click();await openOverview();
     assert.equal(await rows.count(),1);assert.equal(await child.inputValue(),'二级甲');
     await card('ledger').click();
-    for(const [id,heading] of [[8,'创建下级'],[14,'管理下级'],[9,'渠道定价'],[10,'渠道收益']]){
+    for(const [id,heading] of [[8,'创建下级'],[14,'管理下级'],[9,'下级价格总览'],[10,'渠道收益']]){
       await portal.locator('[data-channel-portal-page="'+id+'"]').click();
       await portal.getByRole('heading',{name:heading,exact:true}).first().waitFor();
       await widthCheck(portal,width);

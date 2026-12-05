@@ -4,7 +4,7 @@ const owners=new DatabaseSync(':memory:');
 for(const migration of ['0011_supplier_direct.sql','0012_supplier_sku_bindings.sql'])owners.exec(fs.readFileSync('drizzle/'+migration,'utf8'));
 require('./helpers/sku-owner.cjs')(owners,'A');
 const ctx=vm.createContext({console,Date,crypto:require('crypto').webcrypto,Response,Request,Headers,URL,Uint8Array,structuredClone});vm.runInContext(fs.readFileSync('worker/index.js','utf8').split('export default {')[0].replace('__HTML__','""').replace('__CSS__','""').replace('__APP__','""'),ctx);
-vm.runInContext(fs.readFileSync('worker/channel-distribution.js','utf8'),ctx);
+for(const file of ['shared/channel-pricing.js','worker/channel-distribution.js'])vm.runInContext(fs.readFileSync(file,'utf8'),ctx);
 let state={skus:[{sku:'SKU1',category:'A'}],customers:[{id:'CUS1',name:'Child',visibleCategories:['A']}],assignedCategories:['A'],orders:[],purchases:[]},version=1,stored=new Map(),audits=[];
 const env={FILES:{async put(k,b,o){stored.set(k,{body:b,size:b.length,httpMetadata:o.httpMetadata})},async get(k){return stored.get(k)},async delete(k){stored.delete(k)}},DB:{prepare(sql){return {sql,bind(...p){this.p=p;return this},async first(){return sql.includes('FROM business_state')?{payload:JSON.stringify(state),version}:owners.prepare(sql).get(...this.p)}}},async batch(stmts){assert.equal(stmts[0].p[3],version);state=JSON.parse(stmts[0].p[0]);version++;audits.push(stmts[1]);return [{meta:{changes:1}}]}}};
 const ops={role:'operations',username:'ops',categories:['A']},dist={role:'distributor',distributorId:'CUS1'};

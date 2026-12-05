@@ -62,38 +62,66 @@ async function mountManagedPassword(card,childId){
     };
   }catch(err){if(card.isConnected)message.textContent=err.message;}
 }
+function channelMarkupLabel(rule,currency){
+  return rule.rate!=null?'+'+rule.rate+'%':'+'+money(rule.add,currency);
+}
 function managedPricing(sheet){
   if(!sheet.products.length)return panel('下级定价','','<p class="portal-empty">可定价商品 0 个，请核对双方的品类和供应商授权。</p>');
   function edit(scope,key,currency,configured){
     return '<button type="button" class="channel-order-link" data-edit-price="'+esc(JSON.stringify([scope,key,currency]))+'">'+(configured?'调整价格':'设置价格')+'</button>';
   }
-  const categories=sheet.categories.map(c=>[esc(c.key),esc(c.currency),c.rule?money(c.rule.add,c.currency):'尚未设置',
+  const categories=sheet.categories.map(c=>[esc(c.key),esc(c.currency),c.rule?channelMarkupLabel(c.rule,c.currency):'尚未设置',
     c.inherited+' / '+c.total,edit('category',c.key,c.currency,c.rule)]);
   const skus=sheet.products.map(p=>[esc(p.sku),esc(p.category),esc(p.currency),money(p.base,p.currency),
     p.price===null?'尚未报价':'<strong class="portal-number">'+money(p.price,p.currency)+'</strong>',
-    p.rule?'SKU 单独定价':p.categoryRule?'沿用品类加价':'尚未设置',edit('sku',p.sku,p.currency,p.price!==null)]);
-  return panel('品类定价','按商品原币设置每件加价，适用于该品类中未单独定价的 SKU。',portalTable(['品类','币种','每件加价','适用 / 全部 SKU','操作'],categories,'',false))+
-    panel('SKU 定价','SKU 单独定价优先。二级采购价为一级采购价加每件加价。',portalTable(['SKU','品类','币种','一级采购价','二级采购价','价格来源','操作'],skus,'',false));
+    p.rule?'SKU 单独定价':p.categoryRule?'沿用品类加价':'尚未设置',
+    p.rule||p.categoryRule?channelMarkupLabel(p.rule||p.categoryRule,p.currency):'—',edit('sku',p.sku,p.currency,p.price!==null)]);
+  return panel('品类定价','同币种、未单独定价的 SKU 沿用品类规则。',portalTable(['品类','币种','加价规则','适用 / 全部 SKU','操作'],categories,'',false))+
+    panel('SKU 定价','SKU 单独定价优先。',portalTable(['SKU','品类','币种','一级采购价','二级采购价','价格来源','加价规则','操作'],skus,'',false));
 }
 function editManagedPrice(link,sheet,target){
   const [scope,key,currency]=JSON.parse(target),sku=scope==='sku';
   const item=sku?sheet.products.find(p=>p.sku===key && p.currency===currency):sheet.categories.find(c=>c.key===key && c.currency===currency);
   if(!item)return;
-  const hidden={childId:link.childId,target,expectedAdd:JSON.stringify(item.rule?.add??null)};
-  if(sku)Object.assign(hidden,{expectedBase:item.base,expectedCategoryAdd:JSON.stringify(item.categoryRule?.add??null)});
-  const label=sku?'二级采购价':'每件加价',value=sku?item.price:item.rule?.add;
-  const field=channelField(sku?'unitPrice':'add','<span><span>'+label+'</span> ('+esc(currency)+')</span>',
-    'type="number" inputmode="decimal" step="0.01" min="'+(sku?roundMoney(item.base):0)+'" value="'+(value??'')+'"');
+  const hidden={childId:link.childId,target,expectedRule:JSON.stringify(channelRuleValue(item.rule))};
+  if(sku)Object.assign(hidden,{expectedBase:item.base,expectedCategoryRule:JSON.stringify(channelRuleValue(item.categoryRule))});
+  const effective=item.rule||item.categoryRule,initialMode=effective?.rate!=null?'percent':'fixed';
+  const field='<label>定价方式<select aria-label="定价方式" data-price-mode><option value="fixed">固定加价</option><option value="percent">按比例加价</option></select></label>'+
+    '<label><span data-price-label></span><input type="number" required inputmode="decimal" step="0.01" data-price-input></label>'+
+    '<p class="price-preview"><span data-price-help></span> <output aria-live="polite"></output></p>';
   const rows=[['登录账号',esc(link.account)],[sku?'SKU':'品类',esc(key)]];
   if(sku)rows.push(['一级采购价',money(item.base,currency)]);
   let forms=channelForm('price',field,'保存定价',hidden);
   if(sku && item.rule && item.categoryRule){
-    const inherited=money(roundMoney(item.base+item.categoryRule.add),currency);
+    const inherited=money(channelRulePrice(item.base,item.categoryRule),currency);
     forms+=channelForm('price','<span>品类计算价</span> <strong>'+inherited+'</strong>','恢复品类定价',{...hidden,inherit:'1'});
   }
   showDrawer('定价对象',link.child,'<div data-managed-price-editor><dl class="portal-order-meta">'+
     rows.map(([label,value])=>'<div><dt>'+label+'</dt><dd data-i18n-raw>'+value+'</dd></div>').join('')+'</dl>'+forms+'</div>');
-  byId('drawer-content').querySelector('[data-managed-price-editor] input[type=number]')?.focus();
+  const form=byId('drawer-content').querySelector('[data-managed-price-editor] form');
+  const mode=form.querySelector('[data-price-mode]'),input=form.querySelector('[data-price-input]'),output=form.querySelector('output');
+  const values={fixed:sku?item.price:item.rule?.add,percent:effective?.rate};
+  const sample=sku?item:sheet.products.find(p=>!p.rule && p.category===key && p.currency===currency);
+  function preview(){
+    const n=input.valueAsNumber;
+    if(!sample || !input.value || !input.validity.valid){output.textContent='';return;}
+    const price=mode.value==='percent'?channelRulePrice(sample.base,{rate:n}):sku?n:channelRulePrice(sample.base,{add:n});
+    output.textContent=price===null?'报价金额超出范围':(sku?'':sample.sku+' · ')+
+      '每件加价 +'+money(roundMoney(price-sample.base),currency)+' · 二级采购价 '+money(price,currency);
+  }
+  function changeMode(){
+    const percent=mode.value==='percent';
+    input.name=percent?'rate':sku?'unitPrice':'add';
+    input.min=!percent && sku?roundMoney(item.base):0;
+    input.value=values[mode.value]??'';
+    form.querySelector('[data-price-label]').textContent=percent?'加价比例 (%)':(sku?'二级采购价':'每件加价')+' ('+currency+')';
+    form.querySelector('[data-price-help]').textContent=percent?'按最新一级采购价加成，随基价变动。':'每件加价固定。一级采购价变动多少，二级价就变动多少。';
+    preview();
+  }
+  mode.value=initialMode;changeMode();
+  mode.onchange=changeMode;
+  input.oninput=()=>{values[mode.value]=input.value;preview();};
+  input.focus();
 }
 function mountManagedJournal(node,rows,filters){
   const types=[['','全部类型'],['topup','充值'],['balance','余额支付'],['direct','逐单收款'],['refund','退款']];
@@ -134,7 +162,8 @@ function mountManagedJournal(node,rows,filters){
 }
 function mountManagedChildren(node,d,initial={}){
   node.classList.add('managed-children');
-  const state={query:'',childId:'',view:'',...initial};
+  const {editTarget,...rest}=initial;
+  const state={query:'',childId:'',view:'',...rest};
   node.managedChildren=state;
   const wallets=new Map(d.childWallets.map(w=>[w.childId,w]));
   node.innerHTML='<div class="portal-return"><button class="action-button secondary" data-channel-portal-page="12">返回 My Portal</button></div>'+
@@ -181,7 +210,7 @@ function mountManagedChildren(node,d,initial={}){
     const identityLabel={topup:'充值对象',price:'定价对象',history:'流水对象'}[view]||'当前下级';
     detail.innerHTML='<div class="managed-detail-head"><div class="managed-identity"><span>'+identityLabel+
       '</span><h3 tabindex="-1" data-i18n-raw>'+esc(l.child)+'</h3><p>登录账号 <bdi data-i18n-raw>'+esc(l.account)+'</bdi></p></div>'+
-      '<button type="button" class="action-button secondary" data-close-child>返回名单</button></div>'+content;
+      '<button type="button" class="action-button secondary" data-close-child>'+(state.overview?'返回价格总览':'返回名单')+'</button></div>'+content;
     if(view==='history')mountManagedJournal(detail.querySelector('[data-managed-journal]'),managedChildJournal(d,l),state.journalFilters??={});
     if(view==='password')mountManagedPassword(detail.querySelector('[data-managed-password]'),l.childId);
     if(focus){
@@ -198,7 +227,7 @@ function mountManagedChildren(node,d,initial={}){
   node.querySelector('[data-managed-refresh]').onclick=()=>loadChannelPanel('',state);
   list.onclick=e=>{
     const b=e.target.closest('[data-manage]');if(!b || b.disabled)return;
-    if(state.childId!==b.dataset.child || state.view!==b.dataset.manage)delete state.journalFilters;
+    if(state.childId!==b.dataset.child || state.view!==b.dataset.manage){delete state.journalFilters;delete state.overview;}
     state.childId=b.dataset.child;state.view=b.dataset.manage;renderDetail(true);
   };
   detail.onclick=e=>{
@@ -210,9 +239,16 @@ function mountManagedChildren(node,d,initial={}){
       e.stopPropagation();loadChannelPanel('',state);return;
     }
     if(!e.target.closest('[data-close-child]'))return;
+    if(state.overview){renderRole('distributor',9,state.overview);return;}
     const origin=[...list.querySelectorAll('[data-manage]')].find(b=>b.dataset.child===state.childId && b.dataset.manage===state.view);
     state.childId=state.view='';renderDetail(false);(origin||search).focus();
   };
+  if(editTarget)state.focusTarget=editTarget;
   renderList();renderDetail(!!state.view);
+  if(editTarget){
+    const button=[...detail.querySelectorAll('[data-edit-price]')].find(b=>b.dataset.editPrice===editTarget);
+    if(button)button.click();
+    else{renderRole('distributor',9,state.overview);toast('商品或账号状态已变更，请重新选择');}
+  }
   if(initial.binding)node.querySelector('.managed-binding').open=true;
 }

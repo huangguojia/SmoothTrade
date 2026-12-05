@@ -13,7 +13,7 @@ async function channelSubmit(page,f,values={}){
   for(const [key,val] of Object.entries(values))await f.locator('[name="'+key+'"]').fill(val);
   const original=await f.elementHandle();
   await write(page,f.getByRole('button'),'/channels');
-  await page.waitForFunction(el=>!el.isConnected,original);
+  await page.waitForFunction(el=>!el.isConnected || el.closest('#action-drawer:not(.show)'),original);
 }
 async function earnings(page,role,no,stage,expected,payable=expected[6]){
   await go(page,role==='一级'?'渠道收益':'渠道收益结算');
@@ -329,13 +329,13 @@ async function accept(origin,password,receiptScenario){
     await go(admin,'账号与角色');row=await readRow(panel(admin,'二级分销关系'),child.account);
     check('管理员启用前',row['状态'],'待启用');await channelSubmit(admin,form(admin,'activate'));
     check('管理员启用后',(await readRow(panel(admin,'二级分销关系'),child.account))['状态'],'已启用');
-    await go(a,'渠道定价');
-    await form(a,'price').locator('[name=childId]').selectOption(child.id);
+    await go(a,'下级价格总览');
     for(const v of vendors){
-      const f=form(a,'price');await f.locator('[name=target]').selectOption(JSON.stringify(['sku',v.sku,'USD']));
-      await channelSubmit(a,f,{add:'2'});
-      row=await readRow(panel(a,'下级采购价'),v.sku);
-      check('一级为 '+v.sku+' 定价',[row['一级基价'],row['二级采购价']],['$10.00','$12.00']);
+      await a.getByRole('row').filter({has:a.getByRole('cell',{name:v.sku,exact:true})}).locator('[data-adjust-child="'+child.id+'"]').click();
+      await channelSubmit(a,a.locator('[data-managed-price-editor] form').first(),{unitPrice:'12'});
+      await a.getByRole('button',{name:'返回价格总览'}).click();
+      row=await readRow(panel(a,'下级价格总览'),v.sku);
+      check('一级为 '+v.sku+' 定价',[row['一级采购价'],row['二级采购价']],['$10.00','$12.00']);
     }
     const firstItems=vendors.map((v,i)=>({sku:v.sku,category:categories[i],qty:i===0?2:1}));
     const no=await purchase(b,'UAT-39','UAT-B-PAY',firstItems,39);

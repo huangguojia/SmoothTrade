@@ -20,17 +20,16 @@ async function check({origin,password,first,child}){
     const pending=p.waitForResponse(r=>r.url().endsWith('/api/channels')&&r.request().method()==='POST');
     await form.getByRole('button').click();
     const res=await pending;assert(res.ok(),JSON.stringify(await res.json()));
-    await p.waitForFunction(el=>!el.isConnected,original);
+    await p.waitForFunction(el=>!el.isConnected || el.closest('#action-drawer:not(.show)'),original);
   }
   try{
     const [a,b,ops,finance]=await Promise.all(['distributor',child.account,'operations','finance'].map(pageFor));
     await go(a,'管理下级');
     await a.locator('#channel-panel').getByText(child.name,{exact:true}).waitFor();
-    await go(a,'渠道定价');
-    const price=a.locator('[data-channel-action=price]');
-    await price.locator('[name=childId]').selectOption(child.id);
-    await price.locator('[name=target]').selectOption(JSON.stringify(['sku','CH-B','USD']));
-    await price.locator('[name=add]').fill('4');
+    await go(a,'下级价格总览');
+    await a.getByRole('row').filter({has:a.getByRole('cell',{name:'CH-B',exact:true})}).locator('[data-adjust-child="'+child.id+'"]').click();
+    const price=a.locator('[data-managed-price-editor] form').first();
+    await price.locator('[name=unitPrice]').fill('14');
     await commit(a,price);
     await go(a,'渠道收益');
     await a.locator('#channel-panel').getByText(first,{exact:true}).first().waitFor();

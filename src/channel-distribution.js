@@ -138,30 +138,59 @@ function childPriceSheet(d,link){
     const category=categories.get(group),rule=rules.get(JSON.stringify(['sku',p.sku,p.currency])),effective=rule||category.rule;
     category.total++;
     if(!rule)category.inherited++;
-    products.push({...p,rule,categoryRule:category.rule,price:effective?roundMoney(p.base+effective.add):null});
+    products.push({...p,rule,categoryRule:category.rule,price:channelRulePrice(p.base,effective)});
   }
   return {categories:[...categories.values()],products};
 }
-function channelPrices(d){
-  if(!d.links.length) return panel('渠道定价','','<p class="channel-empty">请先创建或绑定下级账号。</p>');
-  const children=d.links.map(l=>`<option value="${esc(l.childId)}">${esc(l.child)}</option>`).join('');
-  const options=new Map(),prices=[];
-  for(const l of d.links){
-    for(const p of childPriceSheet(d,l).products){
-      for(const [scope,key,desc] of [['category',p.category,'品类'],['sku',p.sku,'SKU']]){
-        const value=JSON.stringify([scope,key,p.currency]);
-        if(!options.has(value))options.set(value,{label:desc+' · '+key+' ('+p.currency+')',children:new Set()});
-        options.get(value).children.add(l.childId);
-      }
-      prices.push([esc(l.child),esc(p.sku),money(p.base,p.currency),p.price===null?'尚未报价':money(p.price,p.currency)]);
-    }
+function mountChildPriceOverview(node,d,context={}){
+  const entries=d.links.flatMap(link=>childPriceSheet(d,link).products.map(product=>({link,product})));
+  entries.sort((a,b)=>a.product.sku.localeCompare(b.product.sku) || a.product.currency.localeCompare(b.product.currency) ||
+    a.link.child.localeCompare(b.link.child) || a.link.account.localeCompare(b.link.account));
+  const option=(value,label)=>'<option value="'+esc(value)+'">'+esc(label)+'</option>';
+  const categories=[...new Set(entries.map(e=>e.product.category))].sort();
+  const filters='<div class="channel-form child-price-filters"><label>品类<select aria-label="品类" name="category">'+option('','全部品类')+
+    categories.map(c=>option(c,c)).join('')+'</select></label><label>搜索 SKU<input type="search" name="sku"></label>'+
+    '<label>下级账号<select aria-label="下级账号" name="childId">'+option('','全部直属下级')+
+    d.links.map(l=>option(l.childId,l.child+' · '+l.account)).join('')+'</select></label>'+
+    '<button type="button" class="action-button secondary" data-reset-prices>清除筛选</button></div>';
+  node.classList.add('child-price-overview');
+  node.innerHTML='<div class="portal-return"><button class="action-button secondary" data-channel-portal-page="12">返回 My Portal</button></div>'+
+    panel('下级价格总览','',filters+'<div data-price-comparison></div>',tableRefreshButton);
+  const form=node.querySelector('.child-price-filters'),results=node.querySelector('[data-price-comparison]');
+  const fields=[...form.querySelectorAll('[name]')];
+  for(const field of fields)field.value=context.filters?.[field.name]||'';
+  const currentFilters=()=>Object.fromEntries(fields.map(f=>[f.name,f.value]));
+  function render(){
+    const {category,sku,childId}=currentFilters(),query=sku.trim().toLowerCase();
+    const rows=entries.filter(({link,product:p})=>(!childId || link.childId===childId) && (!category || p.category===category) &&
+      p.sku.toLowerCase().includes(query)).map(({link,product:p})=>{
+      const target=JSON.stringify(['sku',p.sku,p.currency]);
+      const button='<button type="button" class="channel-order-link" data-adjust-child="'+esc(link.childId)+'" data-target="'+esc(target)+'">调整</button>';
+      const rule=p.rule||p.categoryRule;
+      return [esc(p.sku),esc(p.category),esc(link.child)+'<small class="portal-wallet-note" data-i18n-raw>'+esc(link.account)+'</small>',
+        esc(p.currency),money(p.base,p.currency),p.price===null?'尚未报价':'<strong class="portal-number">'+money(p.price,p.currency)+'</strong>',
+        rule?(p.rule?'SKU 单独定价':'沿用品类加价')+'<small class="portal-wallet-note">'+channelMarkupLabel(rule,p.currency)+'</small>':'尚未设置',
+        link.status==='正常'?button:esc(link.status)];
+    });
+    results.innerHTML=portalTable(['SKU','品类','二级分销商','币种','一级采购价','二级采购价','价格来源','操作'],rows,
+      d.links.length?'符合条件的价格记录 0 条':'请先创建或绑定下级账号。',false);
   }
-  const targets=[...options].map(([value,o])=>`<option value="${esc(value)}" data-children="${esc(JSON.stringify([...o.children]))}">${esc(o.label)}</option>`).join('');
-  const fields=`<label>二级分销商<select name="childId">${children}</select></label><label>定价范围<select name="target" required>${targets}</select></label>`+channelField('add','每件加价（商品原币）','type="number" min="0" step="0.01"');
-  const rules=d.rules.map(r=>[esc(d.links.find(l=>l.childId===r.childId)?.child),r.scope==='sku'?'SKU':'品类',esc(r.key),money(r.add,r.currency)]);
-  return panel('渠道定价','二级成交价等于一级采购价加每件加价。SKU 设置优先于品类设置。',channelForm('price',fields,'保存定价'))+
-    panel('生效规则','',channelTable(['二级分销商','范围','品类 / SKU','每件加价'],rules,'尚未设置加价。'))+
-    panel('下级采购价','',channelTable(['二级分销商','SKU','一级基价','二级采购价'],prices,'暂无可报价商品。'));
+  form.oninput=render;
+  form.querySelector('[data-reset-prices]').onclick=()=>{for(const f of fields)f.value='';render();};
+  node.onclick=e=>{
+    const button=e.target.closest('[data-adjust-child]');
+    if(button){
+      const childId=button.dataset.adjustChild,target=button.dataset.target;
+      renderRole('distributor',14,{view:'price',childId,editTarget:target,overview:{filters:currentFilters(),childId,target}});
+    }else if(e.target.closest('[data-refresh-table]')){
+      e.stopPropagation();loadChannelPanel('',{filters:currentFilters()});
+    }
+  };
+  render();
+  if(context.target){
+    const origin=[...results.querySelectorAll('[data-adjust-child]')].find(b=>b.dataset.adjustChild===context.childId && b.dataset.target===context.target);
+    origin?.focus();
+  }
 }
 function channelTransferLink(orderNo){
   const no=esc(orderNo);
@@ -227,16 +256,6 @@ function channelRefunds(d,role,selected){
 }
 let channelSelectedOrder='';
 let channelSelectedChild='';
-function filterChannelPrices(form) {
-  if(!form)return;
-  const target=form.elements.target;
-  for(const o of target.options) o.hidden=o.disabled=!JSON.parse(o.dataset.children).includes(form.elements.childId.value);
-  if(!target.selectedOptions.length || target.selectedOptions[0].disabled) target.selectedIndex=[...target.options].findIndex(o=>!o.disabled);
-  form.querySelector('button').disabled=target.selectedIndex<0;
-}
-document.addEventListener('change',e=>{
-  if(e.target.name==='childId') filterChannelPrices(e.target.closest('[data-channel-action="price"]'));
-});
 let channelScrollToRefunds=false;
 async function fetchChannelData(){
   const response=await fetch('/api/channels',{cache:'no-store'}),data=await response.json();
@@ -282,6 +301,7 @@ async function loadChannelPanel(selected='',managed={}){
     const d=await fetchChannelData();
     if(!node.isConnected || node.channelLoad!==token) return;
     if(role==='distributor' && page===12){mountChannelPortal(node,d);return;}
+    if(role==='distributor' && page===9){mountChildPriceOverview(node,d,managed);return;}
     let html;
     if(role==='distributor' && page===13)html='<div data-child-funds></div>';
     else if(role==='distributor' && page===14){
@@ -291,7 +311,7 @@ async function loadChannelPanel(selected='',managed={}){
       mountManagedChildren(node,d,managed);return;
     }
     else if(role==='distributor' && page===8)html=childCreatePanel();
-    else if(role==='distributor') html=page===9?channelPrices(d):page===10?channelEarnings(d,role)+channelRefunds(d,role):channelRefunds(d,role,selected);
+    else if(role==='distributor') html=page===10?channelEarnings(d,role)+channelRefunds(d,role):channelRefunds(d,role,selected);
     else html=role==='finance'?channelEarnings(d,role)+channelRefunds(d,role):channelPortalAccess(d.portalAccounts)+channelRequests(d,role)+(role==='operations'?channelRefunds(d,role):'');
     const showWallet=role==='finance' || role==='distributor' && [10,11].includes(page);
     const wallet=showWallet?channelWallet(d,role,selected):'';
@@ -300,7 +320,7 @@ async function loadChannelPanel(selected='',managed={}){
       node.innerHTML=`<header class="orders-compact-head"><h2>${title}</h2></header>`+wallet+html;
     }else node.innerHTML=html+wallet;
     if(role==='finance')node.insertAdjacentHTML('beforeend','<div data-child-funds></div>');
-    if(role==='distributor' && d.tier===1 && [8,9,10].includes(page)){
+    if(role==='distributor' && d.tier===1 && [8,10].includes(page)){
       node.insertAdjacentHTML('afterbegin','<div class="portal-return"><button type="button" class="action-button secondary" data-channel-portal-page="12">返回 My Portal</button></div>');
     }
     const funds=node.querySelector('[data-child-funds]');
@@ -319,7 +339,6 @@ async function loadChannelPanel(selected='',managed={}){
       transfers.focus({preventScroll:true});
       transfers.scrollIntoView({block:'nearest'});
     };
-    filterChannelPrices(node.querySelector('[data-channel-action="price"]'));
     if(channelScrollToRefunds && role==='operations') {
       node.lastElementChild?.scrollIntoView({block:'start'});channelScrollToRefunds=false;
     }
@@ -347,7 +366,7 @@ document.addEventListener('submit',async e=>{
     if(b.action==='child_status'){b.suspended=b.suspended==='true';b.statusVersion=Number(b.statusVersion);}
     if(b.target){[b.scope,b.key,b.currency]=JSON.parse(b.target);delete b.target;}
     if(b.action==='price'){
-      for(const key of ['expectedAdd','expectedCategoryAdd','expectedBase'])if(key in b)b[key]=JSON.parse(b[key]);
+      for(const key of ['expectedRule','expectedCategoryRule','expectedBase'])if(key in b)b[key]=JSON.parse(b[key]);
       if(b.inherit)b.inherit=true;
     }
     if(b.expected!==undefined)b.expected=Number(b.expected);

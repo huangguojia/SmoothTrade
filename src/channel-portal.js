@@ -119,7 +119,7 @@ function mountChannelPortal(node,initialData){
   const presets={month:'本月',today:'今日',week:'近 7 天',previous:'上月',custom:'自定义'};
   const preset=Object.hasOwn(presets,saved.preset)?saved.preset:'month';
   const range=preset==='custom'?saved:channelPortalRange(preset);
-  const actions=[[8,'创建下级'],[14,'管理下级'],[9,'渠道定价'],[10,'渠道收益']].map(([page,label])=>
+  const actions=[[8,'创建下级'],[14,'管理下级'],[9,'下级价格总览'],[10,'渠道收益']].map(([page,label])=>
     `<button type="button" class="action-button secondary" data-channel-portal-page="${page}">${label}</button>`).join('');
   node.classList.add('distributor-portal');
   node.innerHTML='<header class="portal-head"><h2>My Portal</h2><div>'+actions+'</div></header>'+

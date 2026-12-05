@@ -1952,3 +1952,22 @@ SKU 单独定价优先。二级采购价为一级采购价加每件加价。	SKU
 逐单收款	Direct order payment	Cobro por pedido
 逐单退款	Direct order refund	Reembolso por pedido
 平台退款	Platform refund	Reembolso de la plataforma
+下级价格总览	Direct user price overview	Resumen de precios de usuarios directos
+全部直属下级	All direct users	Todos los usuarios directos
+符合条件的价格记录 0 条	0 matching prices	0 precios coincidentes
+返回价格总览	Back to price overview	Volver al resumen de precios
+商品或账号状态已变更，请重新选择	The product or account has changed. Select it again.	El producto o la cuenta ha cambiado. Vuelve a seleccionarlo.
+调整	Adjust	Ajustar
+下级账号	Direct user account	Cuenta de usuario directo
+固定加价	Fixed markup	Recargo fijo
+按比例加价	Percentage markup	Recargo porcentual
+加价规则	Markup rule	Regla de recargo
+定价方式	Pricing method	Método de precios
+加价比例 (%)	Markup (%)	Recargo (%)
+SKU 单独定价优先。	SKU pricing takes precedence.	El precio específico del SKU tiene prioridad.
+同币种、未单独定价的 SKU 沿用品类规则。	SKUs in the same currency inherit this rule unless individually priced.	Los SKU en la misma moneda heredan esta regla salvo que tengan un precio individual.
+按最新一级采购价加成，随基价变动。	The markup follows your latest purchase price.	El recargo se calcula sobre tu precio de compra más reciente.
+每件加价固定。一级采购价变动多少，二级价就变动多少。	The per-unit markup stays fixed. The user price changes by the same amount as your purchase price.	El recargo por unidad es fijo. El precio del usuario cambia en el mismo importe que tu precio de compra.
+请选择一种定价方式	Select one pricing method	Selecciona un método de precios
+加价比例须为非负百分数，最多两位小数	Enter a non-negative percentage with up to two decimal places	Introduce un porcentaje no negativo con hasta dos decimales
+报价金额超出范围	The quoted price is out of range	El precio cotizado está fuera de rango

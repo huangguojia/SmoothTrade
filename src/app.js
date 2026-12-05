@@ -140,7 +140,7 @@ const roles = {
       ["⌂", "My Portal", 12],
       ["♙", "创建下级", 8],
       ["♙", "管理下级", 14],
-      ["$", "渠道定价", 9],
+      ["$", "下级价格总览", 9],
       ["$", "渠道收益", 10],
     ],
   },
@@ -4537,7 +4537,7 @@ function simpleView(role) {
   }
   return `<section class="welcome-strip"><div><span class="eyebrow">${roles[role].eyebrow}</span><h2>${roles[role].title}</h2><p>本轮优化聚焦运营与分销商返款确认流程。</p></div></section>`;
 }
-function renderRole(role, page = 0) {
+function renderRole(role, page = 0, channelContext = {}) {
 
   if (!sessionUser || sessionUser.role !== role)
     return logout("当前账号无权访问该角色");
@@ -4627,7 +4627,7 @@ function renderRole(role, page = 0) {
           ? financeViews[page]()
           : adminViews[page]();
   if ((role==='operations' || role==='admin') && page===1) byId('workspace-content').insertAdjacentHTML('beforeend',channelPage());
-  if (byId('channel-panel')) {loadChannelPanel(role==='distributor' && page===11 ? channelSelectedOrder : '');channelSelectedOrder='';}
+  if (byId('channel-panel')) {loadChannelPanel(role==='distributor' && page===11 ? channelSelectedOrder : '',channelContext);channelSelectedOrder='';}
   if(role==='operations'&&page!==9)setTimeout(prefetchSupplierOperations,0);
   if(['supplier','operations','finance'].includes(role)&&!byId('settlement-content')&&!byId('settlement-bill-list')&&!byId('supplier-earnings')&&!(role==='supplier'&&page===0))setTimeout(prefetchSettlements,0);
   if (

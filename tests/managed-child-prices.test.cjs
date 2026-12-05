@@ -32,6 +32,17 @@ runLocalSite(async(origin,password)=>{
   await price({...item,expectedAdd:1.76,expectedCategoryAdd:0,expectedBase:8.25,inherit:true},409);
   await price({...item,expectedAdd:1.76,expectedCategoryAdd:1.25,expectedBase:8.25,inherit:true});
   assert.equal(await childPrice(sku),9.5);
+  // Percentages use the common currency base. Percentage and fixed rules replace each other.
+  await price({...cat,expectedRule:1.25,rate:10});assert.equal(await childPrice(sku),9.08);
+  await price({...cat,expectedAdd:1.25,add:5},409);
+  await price({...item,expectedBase:8.25,add:2,rate:10},422);
+  for(const rate of [-1,'',3.125])await price({...cat,rate},422);
+  await price({...item,expectedBase:8.25,expectedRule:null,expectedCategoryRule:'10%',rate:0});assert.equal(await childPrice(sku),8.25);
+  await price({...item,expectedBase:7,expectedRule:'0%',rate:10},409);
+  await price({...item,expectedBase:8.25,expectedRule:'0%',unitPrice:10.25});assert.equal(await childPrice(sku),10.25);
+  await price({...cat,expectedRule:'10%',add:0});assert.equal(await childPrice(sku),10.25);
+  await price({...item,expectedBase:8.25,expectedRule:2,expectedCategoryRule:0,inherit:true});assert.equal(await childPrice(sku),8.25);
+  assert.equal(await childPrice('CH-B'),12);
   await scope(parentId,[vendors[1].id]);assert(!(await get()).products.includes(sku));
   await price({...cat,add:1},422);await price({...item,add:1},422);
   assert.equal(await childPrice(sku),undefined);
