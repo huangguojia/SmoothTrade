@@ -23,10 +23,16 @@ runLocalSite(async(origin,password)=>{
   await changeBase(8,12);await buy();
   await post(a,'price',{...rule,scope:'sku',key:product,expectedBase:8,expectedRule:null,expectedCategoryRule:'30%',unitPrice:10});
   await changeBase(12,8);await buy();
+  const restore={...rule,scope:'sku',key:product,expectedRule:2,expectedCategoryRule:'30%',inherit:true};
+  const stale=await post(a,'price',{...restore,expectedBase:8},409);
+  assert.match(stale.error,/一级采购价已变更/);
+  await post(a,'price',{...restore,expectedBase:12});await buy();
+  await changeBase(8,12);await buy();
   const history=await a('channels');
   const snapshots=orderNos.map(no=>history.sales.find(s=>s.orderNo===no).items[0]);
   assert.deepEqual(snapshots.map(i=>[i.sku,i.currency,i.base,i.price]),[
-    [product,'USD',10,12],[product,'USD',10,13],[product,'USD',12,15.60],[product,'USD',8,10.40],[product,'USD',12,14]]);
-  assert.deepEqual(orderNos.map(no=>history.walletSales.find(s=>s.orderNo===no).due),[1500,1600,1860,1340,1700]);
+    [product,'USD',10,12],[product,'USD',10,13],[product,'USD',12,15.60],[product,'USD',8,10.40],[product,'USD',12,14],
+    [product,'USD',12,15.60],[product,'USD',8,10.40]]);
+  assert.deepEqual(orderNos.map(no=>history.walletSales.find(s=>s.orderNo===no).due),[1500,1600,1860,1340,1700,1860,1340]);
   console.log('PASS historical orders, new checkout prices and amounts due through base and rule changes');
 }).catch(e=>{console.error(e);process.exitCode=1;});

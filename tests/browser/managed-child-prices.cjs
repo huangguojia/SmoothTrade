@@ -116,13 +116,18 @@ async function acceptManagedPrices(origin,password,logins={}){
     assert.deepEqual(after.rules.filter(unchanged),before.rules.filter(unchanged));
   }finally{await browser.close();}
 }
-module.exports={acceptManagedPrices};
-if(require.main===module)runLocalSite(async(origin,password)=>{
-  const {admin,ops,a,post}=await setup(origin,password);
+async function seedManagedPriceAccounts(origin,password){
+  const fixture=await setup(origin,password);
+  const {admin,ops,a,post}=fixture;
   const {customer}=await admin('customers',{name:'二级乙',account:'channel.child.b',password});
   await grantCustomerCategories(admin,customer,['外部货盘']);
   await post(a,'propose',{account:customer.account});const {id}=(await ops('channels')).requests.at(-1);
   await post(ops,'approve_link',{id});await post(admin,'activate',{id});
   await post(a,'price',{childId:customer.id,scope:'category',key:'外部货盘',currency:'USD',add:5});
+  return fixture;
+}
+module.exports={acceptManagedPrices,seedManagedPriceAccounts};
+if(require.main===module)runLocalSite(async(origin,password)=>{
+  await seedManagedPriceAccounts(origin,password);
   await acceptManagedPrices(origin,password);
 }).catch(e=>{console.error(e);process.exitCode=1;});
