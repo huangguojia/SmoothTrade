@@ -1161,7 +1161,11 @@ function paymentBadge(v) {
 function orderPaymentBadge(o) {
   if(o.channelModel==='prepaid' && o.parentReceived!==undefined){
     if(o.parentRefundDue)return status("待一级退款","amber");
-    if(o.parentRefunded)return status("一级已退款","green");
+    if(o.parentRefunded){
+      const partial=o.parentRefunded<o.parentReceived;
+      if(o.channelRetailMethod==='balance')return status(partial?'余额已部分退回':'余额已退回','green');
+      return status(partial?'一级已部分退款':'一级已退款','green');
+    }
     if(o.parentReceived)return status("一级已收款","green");
   }
   return o.guaranteeStatus === "已担保" && o.paymentStatus === "已付款"
@@ -7160,6 +7164,7 @@ function openOrderDetail(orderNo) {
         "",
       )}<div class="purchase-detail-empty hidden" id="order-detail-empty">没有匹配的 SKU</div></div></div></div><div class="cod-card purchase-cost-summary"><div class="formula-row"><span>商品金额</span><strong>${o.fxPending?"待核算":money(products)}</strong></div><div class="formula-row"><span>操作费</span><strong>${money(charges.operation)}</strong></div><div class="formula-row"><span>物流费</span><strong>${money(charges.logistics)}</strong></div><div class="formula-total"><span>订单费用合计</span><strong>${o.fxPending?"待核算":money(charges.total)}</strong></div>${showDirectPayment ? distributorDirectPaymentSummary(o, charges, {statementEntries:entries}) : ""}</div>${o.cod && !o.fxPending ? codOrderDetail(lines) : ""}${orderFxDetail(lines)}${orderPaymentProofs(o)}${refundRecordDetail(o)}${cancellation}${distributorStatementDetail(orderNo, showDirectPayment)}<div class="drawer-section"><h4>流程状态</h4><div class="purchase-summary-grid"><div><span>发货来源</span><strong>${fulfillmentSourceLabel(o)}</strong><small data-i18n-raw>${esc(o.fulfillmentSourceReason || "")}</small></div><div><span>订单审核</span><strong>${esc(orderReviewState(o))}</strong></div><div><span>付款</span><strong>${esc(o.paymentStatus || "—")}</strong></div><div><span>履约</span><strong>${esc(fulfillmentDisplayStatus(o,lines) || "—")}</strong></div><div><span>物流单号</span>${orderTrackingMarkup(lines)}</div></div></div>`,
   );
+  if(currentRole==='finance' && o.channelModel==='prepaid')appendFinanceOrderJournal(orderNo);
 }
 byId("workspace-content").addEventListener("click", (e) => {
   const sourceButton=e.target.closest("[data-fulfillment-source]");

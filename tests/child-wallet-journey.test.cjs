@@ -54,10 +54,12 @@ async function journey(origin,password){
     await v.api('supplier-tasks/'+task.id+'/action',{action:'ship',version:task.version,carrier:'UPS',trackingNo:'CHILD-'+v.sku});
   }
   await act(ops,second,'delivery',{});
-  await post(b,'refund',{orderNo:second,kind:'goods',sku:'CH-A',qty:1,reason:'退一件'});
+  const application={orderNo:second,kind:'goods',sku:'CH-A',qty:1,reason:'退一件',expectedLastRefund:''};
+  await post(b,'refund',application);
   const refund=(await b('channels')).refunds.at(-1);
   await post(ops,'approve_refund',{id:refund.id});
   await post(ops,'approve_refund',{id:refund.id},409);
+  await post(b,'refund',application,409); // Another tab still shows the original refundable quantity.
   await post(a,'parent_refund',{id:refund.id,...bank('DOUBLE',12)},409);
   await balances(2300,4300,0);
   const bView=await b('channels'),book=bView.childWallets[0];

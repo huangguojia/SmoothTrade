@@ -40,7 +40,8 @@ assert.equal(prepaid.funding.cost,prepaid.funding.due);
 prepaid.funding.receiptId='retail';c.walletReview(walletState,prepaid,true,actor,'');
 Object.assign(large,{channelWalletCharged:prepaid.funding.cost,paymentReview:'parent_wallet',paidAmount:0});
 for(const qty of [1,19999]){
-  c.channelMutate(walletState,actor,{action:'refund',kind:'goods',sku:'A',qty,reason:'分批退货',orderNo:'FX-W'});
+  const expectedLastRefund=walletState.channelProgram.refunds.at(-1)?.id||'';
+  c.channelMutate(walletState,actor,{action:'refund',kind:'goods',sku:'A',qty,reason:'分批退货',orderNo:'FX-W',expectedLastRefund});
   const r=walletState.channelProgram.refunds.at(-1);
   assert.equal(r.amount,r.credit);assert.equal(r.reversal,0);
   r.status='已退款';

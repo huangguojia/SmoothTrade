@@ -37,6 +37,13 @@ function childFundsPanel(accounts,role,selectedId='',links=[]){
   return panel(buyer?'我的充值':'下级充值与余额','金额均为 USD，充值由所属一级按实际到账登记。',chooser+summary+deposit+
     channelTable(['北京时间','业务','变动金额','变动后余额','系统订单号','流水号','凭证编号','原支付流水'],rows,'资金流水 0 笔'));
 }
+const channelEntryNames={topup:'充值到账',hold:'冻结',release:'解冻',charge:'审核扣款',credit:'退回预存款',receipt:'一级收到二级付款',repay:'一级退给二级'};
+function channelEntryLabel(e){
+  return e.retailMethod==='balance'?(e.kind==='repay'?'退款退回二级余额':'二级余额支付'):channelEntryNames[e.kind];
+}
+function channelRelatedEntry(source){
+  return source?[channelEntryLabel(source),source.reference||source.id,channelMoney(source.amount)].join(' · '):'—';
+}
 function channelWallet(d,role,selected=''){
   const parent=role==='distributor' && d.tier===1;
   const child=role==='distributor' && d.tier===2;
@@ -51,20 +58,18 @@ function channelWallet(d,role,selected=''){
     const action=parent && s.status==='待一级确认收款'?channelForm('parent_receipt',amount+bank,'确认收到二级货款',{orderNo:s.orderNo,holdId:s.holdId}):'—';
     return [...retail,channelMoney(s.reserved),channelMoney(s.charged),channelMoney(s.credits),channelMoney(s.gross),channelMoney(s.reversal),channelMoney(s.net),esc(s.status),action];
   });
-  const names={topup:'充值到账',hold:'冻结',release:'解冻',charge:'审核扣款',credit:'退回预存款',receipt:'一级收到二级付款',repay:'一级退给二级'};
-  const entryLabel=e=>e.retailMethod==='balance'?(e.kind==='repay'?'退款退回二级余额':'二级余额支付'):names[e.kind];
   const byId=new Map(d.walletEntries.map(e=>[e.id,e]));
   const released=new Set(d.walletEntries.filter(e=>e.kind==='release').map(e=>e.sourceId));
   function traceRows(parts,prefix){
     return (parts||[]).map(({id,amount})=>{
       const leg=byId.get(id);
-      return '<div>'+esc([prefix,leg?.orderNo,leg?.reference,names[leg?.kind],channelMoney(amount),released.has(id)?'已解冻':''].filter(Boolean).join(' · '))+'</div>';
+      return '<div>'+esc([prefix,leg?.orderNo,leg?.reference,channelEntryNames[leg?.kind],channelMoney(amount),released.has(id)?'已解冻':''].filter(Boolean).join(' · '))+'</div>';
     }).join('');
   }
   const entries=d.walletEntries.filter(e=>!selected || e.orderNo===selected).slice().reverse().map(e=>{
-    const source=byId.get(e.sourceId), related=source?[entryLabel(source),source.reference||source.id,channelMoney(source.amount)].filter(Boolean).join(' · '):'—';
+    const related=channelRelatedEntry(byId.get(e.sourceId));
     const order=e.orderNo?channelJournalOrder(e.orderNo,parent):'充值';
-    const row=[esc(channelBusinessDay(e.at)),order,esc(entryLabel(e)),channelMoney(e.amount),esc(e.reference||e.id||'—')];
+    const row=[esc(channelBusinessDay(e.at)),order,esc(channelEntryLabel(e)),channelMoney(e.amount),esc(e.reference||e.id||'—')];
     const trace=traceRows(e.fundingSources,'取自')+traceRows(e.fundingUses,'用于')+(e.untracedAmount?'待核对 '+channelMoney(e.untracedAmount):'');
     return child?[...row,esc(e.kind==='repay'?(e.originalPaymentReference||'待核对'):'—')]:[esc(d.wallets.find(w=>w.parentId===e.parentId)?.name),...row,esc(e.voucher||'—'),esc(related),trace||'—'];
   });
@@ -152,13 +157,15 @@ function channelRefunds(d,role,selected){
     if(role==='operations' && r.status==='待运营审核') action=channelForm('approve_refund','','同意退款',{id:r.id})+channelForm('reject_refund',channelField('reason','驳回原因'),'驳回',{id:r.id});
     if(role==='finance' && r.status==='待财务退款') action=channelForm('post_refund',channelField('reference','银行流水号')+channelField('voucher','凭证编号'),'登记已退款',{id:r.id});
     if(parent && prepaid && r.status==='待一级退款') action=channelForm('parent_refund',channelField('amount','实际退款 (USD)','type="number" min="0.01" step="0.01"')+channelField('reference','退款流水号')+channelField('voucher','凭证编号'),'登记退给二级',{id:r.id});
-    return [esc(r.orderNo),r.kind==='cancel'?'取消 / 驳回退款':r.kind==='fee'?'费用退款':esc(r.sku)+' × '+r.qty,parent&&!prepaid?channelMoney(-r.reversal):channelMoney(r.amount),
+    const order=prepaid && (buyer||parent||role==='finance')?channelJournalOrder(r.orderNo,parent):esc(r.orderNo);
+    return [order,r.kind==='cancel'?'取消 / 驳回退款':r.kind==='fee'?'费用退款':esc(r.sku)+' × '+r.qty,parent&&!prepaid?channelMoney(-r.reversal):channelMoney(r.amount),
       esc(r.status),esc(parent&&!prepaid?'—':r.reference||r.decision||r.reason||'—'),action];
   });
   let forms='';
   if(buyer) for(const s of d.sales.filter(s=>s.eligible && (!selected || s.orderNo===selected))){
-    const id={orderNo:s.orderNo}, reason=channelField('reason','退款原因','maxlength="160"');
-    const prior=d.refunds.filter(r=>r.orderNo===s.orderNo && r.status!=='已驳回');
+    const history=d.refunds.filter(r=>r.orderNo===s.orderNo);
+    const id={orderNo:s.orderNo,expectedLastRefund:history.at(-1)?.id||''}, reason=channelField('reason','退款原因','maxlength="160"');
+    const prior=history.filter(r=>r.status!=='已驳回');
     if(prior.some(r=>r.status!=='已退款')) continue;
     const options=s.items.map(i=>({...i,left:i.qty-prior.filter(r=>r.sku===i.sku && r.kind==='goods').reduce((n,r)=>n+r.qty,0)})).filter(i=>i.left>0);
     const goods=options.length?channelForm('refund',`<label>退款商品<select name="sku">${options.map(i=>`<option value="${esc(i.sku)}">${esc(i.sku)} · 可退 ${i.left} 件</option>`).join('')}</select></label>`+channelField('qty','退货数量','type="number" min="1" step="1"')+reason,'申请商品退款',{...id,kind:'goods'}):'';
@@ -186,6 +193,26 @@ async function fetchChannelData(){
   const response=await fetch('/api/channels',{cache:'no-store'}),data=await response.json();
   if(!response.ok)throw Error(data.error||'渠道数据读取失败');
   return data;
+}
+function appendFinanceOrderJournal(no){
+  const detail=document.createElement('details');
+  detail.className='drawer-section';
+  detail.innerHTML='<summary>本单预存款与收退款流水</summary><div aria-live="polite"></div>';
+  const box=detail.lastElementChild;
+  let loaded=false;
+  detail.ontoggle=async()=>{
+    if(!detail.open||loaded)return;
+    loaded=true;box.textContent='正在读取流水…';
+    try{
+      const data=await fetchChannelData();
+      if(!detail.isConnected)return;
+      const entries=data.walletEntries.filter(e=>e.orderNo===no),byId=new Map(entries.map(e=>[e.id,e]));
+      const rows=entries.reverse().map(e=>[channelEntryLabel(e),channelMoney(e.amount),
+        '<span data-i18n-raw>'+esc(e.reference||e.id)+'</span>',esc(channelRelatedEntry(byId.get(e.sourceId)))]);
+      box.innerHTML=channelTable(['业务','金额 (USD)','流水号','关联流水'],rows,'本单资金流水 0 笔');
+    }catch(err){loaded=false;box.textContent=err.message+'。请重新展开以重试。';}
+  };
+  byId('drawer-content').append(detail);
 }
 async function openParentJournalOrder(button){
   try{
