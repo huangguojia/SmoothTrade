@@ -1688,6 +1688,10 @@ function allowed(oldState, next, u) {
   }
   return false;
 }
+function markChannelPassword(state, childId, source) {
+  const link=state.channelProgram?.links?.find(l=>l.childId===childId);
+  if(link) Object.assign(link,{passwordSource:source,passwordRevision:crypto.randomUUID()});
+}
 async function credentials(oldState, next) {
   const oldUsers = new Map([
     ...(oldState?.systemUsers || []).map((x) => [x.username, x]),
@@ -1698,6 +1702,7 @@ async function credentials(oldState, next) {
       old = oldUsers.get(key);
     if (x.password) {
       x.passwordHash = await strongHash(x.password);
+      if(x.account && old) markChannelPassword(next,x.id,'platform');
       delete x.password;
     } else if (old?.passwordHash) x.passwordHash = old.passwordHash;
   }
@@ -5052,6 +5057,7 @@ async function api(req, env, url, ctx) {
       customer = (state.customers || []).find((c) => c.id === customerId);
     if (!customer) return json({ error: "分销商不存在" }, 404);
     customer.passwordHash = await strongHash(newPassword);
+    markChannelPassword(state,customer.id,'platform');
     delete customer.password;
     const now = new Date().toISOString(),
       result = await env.DB.prepare(
@@ -5098,6 +5104,7 @@ async function api(req, env, url, ctx) {
         : (state.systemUsers || []).find((x) => x.username === u.username);
     if (!target) return json({ error: "账号不存在" }, 404);
     target.passwordHash = await strongHash(newPassword);
+    if(u.role==='distributor') markChannelPassword(state,target.id,'self');
     delete target.password;
     const now = new Date().toISOString(),
       result = await env.DB.prepare(

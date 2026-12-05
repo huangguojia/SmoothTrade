@@ -43,8 +43,15 @@ async function run(origin,password){
     await b.getByText('$7.25',{exact:true}).first().waitFor();
     assert.equal(await b.locator('#role-nav').getByRole('button',{name:'创建下级',exact:true}).count(),0);
     await a.locator('#channel-panel [data-channel-portal-page="14"]').click();
-    await a.locator('[data-managed-list] tr').filter({hasText:normalized}).waitFor();
+    const row=a.locator('[data-managed-list] tr').filter({hasText:normalized});
+    await row.waitFor();
     assert.equal(await a.getByLabel('初始密码').count(),0);
+    await row.getByRole('button',{name:'密码管理'}).click();
+    const key=a.locator('[data-managed-password]');
+    await key.getByRole('button',{name:'查看当前密码'}).click();
+    const displayed=key.getByLabel('系统生成的密码');
+    await displayed.waitFor();assert((await displayed.inputValue())===generated);
+    await key.getByRole('button',{name:'隐藏密码'}).click();assert.equal(await displayed.inputValue(),'');
     const d=await parent('channels');assert.equal(d.links.length,1);assert.equal(d.childWallets[0].entries.length,1);
     await a.locator('#channel-panel [data-channel-portal-page="8"]').click();await form.waitFor();
     await form.getByLabel('登录邮箱').fill(normalized);await form.getByRole('button',{name:'创建账号'}).click();

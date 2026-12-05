@@ -366,23 +366,55 @@ function channelTransfer(state,b) {
   channelCheck(!serverRefundReferenceOwner(state,reference,'','channel') && !paymentReferenceOwner(state,reference),'该流水已用于订单收退款',409);
   return {reference,voucher};
 }
+function managedPasswordLink(state,u,childId){
+  const link=channelLink(state,childId);
+  channelCheck(u.role==='distributor' && link && link.parentId===u.distributorId &&
+    channelPortalEligible(state,channelCustomer(state,u.distributorId)),'只能管理自己的直属下级',403);
+  channelCheck(!link.suspended && channelCustomer(state,childId)?.status==='正常','二级账号不可用',409);
+  return link;
+}
+async function generatedPortalPassword(env,link){
+  const secret=env.PF_PORTAL_PASSWORD_KEY;
+  channelCheck(typeof secret==='string' && /^[0-9a-f]{64}$/i.test(secret),'密码服务未配置，请联系管理员',503);
+  const key=await crypto.subtle.importKey('raw',Uint8Array.from(secret.match(/../g),v=>parseInt(v,16)),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  const context=JSON.stringify(['portal-password-v1',link.parentId,link.childId,link.passwordRevision]);
+  const signature=await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(context));
+  return 'Aa9!'+btoa(String.fromCharCode(...new Uint8Array(signature))).slice(0,24);
+}
+async function issuePortalPassword(env,state,link){
+  markChannelPassword(state,link.childId,'generated');
+  const password=await generatedPortalPassword(env,link),child=channelCustomer(state,link.childId);
+  child.passwordHash=await strongHash(password,60000);
+  delete child.password;
+  return {ok:true,password,passwordRevision:link.passwordRevision};
+}
+async function readPortalPassword(env,state,u,childId,revision){
+  const link=managedPasswordLink(state,u,childId);
+  channelCheck(link.passwordSource==='generated' && link.passwordRevision===revision,'密码状态已变化，请刷新数据',409);
+  const password=await generatedPortalPassword(env,link);
+  channelCheck(await verifyPassword(password,channelCustomer(state,childId).passwordHash),'当前密码无法查看，可生成新密码',409);
+  return {ok:true,password,passwordRevision:revision};
+}
 async function createPortalChild(env,state,u,b) {
   const parent=channelCustomer(state,u.distributorId),book=channelBook(state);
   channelCheck(u.role==='distributor' && channelPortalEligible(state,parent) && channelPortalGrant(state,parent.id),'仅已开通门户的一级分销商可发展下级',403);
   const account=String(b.account||'').trim().toLowerCase(),name=String(b.name||'').trim()||account;
   channelCheck(account.length<=254 && /^[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(account),'请输入有效的登录邮箱');
   channelCheck((name===account || name.length<=80) && !/[<>\x00-\x1f]/.test(name),'请填写有效的下级姓名');
-  channelCheck(typeof b.password==='string' && b.password.length>=10 && b.password.length<=128 &&
-    /[a-z]/.test(b.password) && /[A-Z]/.test(b.password) && /\d/.test(b.password) && /[^a-zA-Z0-9]/.test(b.password),'初始密码格式无效');
+  const generated=b.generatePassword===true && b.password===undefined;
+  channelCheck(generated || (typeof b.password==='string' && b.password.length>=10 && b.password.length<=128 &&
+    /[a-z]/.test(b.password) && /[A-Z]/.test(b.password) && /\d/.test(b.password) && /[^a-zA-Z0-9]/.test(b.password)),'初始密码格式无效');
   channelCheck(!stateUser(state,account) && !book.requests.some(r=>r.account===account && r.status!=='已驳回') &&
     !await env.DB.prepare('SELECT 1 FROM supplier_accounts WHERE username=? COLLATE NOCASE').bind(account).first(),'该登录账号已存在或已有绑定申请',409);
   channelCheck(!state.customers.some(c=>String(c.name).trim().toLowerCase()===name.toLowerCase()),'该分销商名称已存在',409);
   const amount=b.amount??'';
   channelCheck(['string','number'].includes(typeof amount) && (amount==='' || /^\d+(?:\.\d{1,2})?$/.test(String(amount))),'初始充值须为非负金额，最多两位小数');
-  const child=newDistributorCustomer(state,name,account,account,await strongHash(b.password,60000));
+  const child=newDistributorCustomer(state,name,account,account,generated?'':await strongHash(b.password,60000));
   state.customers.push(child);
-  book.links.push({childId:child.id,parentId:parent.id,at:new Date().toISOString(),by:u.username});
+  const link={childId:child.id,parentId:parent.id,at:new Date().toISOString(),by:u.username};
+  book.links.push(link);
   if(Number(amount)>0)walletMutate(state,u,{action:'child_topup',childId:child.id,amount,reference:b.reference,voucher:b.voucher});
+  return generated?{...await issuePortalPassword(env,state,link),childId:child.id}:{ok:true};
 }
 async function channelApi(req,env,u) {
   if(!['distributor','operations','finance','admin'].includes(u.role)) return json({error:'当前角色无权访问渠道账'},403);
@@ -413,30 +445,46 @@ async function channelApi(req,env,u) {
       channelCheck(/^[a-zA-Z0-9-]{16,80}$/.test(b.requestId||''),'缺少有效请求编号');
       const receipts=book.commands??=[], key=u.username+'/'+b.requestId;
       const command=receipts.find(r=>r.key===key);
-      if(command) {
-        channelCheck(command.fingerprint===fingerprint,'请求编号已用于另一项操作',409);
-        return json({ok:true});
+      if(command)channelCheck(command.fingerprint===fingerprint,'请求编号已用于另一项操作',409);
+      if(b.action==='reveal_child_password' || command?.passwordRevision){
+        const childId=command?.childId||b.childId;
+        const result=await readPortalPassword(env,state,u,childId,command?.passwordRevision||b.passwordRevision);
+        const seen=await env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=?)')
+          .bind(new Date().toISOString(),u.username,u.role,'一级查看下级系统密码',childId,b.requestId,row.version).run();
+        if(seen.meta.changes)return json({...result,childId});
+        continue;
       }
+      if(command)return json({ok:true});
       if(b.action==='price' && u.role==='distributor' && b.scope==='sku'){
         const product=state.skus.find(s=>s.sku===b.key), child=channelCustomer(state,b.childId);
         const scopes=buyerSupplierScopes(state,child);
         if(product && scopes.length && await missingSkuOwnerError(env,skuOwnerGuard([product],scopes)))
           return json({error:'商品不在双方可采购的供应商范围内'},422);
       }
-      if(b.action==='create_child')await createPortalChild(env,state,u,b);
+      let response={ok:true};
+      if(b.action==='create_child')response=await createPortalChild(env,state,u,b);
+      else if(b.action==='rotate_child_password'){
+        const link=managedPasswordLink(state,u,b.childId);
+        channelCheck(b.passwordRevision===(link.passwordRevision||''),'密码状态已变化，请刷新数据',409);
+        response={...await issuePortalPassword(env,state,link),childId:link.childId};
+      }
       else await channelMutate(state,u,b);
-      receipts.push({key,fingerprint});
+      const receipt={key,fingerprint};
+      if(response.passwordRevision)Object.assign(receipt,{childId:response.childId,passwordRevision:response.passwordRevision});
+      receipts.push(receipt);
       const at=new Date().toISOString(),writer=u.username+':channel:'+crypto.randomUUID();
-      const auditAction=b.action==='child_status'?(b.suspended?'一级停用直属二级':'一级启用直属二级'):'渠道业务 '+b.action;
+      let auditAction='渠道业务 '+b.action;
+      if(b.action==='child_status')auditAction=b.suspended?'一级停用直属二级':'一级启用直属二级';
+      if(b.action==='rotate_child_password')auditAction='一级生成下级新密码';
       const writes=[
         env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?').bind(JSON.stringify(state),at,writer,row.version),
         env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)').bind(at,u.username,u.role,auditAction,String(b.action==='child_status'?b.childId:b.orderNo||b.id||b.parentId||b.childId||b.account||''),b.requestId,row.version+1,writer)
       ];
-      if(b.action==='child_status' && b.suspended)writes.push(env.DB.prepare(
+      if((b.action==='child_status' && b.suspended) || b.action==='rotate_child_password')writes.push(env.DB.prepare(
         'DELETE FROM sessions WHERE distributor_id=? AND EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)'
       ).bind(b.childId,row.version+1,writer));
       const result=await env.DB.batch(writes);
-      if(result[0]?.meta?.changes) return json({ok:true});
+      if(result[0]?.meta?.changes) return json(response);
     } catch(e) { if(e.status) return json({error:e.message},e.status); throw e; }
   }
   return json({error:'渠道账已更新，请刷新重试'},409);

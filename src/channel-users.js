@@ -1,4 +1,69 @@
+async function mountManagedPassword(card,childId){
+  const message=card.querySelector('[role=status]');
+  try{
+    const data=await fetchChannelData();
+    if(!card.isConnected)return;
+    const link=data.links.find(l=>l.childId===childId);
+    if(!link || link.status!=='正常')throw Error('二级账号不可用');
+    const labels={generated:'系统生成',self:'用户已设置',platform:'平台已设置'};
+    card.innerHTML='<p data-password-source></p><div class="child-create-actions">'+
+      '<button type="button" class="action-button secondary" data-key-action="reveal">查看当前密码</button>'+
+      '<button type="button" class="action-button secondary" data-key-action="new">生成新密码</button></div>'+
+      '<div data-key-confirm hidden><p>生成后旧密码立即失效，该下级需要重新登录。</p>'+
+      '<button type="button" class="action-button" data-key-action="rotate">确认生成</button> '+
+      '<button type="button" class="action-button secondary" data-key-action="cancel">取消</button></div>'+
+      '<div data-key-result hidden><label>系统生成的密码<input readonly autocomplete="off" data-i18n-raw></label>'+
+      '<button type="button" class="action-button secondary" data-key-action="copy">复制密码</button> '+
+      '<button type="button" class="action-button secondary" data-key-action="hide">隐藏密码</button></div><p role="status"></p>';
+    const source=card.querySelector('[data-password-source]'),confirm=card.querySelector('[data-key-confirm]'),
+      result=card.querySelector('[data-key-result]'),input=result.querySelector('input'),msg=card.querySelector('[role=status]'),
+      reveal=card.querySelector('[data-key-action=reveal]');
+    function updateSource(){
+      source.textContent=labels[link.passwordSource]||'历史账号，可生成新密码';
+      reveal.hidden=link.passwordSource!=='generated';
+    }
+    function hide(){input.value='';result.hidden=true;}
+    let rotationId,busy=false;
+    updateSource();
+    card.onclick=async e=>{
+      const button=e.target.closest('[data-key-action]');if(!button || busy)return;
+      const action=button.dataset.keyAction;
+      msg.textContent='';
+      if(action==='copy'){
+        try{await navigator.clipboard.writeText(input.value);msg.textContent='密码已复制';}
+        catch{input.focus();input.select();msg.textContent='请手动复制密码';}
+        return;
+      }
+      hide();
+      if(action==='hide'){reveal.focus();return;}
+      confirm.hidden=action!=='new';
+      if(action==='new'){card.querySelector('[data-key-action=rotate]').focus();return;}
+      if(action==='cancel'){card.querySelector('[data-key-action=new]').focus();return;}
+      busy=true;button.disabled=true;
+      try{
+        const rotate=action==='rotate';
+        const r=await fetch('/api/channels',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({action:rotate?'rotate_child_password':'reveal_child_password',childId,passwordRevision:link.passwordRevision||'',
+            requestId:rotate?(rotationId??=crypto.randomUUID()):crypto.randomUUID()})});
+        const record=await r.json();
+        if(!card.isConnected)return;
+        if(r.status===409){
+          card.onclick=null;card.innerHTML='<p role="status">读取中…</p>';
+          await mountManagedPassword(card,childId);
+          const feedback=card.querySelector('[role=status]');
+          if(feedback && !feedback.textContent)feedback.textContent=record.error;
+          return;
+        }
+        if(!r.ok)throw Error(record.error||'读取失败');
+        link.passwordSource='generated';link.passwordRevision=record.passwordRevision;rotationId=undefined;
+        updateSource();input.value=record.password;result.hidden=false;input.focus();
+      }catch(err){msg.textContent=err.message;}
+      finally{button.disabled=false;busy=false;}
+    };
+  }catch(err){if(card.isConnected)message.textContent=err.message;}
+}
 function mountManagedChildren(node,d,initial={}){
+  node.classList.add('managed-children');
   const state={query:'',childId:'',view:'',...initial};
   node.managedChildren=state;
   const wallets=new Map(d.childWallets.map(w=>[w.childId,w]));
@@ -13,8 +78,8 @@ function mountManagedChildren(node,d,initial={}){
     const links=d.links.filter(l=>[l.child,l.email,l.account].some(s=>s?.toLowerCase().includes(query)));
     const rows=links.map(l=>{
       const active=l.status==='正常';
-      const buttons=[['topup','充值',!active],['price','定价',!active],['history','查看流水',false],['status',active?'停用账号':'启用账号',l.status==='平台停用']];
-      const actions=buttons.map(([key,label,disabled])=>`<button type="button" class="channel-order-link" data-manage="${key}" data-child="${esc(l.childId)}"${disabled?' disabled':''}>${label}</button>`).join('');
+      const buttons=[['topup','充值',!active],['price','定价',!active],['history','查看流水',false],['password','密码管理',!active],['status',active?'停用账号':'启用账号',l.status==='平台停用']];
+      const actions=buttons.map(([key,label,disabled])=>`<button type="button" class="channel-order-link" data-manage="${key}" data-child="${esc(l.childId)}"${disabled?' disabled':''}>${key==='password'?'<span aria-hidden="true">🔑</span> ':''}${label}</button>`).join('');
       const login=esc(l.account)+(l.email && l.account!==l.email?'<small class="portal-wallet-note">'+esc(l.email)+'</small>':'');
       return [esc(l.child),login,portalNumber(wallets.get(l.childId).available),esc(l.status),'<span class="managed-actions">'+actions+'</span>'];
     });
@@ -23,10 +88,11 @@ function mountManagedChildren(node,d,initial={}){
   }
   function renderDetail(focus){
     const l=d.links.find(link=>link.childId===state.childId),view=state.view;
-    detail.hidden=!l || !view || (['price','topup'].includes(view) && l.status!=='正常') || (view==='status' && l.status==='平台停用');
+    detail.hidden=!l || !view || (['price','topup','password'].includes(view) && l.status!=='正常') || (view==='status' && l.status==='平台停用');
     if(detail.hidden){detail.replaceChildren();return;}
     let content;
     if(view==='price')content=channelPrices({...d,links:[l],rules:d.rules.filter(r=>r.childId===l.childId)});
+    else if(view==='password')content=panel('密码管理','','<div class="child-create-card" data-managed-password><p role="status">读取中…</p></div>');
     else if(view==='status'){
       const stop=l.status==='正常';
       const form=channelForm('child_status','',stop?'确认停用':'确认启用',{childId:l.childId,suspended:String(stop),statusVersion:l.statusVersion||0});
@@ -42,7 +108,11 @@ function mountManagedChildren(node,d,initial={}){
     detail.innerHTML='<div class="managed-detail-head"><h3 tabindex="-1">'+esc(l.child)+' · '+esc(l.account)+'</h3>'+
       '<button type="button" class="action-button secondary" data-close-child>返回名单</button></div>'+content;
     filterChannelPrices(detail.querySelector('[data-channel-action=price]'));
-    if(focus)detail.querySelector('h3').focus();
+    if(view==='password')mountManagedPassword(detail.querySelector('[data-managed-password]'),l.childId);
+    if(focus){
+      detail.querySelector('h3').focus({preventScroll:true});
+      detail.scrollIntoView({block:'start'});
+    }
   }
   search.oninput=()=>{state.query=search.value;state.childId=state.view='';renderList();renderDetail(false);};
   node.querySelector('[data-managed-refresh]').onclick=()=>loadChannelPanel('',state);

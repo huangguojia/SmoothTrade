@@ -90,7 +90,7 @@ function childCreatePanel(){
 }
 function showChildCredentials(form,account,password){
   const card=form.closest('.child-create-card');
-  card.innerHTML='<h4 tabindex="-1">下级账号已创建</h4><p>请将以下登录信息交给下级。离开此页后，初始密码将隐藏。</p>'+
+  card.innerHTML='<h4 tabindex="-1">下级账号已创建</h4><p>请将登录信息交给下级。可在「管理下级」的钥匙中查看系统密码。</p>'+
     '<label>登录邮箱<input readonly data-i18n-raw value="'+esc(account)+'"></label>'+
     '<label>初始密码<input readonly data-i18n-raw value="'+esc(password)+'"></label>'+
     '<div class="child-create-actions"><button type="button" class="action-button" data-child-copy>复制登录信息</button>'+childCreateButton+'</div><small role="status"></small>';
@@ -333,16 +333,12 @@ document.addEventListener('submit',async e=>{
     const signature=JSON.stringify(b);
     if(form.dataset.signature!==signature){
       form.dataset.signature=signature;form.dataset.request=crypto.randomUUID();
-      if(b.action==='create_child')form.initialPassword='Aa9!'+crypto.randomUUID().replaceAll('-','');
     }
-    if(b.action==='create_child'){
-      // Kept only on this form so a lost response can be retried with the same credentials.
-      b.password=form.initialPassword;
-    }
+    if(b.action==='create_child')b.generatePassword=true;
     const r=await fetch('/api/channels',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...b,requestId:form.dataset.request})});
     const data=await r.json();if(!r.ok)throw Error(data.error||'保存失败');
     if(b.action==='create_child'){
-      if(form.isConnected)showChildCredentials(form,b.account.trim().toLowerCase(),b.password);
+      if(form.isConnected)showChildCredentials(form,b.account.trim().toLowerCase(),data.password);
       return;
     }
     if(currentRole==='distributor' && currentPage===14){

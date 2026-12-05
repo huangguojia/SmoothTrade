@@ -1268,6 +1268,19 @@ textarea,option{color:var(--ink);font-family:inherit}
 .managed-detail-head h3 {margin:0;overflow-wrap:anywhere}
 .managed-binding summary {cursor:pointer}
 [data-managed-detail] {min-width:0}
+.managed-children {align-content:start}
+.managed-children [hidden] {display:none!important}
+.managed-children [data-key-result],.managed-children [data-key-confirm] {margin-top:14px}
+.managed-children [data-managed-detail] {scroll-margin-block-start:8px}
+.managed-children [data-managed-detail]>.panel {margin-block:8px}
+.managed-children .channel-form :is(input,select) {max-width:100%;min-width:0}
+.managed-children .channel-form label {min-width:0;max-width:100%}
+/* This page stacks several tables and forms. Scroll the whole workspace vertically. */
+@media(min-width:721px){
+  #workspace-content:has(>.managed-children) {overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable}
+  #workspace-content>#channel-panel.managed-children {flex:0 0 auto;min-height:auto;overflow:visible}
+  #workspace-content .managed-children .panel>.scroll {flex:none;max-height:none;overflow-x:auto;overscroll-behavior:auto}
+}
 .channel-workspace:has(>.portal-return) {grid-template-columns:minmax(0,1fr)}
 .channel-workspace:has(>.portal-return) :is(.panel,[data-child-funds],.scroll) {min-width:0;max-width:100%;box-sizing:border-box}
 .channel-workspace:has(>.portal-return) .scroll {overflow-x:auto}
@@ -1285,6 +1298,7 @@ textarea,option{color:var(--ink);font-family:inherit}
   .distributor-portal .portal-filters {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-width:720px){
+  .managed-children [data-managed-list] td:last-child {grid-column:1/-1}
   .portal-head,.portal-report-head {align-items:flex-start}
   .portal-head>div,.portal-report-actions {gap:5px}
   .distributor-portal .portal-filters {padding:10px;gap:8px}

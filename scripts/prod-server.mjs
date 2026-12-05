@@ -20,7 +20,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createFsBucket } from './lib/r2-fs.mjs';
@@ -44,6 +44,20 @@ const fatal = (msg, e) => { console.error(`[fatal] ${msg}`, e || ''); process.ex
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(FILES_DIR, { recursive: true });
+
+// Keep the password derivation key outside SQLite, attachments and the web root.
+function portalPasswordKey() {
+  if (process.env.PF_PORTAL_PASSWORD_KEY) return process.env.PF_PORTAL_PASSWORD_KEY;
+  const file = path.join(DATA_DIR, '.portal-password-key');
+  if (!fs.existsSync(file)) {
+    const temp = file + '.' + randomUUID();
+    fs.writeFileSync(temp, randomBytes(32).toString('hex'), {flag:'wx', mode:0o600});
+    try { fs.linkSync(temp, file); }
+    catch (e) { if (e.code !== 'EEXIST') throw e; }
+    finally { fs.unlinkSync(temp); }
+  }
+  return fs.readFileSync(file, 'utf8').trim();
+}
 
 // ---------- 1. 打开数据库（WAL，持久） ----------
 const fresh = !fs.existsSync(DB_FILE);
@@ -148,6 +162,7 @@ if (SEED && !hasState) {
 
 // ---------- 4. D1 兼容层 ----------
 const env = {
+  PF_PORTAL_PASSWORD_KEY: portalPasswordKey(),
   PERSISTENT_SESSION: process.env.PERSISTENT_SESSION || undefined,
   DB: {
     prepare(sql) {

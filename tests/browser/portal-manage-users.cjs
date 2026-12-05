@@ -5,6 +5,56 @@ const {runLocalSite,signIn,grantCustomerCategories}=require('../helpers/local-si
 const {setup}=require('../channel-prepaid-journey.test.cjs');
 const {go,dollar}=require('./workspace-helpers.cjs');
 
+async function openManaged(page){
+  if(page.viewportSize().width>720)return go(page,'管理下级');
+  await page.reload({waitUntil:'domcontentloaded'});
+  await page.locator('#nav-toggle').click();
+  await page.locator('#role-nav').getByRole('button',{name:'管理下级',exact:true}).click();
+}
+
+async function checkManagedScroll(browser,origin,password,childId){
+  for(const [width,height,touch] of [[1280,600,false],[768,600,false],[390,640,true]]){
+    const context=await browser.newContext({locale:'zh-CN',viewport:{width,height},isMobile:touch,hasTouch:touch});
+    try{
+      const page=await context.newPage();
+      await page.request.post(origin+'/api/login',{data:{username:'distributor',password}});
+      await page.goto(origin);await openManaged(page);
+      const history=page.locator('[data-child="'+childId+'"][data-manage=history]');
+      await history.click();
+      const binding=page.locator('.managed-binding summary');
+      const geometry=()=>page.evaluate(()=>{
+        const rect=document.querySelector('.managed-binding summary').getBoundingClientRect();
+        const work=document.querySelector('#workspace-content').getBoundingClientRect();
+        return {bottom:rect.bottom,end:Math.min(innerHeight,work.bottom),fits:document.documentElement.scrollWidth<=innerWidth+1};
+      });
+      const start=await geometry();assert(start.fits,'Horizontal page overflow at '+width);
+      const cdp=touch?await context.newCDPSession(page):null;
+      async function scroll(down){
+        const x=Math.floor(width*.75),y=Math.floor(height*.8);
+        if(!touch){await page.mouse.move(x,y);await page.mouse.wheel(0,down?3000:-3000);return;}
+        const startY=down?y:Math.floor(height*.3),step=down?-42:42;
+        await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y:startY}]});
+        for(let i=1;i<=7;i++)await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y:startY+i*step}]});
+        await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+      }
+      let last=start;
+      for(let i=0;i<15 && last.bottom>last.end+1;i++){
+        await scroll(true);await page.waitForTimeout(90);last=await geometry();
+      }
+      assert(last.bottom<=last.end+1,'End unreachable at '+width+' '+JSON.stringify(last));
+      await binding.click();assert(await page.locator('.managed-binding').evaluate(el=>el.open));
+      await binding.click();
+      const search=page.getByLabel('搜索下级');
+      let visible=false;
+      for(let i=0;i<15&&!visible;i++){
+        await scroll(false);await page.waitForTimeout(90);
+        visible=await search.evaluate(el=>{const r=el.getBoundingClientRect();return r.top>=0 && r.bottom<=innerHeight && el===document.elementFromPoint(r.x+8,r.y+8);});
+      }
+      assert(visible,'Search unreachable at '+width);
+      console.log('PASS wheel/touch',width,'×',height,'end',Math.round(start.bottom),'→',Math.round(last.bottom));
+    }finally{await context.close();}
+  }
+}
 async function acceptManagement(origin,password,logins,expected){
   const parent=await signIn(origin,'distributor',password),finance=await signIn(origin,'finance',password);
   const before=await parent('channels'),opening=before.childWallets.map(w=>w.available);
@@ -12,7 +62,9 @@ async function acceptManagement(origin,password,logins,expected){
   if(expected)assert.deepEqual(opening,expected);
   const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
   try{
+    await checkManagedScroll(browser,origin,password,before.links.at(-1).childId);
     const a=await browser.newPage({locale:'zh-CN',viewport:{width:1440,height:920}});a.setDefaultTimeout(10000);
+    await a.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async v=>{window.copiedKey=v;}}}));
     assert((await a.request.post(origin+'/api/login',{data:{username:'distributor',password}})).ok());
     await a.goto(origin);await go(a,'管理下级');
     const list=a.locator('[data-managed-list]'),detail=a.locator('[data-managed-detail]'),search=a.getByLabel('搜索下级');
@@ -69,6 +121,33 @@ async function acceptManagement(origin,password,logins,expected){
     await a.setViewportSize({width:390,height:844});
     assert(await a.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
     for(const l of before.links)assert(await row(l.childId).getByRole('button',{name:'查看流水'}).isVisible());
+    for(const [i,l] of before.links.entries()){
+      await act(l.childId,'password');
+      const card=detail.locator('[data-managed-password]'),keyButton=name=>card.getByRole('button',{name,exact:true});
+      await keyButton('生成新密码').waitFor();
+      assert(await keyButton('查看当前密码').isHidden());
+      await keyButton('生成新密码').click();await keyButton('取消').click();
+      await keyButton('生成新密码').click();await keyButton('确认生成').click();
+      const input=card.getByLabel('系统生成的密码');await input.waitFor();
+      const generated=await input.inputValue();
+      await keyButton('复制密码').click();assert(await a.evaluate(p=>window.copiedKey===p,generated));
+      await keyButton('隐藏密码').click();assert.equal(await input.inputValue(),'');
+      await detail.getByRole('button',{name:'返回名单'}).click();
+      assert(await row(l.childId).locator('[data-manage=password]').evaluate(el=>el===document.activeElement));
+      await openManaged(a);await act(l.childId,'password');
+      await keyButton('查看当前密码').click();await input.waitFor();
+      assert((await input.inputValue())===generated);
+      const b=await signIn(origin,l.account,generated);
+      if(i===2){
+        await keyButton('隐藏密码').click();
+        const personal='Self!7a'+randomUUID();
+        await b('change-password',{currentPassword:generated,newPassword:personal});
+        await keyButton('查看当前密码').click();await card.getByText('用户已设置',{exact:true}).waitFor();
+        assert(await keyButton('查看当前密码').isHidden());
+        assert(await input.isHidden());assert.equal(await input.inputValue(),'');
+        await signIn(origin,l.account,personal);
+      }
+    }
     for(const api of [parent,finance]){
       const d=await api('channels');
       assert.deepEqual(d.childWallets.map(w=>w.available),opening.map((v,i)=>v+(i+1)*100));

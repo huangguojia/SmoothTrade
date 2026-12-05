@@ -1862,7 +1862,6 @@ B 净消费	Sub-distributor net spend	Consumo neto de subdistribuidores
 系统会生成初始密码，创建成功后可复制给下级。	An initial password will be generated. Copy it after creating the account.	Se generará una contraseña inicial. Cópiala después de crear la cuenta.
 初始充值（USD，选填）	Initial deposit (USD, optional)	Recarga inicial (USD, opcional)
 下级账号已创建	User account created	Cuenta de usuario creada
-请将以下登录信息交给下级。离开此页后，初始密码将隐藏。	Share these login details with the user. The initial password is only shown here.	Entrega estos datos de acceso al usuario. La contraseña inicial solo se muestra aquí.
 复制登录信息	Copy login details	Copiar datos de acceso
 登录信息已复制	Login details copied	Datos de acceso copiados
 请手动复制邮箱与初始密码	Copy the email and initial password manually	Copia el correo y la contraseña inicial manualmente
@@ -1893,3 +1892,24 @@ B 净消费	Sub-distributor net spend	Consumo neto de subdistribuidores
 请先创建或绑定下级账号。	Create or link a user first.	Primero crea o vincula un usuario.
 一级停用直属二级	Parent disabled a direct user	El distribuidor desactivó a un usuario directo
 一级启用直属二级	Parent enabled a direct user	El distribuidor activó a un usuario directo
+密码管理	Manage password	Gestionar contraseña
+系统生成	System generated	Generada por el sistema
+用户已设置	Set by user	Establecida por el usuario
+平台已设置	Set by platform	Establecida por la plataforma
+历史账号，可生成新密码	Existing account. Generate a new password if needed.	Cuenta anterior. Puedes generar una contraseña nueva.
+查看当前密码	Show current password	Ver contraseña actual
+生成新密码	Generate new password	Generar contraseña nueva
+生成后旧密码立即失效，该下级需要重新登录。	The old password will expire immediately. This user will need to sign in again.	La contraseña anterior caducará de inmediato. El usuario deberá volver a iniciar sesión.
+确认生成	Confirm new password	Confirmar generación
+系统生成的密码	System-generated password	Contraseña generada por el sistema
+复制密码	Copy password	Copiar contraseña
+隐藏密码	Hide password	Ocultar contraseña
+密码已复制	Password copied	Contraseña copiada
+请手动复制密码	Copy the password manually	Copia la contraseña manualmente
+读取中…	Loading…	Cargando…
+密码服务未配置，请联系管理员	Password service is not configured. Contact your administrator.	El servicio de contraseñas no está configurado. Contacta con el administrador.
+密码状态已变化，请刷新数据	Password status changed. Refresh the data.	El estado de la contraseña cambió. Actualiza los datos.
+当前密码无法查看，可生成新密码	The current password is unavailable. You can generate a new one.	No se puede ver la contraseña actual. Puedes generar una nueva.
+一级查看下级系统密码	Parent viewed a direct user's system password	El distribuidor consultó la contraseña del sistema de un usuario directo
+一级生成下级新密码	Parent generated a new password for a direct user	El distribuidor generó una contraseña nueva para un usuario directo
+请将登录信息交给下级。可在「管理下级」的钥匙中查看系统密码。	Share the login details with the user. You can view the system password using the key in Manage Users.	Comparte los datos de acceso con el usuario. Puedes ver la contraseña del sistema con la llave de Gestionar usuarios.

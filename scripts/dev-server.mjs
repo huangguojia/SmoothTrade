@@ -84,7 +84,7 @@ console.log(`[db] 导入业务数据 ${imported} 行（${dataTables.length} 张�
 
 // ---------- 3. 构造最小 app_state（可登录）----------
 // 密码用 SHA-256（与 worker 的 hash() 一致，非 pbkdf2$ 前缀走纯 SHA-256 比对）
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 const sha256 = (s) => createHash('sha256').update(s).digest('hex');
 const PASS = 'admin123';
 const users = [
@@ -113,6 +113,7 @@ console.log(`[auth] 内置账号 admin / operations / finance / distributor，�
 
 // ---------- 4. D1 兼容层 + 内存 R2 ----------
 const env = {
+  PF_PORTAL_PASSWORD_KEY: process.env.PF_PORTAL_PASSWORD_KEY || randomBytes(32).toString('hex'),
   PERSISTENT_SESSION: process.env.PERSISTENT_SESSION || undefined,
   DB: {
     prepare(sql) {
