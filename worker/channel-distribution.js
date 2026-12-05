@@ -151,6 +151,17 @@ function legacyPortalEntries(state,sales,refunds){
   }
   return entries;
 }
+function childRetailJournal(entries) {
+  const receipts=new Map(entries.filter(e=>e.kind==='receipt').map(e=>[e.id,e]));
+  return entries.map(({kind,amount,orderNo,reference,retailMethod,at,sourceId,parentId})=>{
+    const row={kind,amount,orderNo,reference,retailMethod,at};
+    if(kind==='repay' && sourceId && orderNo && parentId){
+      const original=receipts.get(sourceId);
+      if(original && original.orderNo===orderNo && original.parentId===parentId) row.originalPaymentReference=original.reference;
+    }
+    return row;
+  });
+}
 async function channelView(state,u) {
   const book=channelBook(state),id=u.distributorId,buyer=u.role==='distributor',link=buyer && channelLink(state,id);
   const staff=!buyer,ops=u.role==='operations';
@@ -183,7 +194,7 @@ async function channelView(state,u) {
   const walletLinks=(buyer || u.role==='finance')?book.links.filter(l=>u.role==='finance'||l.parentId===id||l.childId===id):[];
   const childWallets=walletLinks.map(l=>childWallet(state,l.parentId,l.childId,true));
   const walletSales=sales.filter(s=>s.model==='prepaid').map(s=>buyer && s.childId===id?{orderNo:s.orderNo,due:s.due,received:s.received,refunded:s.refunded,outstanding:s.outstanding,status:s.status}:s);
-  const walletEntries=buyer && link?entries.map(e=>({kind:e.kind,amount:e.amount,orderNo:e.orderNo,reference:e.reference,retailMethod:e.retailMethod,at:e.at})):walletFundingTrace(entries);
+  const walletEntries=buyer && link?childRetailJournal(entries):walletFundingTrace(entries);
   const legacyRetailEntries=buyer && !link && grantedParents.has(id)?legacyPortalEntries(state,sales,book.refunds):undefined;
   return {tier:link?2:1,portalAccounts,links,rules,products,payoutKeys,wallets,walletSales,walletEntries,childWallets,legacyRetailEntries,requests:book.requests.filter(r=>staff || r.parentId===id),
     sales:sales.map(s=>buyer && s.childId===id ? {orderNo:s.orderNo,items:s.items.map(({sku,qty,price,currency})=>({sku,qty,price,currency})),signed:s.signed,eligible:s.eligible,goods:s.goods,fees:s.fees,refundAmount:s.refundAmount} : buyer ? {orderNo:s.orderNo,parentId:s.parentId,childId:s.childId,child:s.child,date:s.date,createdAt:s.createdAt,fxPending:s.fxPending,orderStatus:s.orderStatus,fulfillmentStatus:s.fulfillmentStatus,items:s.items,goods:s.goods,gross:s.gross,reversal:s.reversal,paid:s.paid,net:s.net,available:s.available,status:s.status} : s),

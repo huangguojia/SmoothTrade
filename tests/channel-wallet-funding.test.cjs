@@ -43,3 +43,12 @@ assert.deepEqual(Array.from(projected,e=>[e.availableAfter,e.frozenAfter]),[
   [5600,1300],[4300,2600],[5600,1300],[undefined,undefined],
 ]);
 assert.deepEqual({...wallet.walletTotals(statements.filter(e=>e.parentId==='A'))},{available:5600,frozen:1300,balance:6900});
+
+vm.runInContext(fs.readFileSync('worker/channel-distribution.js','utf8'),wallet);
+const receipt={kind:'receipt',id:'p1',reference:'PAY-1',orderNo:'SO-1',parentId:'A'};
+const repay={kind:'repay',reference:'RET-1',orderNo:'SO-1',parentId:'A',sourceId:'p1'};
+const buyerRows=wallet.childRetailJournal([receipt,{...receipt,id:undefined},repay,
+  {...repay,sourceId:undefined},{...repay,orderNo:'SO-2'},{...repay,parentId:'X'},
+]);
+assert.deepEqual(Array.from(buyerRows,e=>e.originalPaymentReference),[undefined,undefined,'PAY-1',undefined,undefined,undefined]);
+assert(buyerRows.every(e=>!('sourceId' in e) && !('parentId' in e)));

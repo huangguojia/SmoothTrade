@@ -56,14 +56,15 @@ function channelWallet(d,role,selected=''){
   const entries=d.walletEntries.filter(e=>!selected || e.orderNo===selected).slice().reverse().map(e=>{
     const source=byId.get(e.sourceId), related=source?[names[source.kind],source.reference||source.id,channelMoney(source.amount)].filter(Boolean).join(' · '):'—';
     const label=e.retailMethod==='balance'?(e.kind==='repay'?'退款退回二级余额':'二级余额支付'):names[e.kind];
-    const row=[esc(channelBusinessDay(e.at)),esc(e.orderNo||'充值'),esc(label),channelMoney(e.amount),esc(e.reference||e.id||'—')];
+    const order=e.orderNo && (child||role==='finance')?'<button type="button" class="channel-order-link" data-channel-original-order="'+esc(e.orderNo)+'">'+esc(e.orderNo)+'</button>':esc(e.orderNo||'充值');
+    const row=[esc(channelBusinessDay(e.at)),order,esc(label),channelMoney(e.amount),esc(e.reference||e.id||'—')];
     const trace=traceRows(e.fundingSources,'取自')+traceRows(e.fundingUses,'用于')+(e.untracedAmount?'待核对 '+channelMoney(e.untracedAmount):'');
-    return child?row:[esc(d.wallets.find(w=>w.parentId===e.parentId)?.name),...row,esc(e.voucher||'—'),esc(related),trace||'—'];
+    return child?[...row,esc(e.kind==='repay'?(e.originalPaymentReference||'待核对'):'—')]:[esc(d.wallets.find(w=>w.parentId===e.parentId)?.name),...row,esc(e.voucher||'—'),esc(related),trace||'—'];
   });
   const retailHeads=['系统订单号','二级应付','一级已收','已退二级','待退二级'];
   return (wallets.length?panel('一级预存款','一级向平台转账后，由财务凭实际到账流水登记。金额均为 USD。',table(['一级分销商','可用','冻结','账面余额','操作'],wallets)):'')+
     (rows.length?panel('二级收退款与订单对账',child?'请向所属一级分销商支付本单款项。':'商品差价归一级。平台按一级采购金额和订单费用扣款。',table(child?[...retailHeads,'状态']:[...retailHeads,'本单冻结','平台已扣','平台已退','原差价','已冲回差价','一级净差价','状态','操作'],rows)):'')+
-    (entries.length?panel('预存款与收退款流水',child?'':'冻结金额按本账户的资金入账顺序列示来源。',table(child?['日期','系统订单号','业务','金额','流水号']:['一级分销商','日期','系统订单号','业务','金额','流水号','凭证编号','关联流水','资金来源与去向'],entries)):'');
+    (entries.length?panel('预存款与收退款流水',child?'':'冻结金额按本账户的资金入账顺序列示来源。',table(child?['日期','系统订单号','业务','金额','流水号','原支付流水']:['一级分销商','日期','系统订单号','业务','金额','流水号','凭证编号','关联流水','资金来源与去向'],entries)):'');
 }
 function channelRequests(d,role){
   const propose=role==='distributor'?channelForm('propose',channelField('account','下级登录账号','maxlength="50"'),'提交申请'):'';
@@ -228,6 +229,8 @@ async function loadChannelPanel(selected=''){
   } catch(e) {if(node.isConnected) node.innerHTML=`<p>${esc(e.message)} <button class="action-button secondary" data-channel-retry>重新读取</button></p>`;}
 }
 document.addEventListener('click',e=>{
+  const order=e.target.closest('[data-channel-original-order]');
+  if(order)return openLatestStatementOrder(order.dataset.channelOriginalOrder);
   const portalLink=e.target.closest('[data-channel-portal-page]');
   if(portalLink && currentRole==='distributor')renderRole('distributor',Number(portalLink.dataset.channelPortalPage));
   const b=e.target.closest('[data-channel-order],[data-channel-retry],[data-channel-review]');

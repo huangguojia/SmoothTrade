@@ -187,6 +187,10 @@ async function journey(origin,password,root){
   await funds(3300,0);
   const cancelled=(await view(a)).walletSales.find(s=>s.orderNo===rejected);
   assert.deepEqual([cancelled.received,cancelled.refunded,cancelled.charged,cancelled.credits,cancelled.net],[7800,7800,3300,3300,0]);
+  const buyerRefunds=(await view(b)).walletEntries.filter(e=>e.orderNo===rejected && e.kind==='repay');
+  assert.deepEqual(buyerRefunds.map(e=>[e.reference,e.originalPaymentReference]),[
+    ['REJECT-REFUND','REJECT-39'],['CANCEL-REFUND','CANCEL-39'],
+  ]);
   await post(b,'refund',{orderNo:no,kind:'fee',amount:1,reason:'退一美元操作费'});
   const feeId=(await view(ops)).refunds.at(-1).id;
   await post(ops,'approve_refund',{id:feeId});
