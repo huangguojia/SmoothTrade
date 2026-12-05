@@ -13,6 +13,10 @@ function channelTable(headers,rows,message){
   return rows.length?table(headers,rows):`<p class="channel-empty">${message}</p>`;
 }
 const channelMoney=cents=>money(cents/100,'USD');
+function channelJournalOrder(no,parent=false){
+  if(!no)return '—';
+  return `<button type="button" class="channel-order-link" ${parent?'data-channel-parent-order':'data-channel-original-order'}="${esc(no)}">${esc(no)}</button>`;
+}
 function childFundsPanel(accounts,role,selectedId='',links=[]){
   if(!accounts.length)return '';
   const w=accounts.find(account=>account.childId===selectedId)||accounts[0],buyer=role==='child';
@@ -24,9 +28,12 @@ function childFundsPanel(accounts,role,selectedId='',links=[]){
   const kinds={child_topup:'充值到账',receipt:'余额支付',repay:'退款退回余额'};
   const byId=new Map(w.entries.map(e=>[e.id,e]));
   const localTime=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium'});
-  const rows=w.entries.slice().reverse().map(e=>[esc(localTime.format(new Date(e.at))),kinds[e.kind],
-    (e.kind==='receipt'?'−':'+')+channelMoney(e.amount),channelMoney(e.balance),esc(e.orderNo||'—'),esc(e.reference),esc(e.voucher||'—'),
-    esc(byId.get(e.sourceId)?.reference||'—')]);
+  const rows=w.entries.slice().reverse().map(e=>{
+    const source=byId.get(e.sourceId);
+    const original=source?.kind==='receipt' && source.orderNo===e.orderNo && source.reference;
+    return [esc(localTime.format(new Date(e.at))),kinds[e.kind],(e.kind==='receipt'?'−':'+')+channelMoney(e.amount),channelMoney(e.balance),
+      channelJournalOrder(e.orderNo,role==='parent'),esc(e.reference),esc(e.voucher||'—'),esc(e.kind==='repay'?(original||'待核对'):'—')];
+  });
   return panel(buyer?'我的充值':'下级充值与余额','金额均为 USD，充值由所属一级按实际到账登记。',chooser+summary+deposit+
     channelTable(['北京时间','业务','变动金额','变动后余额','系统订单号','流水号','凭证编号','原支付流水'],rows,'资金流水 0 笔'));
 }
@@ -45,6 +52,7 @@ function channelWallet(d,role,selected=''){
     return [...retail,channelMoney(s.reserved),channelMoney(s.charged),channelMoney(s.credits),channelMoney(s.gross),channelMoney(s.reversal),channelMoney(s.net),esc(s.status),action];
   });
   const names={topup:'充值到账',hold:'冻结',release:'解冻',charge:'审核扣款',credit:'退回预存款',receipt:'一级收到二级付款',repay:'一级退给二级'};
+  const entryLabel=e=>e.retailMethod==='balance'?(e.kind==='repay'?'退款退回二级余额':'二级余额支付'):names[e.kind];
   const byId=new Map(d.walletEntries.map(e=>[e.id,e]));
   const released=new Set(d.walletEntries.filter(e=>e.kind==='release').map(e=>e.sourceId));
   function traceRows(parts,prefix){
@@ -54,16 +62,15 @@ function channelWallet(d,role,selected=''){
     }).join('');
   }
   const entries=d.walletEntries.filter(e=>!selected || e.orderNo===selected).slice().reverse().map(e=>{
-    const source=byId.get(e.sourceId), related=source?[names[source.kind],source.reference||source.id,channelMoney(source.amount)].filter(Boolean).join(' · '):'—';
-    const label=e.retailMethod==='balance'?(e.kind==='repay'?'退款退回二级余额':'二级余额支付'):names[e.kind];
-    const order=e.orderNo && (child||role==='finance')?'<button type="button" class="channel-order-link" data-channel-original-order="'+esc(e.orderNo)+'">'+esc(e.orderNo)+'</button>':esc(e.orderNo||'充值');
-    const row=[esc(channelBusinessDay(e.at)),order,esc(label),channelMoney(e.amount),esc(e.reference||e.id||'—')];
+    const source=byId.get(e.sourceId), related=source?[entryLabel(source),source.reference||source.id,channelMoney(source.amount)].filter(Boolean).join(' · '):'—';
+    const order=e.orderNo?channelJournalOrder(e.orderNo,parent):'充值';
+    const row=[esc(channelBusinessDay(e.at)),order,esc(entryLabel(e)),channelMoney(e.amount),esc(e.reference||e.id||'—')];
     const trace=traceRows(e.fundingSources,'取自')+traceRows(e.fundingUses,'用于')+(e.untracedAmount?'待核对 '+channelMoney(e.untracedAmount):'');
     return child?[...row,esc(e.kind==='repay'?(e.originalPaymentReference||'待核对'):'—')]:[esc(d.wallets.find(w=>w.parentId===e.parentId)?.name),...row,esc(e.voucher||'—'),esc(related),trace||'—'];
   });
   const retailHeads=['系统订单号','二级应付','一级已收','已退二级','待退二级'];
   return (wallets.length?panel('一级预存款','一级向平台转账后，由财务凭实际到账流水登记。金额均为 USD。',table(['一级分销商','可用','冻结','账面余额','操作'],wallets)):'')+
-    (rows.length?panel('二级收退款与订单对账',child?'请向所属一级分销商支付本单款项。':'商品差价归一级。平台按一级采购金额和订单费用扣款。',table(child?[...retailHeads,'状态']:[...retailHeads,'本单冻结','平台已扣','平台已退','原差价','已冲回差价','一级净差价','状态','操作'],rows)):'')+
+    (rows.length?panel('二级收退款与订单对账',child?'余额支付的退款自动退回「我的充值」。逐单付款的退款由一级分销商登记。':'商品差价归一级。平台按一级采购金额和订单费用扣款。',table(child?[...retailHeads,'状态']:[...retailHeads,'本单冻结','平台已扣','平台已退','原差价','已冲回差价','一级净差价','状态','操作'],rows)):'')+
     (entries.length?panel('预存款与收退款流水',child?'':'冻结金额按本账户的资金入账顺序列示来源。',table(child?['日期','系统订单号','业务','金额','流水号','原支付流水']:['一级分销商','日期','系统订单号','业务','金额','流水号','凭证编号','关联流水','资金来源与去向'],entries)):'');
 }
 function channelRequests(d,role){
@@ -180,6 +187,17 @@ async function fetchChannelData(){
   if(!response.ok)throw Error(data.error||'渠道数据读取失败');
   return data;
 }
+async function openParentJournalOrder(button){
+  try{
+    const data=await fetchChannelData();
+    if(!button.isConnected)return;
+    const no=button.dataset.channelParentOrder;
+    const sale=data.sales.find(s=>s.orderNo===no && s.parentId===data.wallets[0]?.parentId);
+    const order=sale && channelPortalOriginals(data,[sale]).get(no);
+    if(!order)return toast('未找到该下级订单');
+    portalOriginal(order,button,data.walletSales.find(s=>s.orderNo===no));
+  }catch(error){if(button.isConnected)toast(error.message||'读取原单失败');}
+}
 async function loadChannelPanel(selected=''){
   const node=byId('channel-panel');if(!node)return;
   const role=currentRole,page=currentPage;
@@ -229,6 +247,8 @@ async function loadChannelPanel(selected=''){
   } catch(e) {if(node.isConnected) node.innerHTML=`<p>${esc(e.message)} <button class="action-button secondary" data-channel-retry>重新读取</button></p>`;}
 }
 document.addEventListener('click',e=>{
+  const parentOrder=e.target.closest('[data-channel-parent-order]');
+  if(parentOrder)return openParentJournalOrder(parentOrder);
   const order=e.target.closest('[data-channel-original-order]');
   if(order)return openLatestStatementOrder(order.dataset.channelOriginalOrder);
   const portalLink=e.target.closest('[data-channel-portal-page]');
