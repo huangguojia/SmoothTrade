@@ -1916,3 +1916,30 @@ B 净消费	Sub-distributor net spend	Consumo neto de subdistribuidores
 充值对象	Top-up recipient	Destinatario de la recarga
 当前下级	Selected user	Usuario seleccionado
 余额变动流水	Balance transactions	Movimientos de saldo
+定价对象	Pricing for	Precios para
+下级定价	User pricing	Precios del usuario
+可定价商品 0 个，请核对双方的品类和供应商授权。	0 products available for pricing. Check both users’ category and supplier permissions.	No hay productos disponibles para fijar precios. Revisa los permisos de categorías y proveedores de ambos usuarios.
+调整价格	Edit price	Editar precio
+设置价格	Set price	Establecer precio
+尚未设置	Not set	Sin configurar
+SKU 单独定价	SKU-specific price	Precio específico del SKU
+沿用品类加价	Category markup	Recargo de la categoría
+品类定价	Category pricing	Precios por categoría
+按商品原币设置每件加价，适用于该品类中未单独定价的 SKU。	Set a per-unit markup in the product currency for SKUs without a separate price in this category.	Define un recargo por unidad en la moneda del producto para los SKU de esta categoría que no tengan un precio específico.
+每件加价	Markup per unit	Recargo por unidad
+适用 / 全部 SKU	Eligible / total SKUs	SKU aplicables / totales
+SKU 定价	SKU pricing	Precios por SKU
+SKU 单独定价优先。二级采购价为一级采购价加每件加价。	SKU pricing takes precedence. The user's purchase price is your purchase price plus the per-unit markup.	El precio específico del SKU tiene prioridad. El precio del usuario es tu precio de compra más el recargo por unidad.
+一级采购价	Parent purchase price	Precio de compra del distribuidor principal
+二级采购价	User purchase price	Precio de compra del subdistribuidor
+品类计算价	Price with category markup	Precio con recargo de categoría
+恢复品类定价	Use category pricing again	Volver al precio de categoría
+定价已变更，请刷新后核对	Pricing changed. Refresh and check again.	El precio ha cambiado. Actualiza los datos y compruébalo.
+品类加价已变更，请刷新后核对	The category markup changed. Refresh and check again.	El recargo de la categoría ha cambiado. Actualiza los datos y compruébalo.
+请选取 SKU	Select a SKU	Selecciona un SKU
+一级采购价已变更，请刷新后核对	Your purchase price changed. Refresh and check again.	Tu precio de compra ha cambiado. Actualiza los datos y compruébalo.
+请先核对 SKU 专价和品类加价	Check the SKU price and category markup first.	Comprueba el precio del SKU y el recargo de la categoría.
+二级采购价须不低于一级采购价，最多两位小数	The user price must be at least your purchase price and have at most two decimal places.	El precio del usuario debe ser al menos tu precio de compra y tener como máximo dos decimales.
+请填写每件加价	Enter a markup per unit	Introduce el recargo por unidad
+请选择有效的定价对象	Select a valid pricing target	Selecciona una categoría o un SKU válido
+商品不在双方可采购的供应商范围内	The supplier is outside the purchase permissions shared by both users.	El proveedor no está autorizado para ambos usuarios.

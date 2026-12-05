@@ -62,6 +62,39 @@ async function mountManagedPassword(card,childId){
     };
   }catch(err){if(card.isConnected)message.textContent=err.message;}
 }
+function managedPricing(sheet){
+  if(!sheet.products.length)return panel('下级定价','','<p class="portal-empty">可定价商品 0 个，请核对双方的品类和供应商授权。</p>');
+  function edit(scope,key,currency,configured){
+    return '<button type="button" class="channel-order-link" data-edit-price="'+esc(JSON.stringify([scope,key,currency]))+'">'+(configured?'调整价格':'设置价格')+'</button>';
+  }
+  const categories=sheet.categories.map(c=>[esc(c.key),esc(c.currency),c.rule?money(c.rule.add,c.currency):'尚未设置',
+    c.inherited+' / '+c.total,edit('category',c.key,c.currency,c.rule)]);
+  const skus=sheet.products.map(p=>[esc(p.sku),esc(p.category),esc(p.currency),money(p.base,p.currency),
+    p.price===null?'尚未报价':'<strong class="portal-number">'+money(p.price,p.currency)+'</strong>',
+    p.rule?'SKU 单独定价':p.categoryRule?'沿用品类加价':'尚未设置',edit('sku',p.sku,p.currency,p.price!==null)]);
+  return panel('品类定价','按商品原币设置每件加价，适用于该品类中未单独定价的 SKU。',portalTable(['品类','币种','每件加价','适用 / 全部 SKU','操作'],categories,'',false))+
+    panel('SKU 定价','SKU 单独定价优先。二级采购价为一级采购价加每件加价。',portalTable(['SKU','品类','币种','一级采购价','二级采购价','价格来源','操作'],skus,'',false));
+}
+function editManagedPrice(link,sheet,target){
+  const [scope,key,currency]=JSON.parse(target),sku=scope==='sku';
+  const item=sku?sheet.products.find(p=>p.sku===key && p.currency===currency):sheet.categories.find(c=>c.key===key && c.currency===currency);
+  if(!item)return;
+  const hidden={childId:link.childId,target,expectedAdd:JSON.stringify(item.rule?.add??null)};
+  if(sku)Object.assign(hidden,{expectedBase:item.base,expectedCategoryAdd:JSON.stringify(item.categoryRule?.add??null)});
+  const label=sku?'二级采购价':'每件加价',value=sku?item.price:item.rule?.add;
+  const field=channelField(sku?'unitPrice':'add','<span><span>'+label+'</span> ('+esc(currency)+')</span>',
+    'type="number" inputmode="decimal" step="0.01" min="'+(sku?roundMoney(item.base):0)+'" value="'+(value??'')+'"');
+  const rows=[['登录账号',esc(link.account)],[sku?'SKU':'品类',esc(key)]];
+  if(sku)rows.push(['一级采购价',money(item.base,currency)]);
+  let forms=channelForm('price',field,'保存定价',hidden);
+  if(sku && item.rule && item.categoryRule){
+    const inherited=money(roundMoney(item.base+item.categoryRule.add),currency);
+    forms+=channelForm('price','<span>品类计算价</span> <strong>'+inherited+'</strong>','恢复品类定价',{...hidden,inherit:'1'});
+  }
+  showDrawer('定价对象',link.child,'<div data-managed-price-editor><dl class="portal-order-meta">'+
+    rows.map(([label,value])=>'<div><dt>'+label+'</dt><dd data-i18n-raw>'+value+'</dd></div>').join('')+'</dl>'+forms+'</div>');
+  byId('drawer-content').querySelector('[data-managed-price-editor] input[type=number]')?.focus();
+}
 function mountManagedChildren(node,d,initial={}){
   node.classList.add('managed-children');
   const state={query:'',childId:'',view:'',...initial};
@@ -73,6 +106,7 @@ function mountManagedChildren(node,d,initial={}){
     '<div data-managed-detail hidden></div><details class="managed-binding"><summary>绑定已有账号</summary>'+channelRequests(d,'distributor')+'</details>';
   const search=node.querySelector('input[type=search]'),list=node.querySelector('[data-managed-list]'),detail=node.querySelector('[data-managed-detail]');
   search.value=state.query;
+  let pricing;
   function renderList(){
     const query=state.query.trim().toLowerCase();
     const links=d.links.filter(l=>[l.child,l.email,l.account].some(s=>s?.toLowerCase().includes(query)));
@@ -91,7 +125,7 @@ function mountManagedChildren(node,d,initial={}){
     detail.hidden=!l || !view || (['price','topup','password'].includes(view) && l.status!=='正常') || (view==='status' && l.status==='平台停用');
     if(detail.hidden){detail.replaceChildren();return;}
     let content;
-    if(view==='price')content=channelPrices({...d,links:[l],rules:d.rules.filter(r=>r.childId===l.childId)});
+    if(view==='price'){pricing=childPriceSheet(d,l);content=managedPricing(pricing);}
     else if(view==='password')content=panel('密码管理','','<div class="child-create-card" data-managed-password><p role="status">读取中…</p></div>');
     else if(view==='status'){
       const stop=l.status==='正常';
@@ -103,17 +137,19 @@ function mountManagedChildren(node,d,initial={}){
       const direct=[...orders.values()].flatMap(o=>o.events.filter(e=>e.retailMethod!=='balance'));
       content+=panel('逐单收退款流水','',portalLedger(direct,orders,no=>channelJournalOrder(no,true),false));
     }
-    detail.innerHTML='<div class="managed-detail-head"><div class="managed-identity"><span>'+(view==='topup'?'充值对象':'当前下级')+
+    const identityLabel={topup:'充值对象',price:'定价对象'}[view]||'当前下级';
+    detail.innerHTML='<div class="managed-detail-head"><div class="managed-identity"><span>'+identityLabel+
       '</span><h3 tabindex="-1" data-i18n-raw>'+esc(l.child)+'</h3><p>登录账号 <bdi data-i18n-raw>'+esc(l.account)+'</bdi></p></div>'+
       '<button type="button" class="action-button secondary" data-close-child>返回名单</button></div>'+content;
-    filterChannelPrices(detail.querySelector('[data-channel-action=price]'));
     if(view==='password')mountManagedPassword(detail.querySelector('[data-managed-password]'),l.childId);
     if(focus){
       const topbar=node.closest('main')?.querySelector('.topbar');
       const pageScroll=document.scrollingElement.scrollHeight>document.documentElement.clientHeight;
       detail.style.scrollMarginBlockStart=(8+(pageScroll && topbar?topbar.offsetHeight:0))+'px';
-      detail.querySelector('h3').focus({preventScroll:true});
-      detail.scrollIntoView({block:'start'});
+      const edited=state.focusTarget && [...detail.querySelectorAll('[data-edit-price]')].find(b=>b.dataset.editPrice===state.focusTarget);
+      delete state.focusTarget;
+      (edited||detail.querySelector('h3')).focus({preventScroll:true});
+      (edited||detail).scrollIntoView({block:edited?'center':'start'});
     }
   }
   search.oninput=()=>{state.query=search.value;state.childId=state.view='';renderList();renderDetail(false);};
@@ -123,6 +159,10 @@ function mountManagedChildren(node,d,initial={}){
     state.childId=b.dataset.child;state.view=b.dataset.manage;renderDetail(true);
   };
   detail.onclick=e=>{
+    const price=e.target.closest('[data-edit-price]');
+    if(price && state.view==='price'){
+      editManagedPrice(d.links.find(l=>l.childId===state.childId),pricing,price.dataset.editPrice);return;
+    }
     if(e.target.closest('[data-refresh-table]')){
       e.stopPropagation();loadChannelPanel('',state);return;
     }

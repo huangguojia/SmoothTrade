@@ -122,10 +122,12 @@ async function acceptManagement(origin,password,logins,expected){
         await a.locator('#close-drawer').click();
       }
       const sku=i===1?'CH-B':'CH-A';
-      await act(id,'price');const f=detail.locator('[data-channel-action=price]');
+      await act(id,'price');
+      await detail.getByRole('row').filter({has:a.getByRole('cell',{name:sku,exact:true})}).locator('[data-edit-price]').click();
+      const f=a.locator('[data-managed-price-editor] form').first();
       assert.equal(await f.locator('[name=childId]').inputValue(),id);
-      await f.locator('[name=target]').selectOption(JSON.stringify(['sku',sku,'USD']));
-      await f.locator('[name=add]').fill(String(5+i));await submit('price');
+      await f.locator('[name=unitPrice]').fill(String(before.products.find(p=>p.sku===sku).base+5+i));
+      await f.getByRole('button',{name:'保存定价'}).click();await a.locator('#action-drawer.show').waitFor({state:'hidden'});
       const updated=await parent('channels'),rule=updated.rules.find(r=>r.childId===id && r.key===sku && r.scope==='sku');
       assert.equal(rule.add,5+i);
       assert.equal((await child('state')).state.skus.find(s=>s.sku===sku).customerPrice,updated.products.find(p=>p.sku===sku).base+5+i);

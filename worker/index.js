@@ -1198,6 +1198,13 @@ function supplierAvailableQuantity(state,cache,sku,supplierId,inventoryMode) {
   if(!cache.has(supplierId))cache.set(supplierId,serverInventory(supplierStockView(state,supplierId,[])));
   return cache.get(supplierId)[sku]?.available ?? 0;
 }
+async function catalogSkuOwners(env,products,scopes) {
+  if(!products.length)return new Map();
+  const guard=skuOwnerGuard(products,scopes);
+  const rows=(await env.DB.prepare(`SELECT json_extract(p.value,'$.sku') AS sku,a.id AS supplierId,a.inventory_mode AS inventoryMode FROM json_each(?) p
+    JOIN supplier_accounts a ON ${permittedSkuOwnerSql}`).bind(...guard.args).all()).results;
+  return new Map(rows.map(p=>[p.sku,p]));
+}
 async function buyerCatalogState(env,state,u) {
   const view=publicState(state,u);
   if(view.channelTier===2){
@@ -1207,10 +1214,7 @@ async function buyerCatalogState(env,state,u) {
     view.childAvailable=childWallet(state,parentId,u.distributorId).available;
   }
   if(u.role!=='distributor'||!view.skus.length)return view;
-  const guard=skuOwnerGuard(view.skus,buyerSupplierScopes(state,view.customers[0]));
-  const rows=(await env.DB.prepare(`SELECT json_extract(p.value,'$.sku') AS sku,a.id AS supplierId,a.inventory_mode AS inventoryMode FROM json_each(?) p
-    JOIN supplier_accounts a ON ${permittedSkuOwnerSql}`).bind(...guard.args).all()).results;
-  const owners=new Map(rows.map(p=>[p.sku,p])),inventory=new Map();
+  const owners=await catalogSkuOwners(env,view.skus,buyerSupplierScopes(state,view.customers[0])),inventory=new Map();
   view.skus=view.skus.filter(p=>owners.has(p.sku)).map(p=>{
     const {supplierId,inventoryMode}=owners.get(p.sku);
     return {...p,inventoryMode,availableQty:supplierAvailableQuantity(state,inventory,p.sku,supplierId,inventoryMode)};

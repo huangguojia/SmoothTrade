@@ -283,9 +283,25 @@ function channelMutate(state,u,b) {
     const child=channelCustomer(state,link.childId), scope=b.scope, key=text(b.key), currency=b.currency;
     const product=state.skus.find(s=>(scope==='sku'?s.sku:s.category)===key && (s.currency||'USD')===currency && own.visibleCategories?.includes(s.category) && child.visibleCategories?.includes(s.category));
     channelCheck(['sku','category'].includes(scope) && product,'请选取双方均可采购的 SKU 或品类及对应币种');
-    const add=Number(b.add);
-    channelCheck(b.add!==null && b.add!=='' && Number.isFinite(add) && add>=0 && add<=1e7 && orderMoney(add)===add,'加价须为非负金额，最多两位小数');
     const old=book.rules.find(r=>r.parentId===actor && r.childId===child.id && r.scope===scope && r.key===key && r.currency===currency);
+    if(Object.hasOwn(b,'expectedAdd'))channelCheck((old?.add??null)===b.expectedAdd,'定价已变更，请刷新后核对',409);
+    const categoryRule=scope==='sku' && book.rules.find(r=>r.parentId===actor && r.childId===child.id && r.scope==='category' && r.key===product.category && r.currency===currency);
+    if(Object.hasOwn(b,'expectedCategoryAdd'))channelCheck((categoryRule?.add??null)===b.expectedCategoryAdd,'品类加价已变更，请刷新后核对',409);
+    let add=Number(b.add);
+    if(Object.hasOwn(b,'unitPrice') || b.inherit===true){
+      channelCheck(scope==='sku','请选取 SKU');
+      const base=platformDistributorPrice(state,own.name,product,serverInventory(state)[product.sku]?.avg);
+      channelCheck(Number.isFinite(base) && base>=0 && base===b.expectedBase,'一级采购价已变更，请刷新后核对',409);
+      if(b.inherit===true){
+        channelCheck(old && categoryRule && Object.hasOwn(b,'expectedAdd') && Object.hasOwn(b,'expectedCategoryAdd'),'请先核对 SKU 专价和品类加价',409);
+        book.rules.splice(book.rules.indexOf(old),1);
+        return;
+      }
+      const price=Number(b.unitPrice);
+      channelCheck(['string','number'].includes(typeof b.unitPrice) && String(b.unitPrice).trim()!=='' && Number.isFinite(price) && price>=orderMoney(base) && orderMoney(price)===price,'二级采购价须不低于一级采购价，最多两位小数');
+      add=orderMoney(price-orderMoney(base));
+    }else channelCheck(['number','string'].includes(typeof b.add) && String(b.add).trim()!=='','请填写每件加价');
+    channelCheck(Number.isFinite(add) && add>=0 && add<=1e7 && orderMoney(add)===add,'加价须为非负金额，最多两位小数');
     const rule={parentId:actor,childId:child.id,scope,key,currency,add,at:now};
     if(old) Object.assign(old,rule);else book.rules.push(rule);
   } else if(b.action==='refund') {
@@ -434,10 +450,15 @@ async function channelApi(req,env,u) {
         return json({error:'该账号尚未开通二级分销门户'},403);
       if(!b) {
         const view=await channelView(state,u);
-        if(view.products.length && buyerSupplierScopes(state,channelCustomer(state,u.distributorId)).length){
-          const catalog=await buyerCatalogState(env,state,u);
-          const allowed=new Set(catalog.skus.map(s=>s.sku));
-          view.products=view.products.filter(s=>allowed.has(s.sku));
+        if(view.products.length){
+          const owners=await catalogSkuOwners(env,view.products,buyerSupplierScopes(state,channelCustomer(state,u.distributorId)));
+          view.products=view.products.filter(p=>owners.has(p.sku) && Number.isFinite(p.base) && p.base>=0);
+          for(const link of view.links){
+            const scope=channelCustomer(state,link.childId)?.supplierScope;
+            if(!scope?.length)continue;
+            const products=view.products.filter(p=>link.categories.includes(p.category));
+            link.allowedSkus=skuOwnerRequirements(products,[scope]).filter(r=>!r.allowed || r.allowed.includes(owners.get(r.sku).supplierId)).map(r=>r.sku);
+          }
         }
         return json(view);
       }
@@ -455,12 +476,6 @@ async function channelApi(req,env,u) {
         continue;
       }
       if(command)return json({ok:true});
-      if(b.action==='price' && u.role==='distributor' && b.scope==='sku'){
-        const product=state.skus.find(s=>s.sku===b.key), child=channelCustomer(state,b.childId);
-        const scopes=buyerSupplierScopes(state,child);
-        if(product && scopes.length && await missingSkuOwnerError(env,skuOwnerGuard([product],scopes)))
-          return json({error:'商品不在双方可采购的供应商范围内'},422);
-      }
       let response={ok:true};
       if(b.action==='create_child')response=await createPortalChild(env,state,u,b);
       else if(b.action==='rotate_child_password'){
@@ -469,6 +484,15 @@ async function channelApi(req,env,u) {
         response={...await issuePortalPassword(env,state,link),childId:link.childId};
       }
       else await channelMutate(state,u,b);
+      // A category may have several suppliers. At least one eligible SKU must still exist when the rule is written.
+      let priceGuard='',guardArgs=[];
+      if(b.action==='price'){
+        const products=state.skus.filter(p=>(p.currency||'USD')===b.currency && (b.scope==='sku'?p.sku:p.category)===b.key);
+        const scopes=buyerSupplierScopes(state,channelCustomer(state,b.childId));
+        guardArgs=skuOwnerGuard(products,scopes).args;
+        channelCheck(guardArgs.length,'请选择有效的定价对象');
+        priceGuard=' AND EXISTS (SELECT 1 FROM json_each(?) p JOIN supplier_accounts a ON '+permittedSkuOwnerSql+')';
+      }
       const receipt={key,fingerprint};
       if(response.passwordRevision)Object.assign(receipt,{childId:response.childId,passwordRevision:response.passwordRevision});
       receipts.push(receipt);
@@ -477,7 +501,7 @@ async function channelApi(req,env,u) {
       if(b.action==='child_status')auditAction=b.suspended?'一级停用直属二级':'一级启用直属二级';
       if(b.action==='rotate_child_password')auditAction='一级生成下级新密码';
       const writes=[
-        env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?').bind(JSON.stringify(state),at,writer,row.version),
+        env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?'+priceGuard).bind(JSON.stringify(state),at,writer,row.version,...guardArgs),
         env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)').bind(at,u.username,u.role,auditAction,String(b.action==='child_status'?b.childId:b.orderNo||b.id||b.parentId||b.childId||b.account||''),b.requestId,row.version+1,writer)
       ];
       if((b.action==='child_status' && b.suspended) || b.action==='rotate_child_password')writes.push(env.DB.prepare(
@@ -485,6 +509,8 @@ async function channelApi(req,env,u) {
       ).bind(b.childId,row.version+1,writer));
       const result=await env.DB.batch(writes);
       if(result[0]?.meta?.changes) return json(response);
+      if(priceGuard && (await env.DB.prepare('SELECT version FROM business_state WHERE id=1').first()).version===row.version)
+        return json({error:'商品不在双方可采购的供应商范围内'},422);
     } catch(e) { if(e.status) return json({error:e.message},e.status); throw e; }
   }
   return json({error:'渠道账已更新，请刷新重试'},409);
