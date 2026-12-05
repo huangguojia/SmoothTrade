@@ -893,11 +893,10 @@ const moreMenu = (items, label = "更多操作") =>
 function emptyState(title, hint = "", actions = "") {
   return `<div class="empty-state"><i class="empty-icon" aria-hidden="true"></i><strong>${title}</strong>${hint ? `<span>${hint}</span>` : ""}${actions ? `<div class="empty-actions">${actions}</div>` : ""}</div>`;
 }
+const tableRefreshButton = '<button class="table-refresh-button" type="button" data-refresh-table="1" aria-label="刷新当前表格数据" title="从数据库读取最新数据"><span aria-hidden="true">↻</span> 刷新数据</button>';
 const panel = (t, s, b, a = "") => {
   const eyebrow = { admin: "ADMIN DATA", operations: "OPERATIONS DATA", finance: "FINANCE DATA", distributor: "DISTRIBUTOR DATA", supplier: "SUPPLIER DATA" }[currentRole] || "DATA",
-    refresh = b.includes("<table")
-      ? '<button class="table-refresh-button" type="button" data-refresh-table="1" aria-label="刷新当前表格数据" title="从数据库读取最新数据"><span aria-hidden="true">↻</span> 刷新数据</button>'
-      : "",
+    refresh = b.includes("<table") ? tableRefreshButton : "",
     actions =
       a || refresh ? `<div class="panel-actions">${a}${refresh}</div>` : "";
   return `<section class="panel"><div class="panel-head"><div><span class="eyebrow">${eyebrow}</span><h3>${t}</h3>${s ? `<p>${s}</p>` : ""}</div>${actions}</div>${b}</section>`;

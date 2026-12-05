@@ -95,6 +95,43 @@ function editManagedPrice(link,sheet,target){
     rows.map(([label,value])=>'<div><dt>'+label+'</dt><dd data-i18n-raw>'+value+'</dd></div>').join('')+'</dl>'+forms+'</div>');
   byId('drawer-content').querySelector('[data-managed-price-editor] input[type=number]')?.focus();
 }
+function mountManagedJournal(node,rows,filters){
+  const types=[['','全部类型'],['topup','充值'],['balance','余额支付'],['direct','逐单收款'],['refund','退款']];
+  if(rows.some(r=>r.type==='platform'))types.push(['platform','平台统一收款']);
+  node.innerHTML='<div class="channel-form managed-journal-filters"><label>开始日期<input type="date" name="start"></label>'+
+    '<label>结束日期<input type="date" name="end"></label><label>流水类型<select name="type">'+
+    types.map(([value,label])=>'<option value="'+value+'">'+label+'</option>').join('')+'</select></label>'+
+    '<button type="button" class="action-button secondary" data-clear-journal>清除筛选</button></div>'+
+    '<p class="portal-count managed-journal-count" role="status"></p><div data-journal-results></div>';
+  const count=node.querySelector('[role=status]'),results=node.querySelector('[data-journal-results]');
+  const fields=[...node.querySelectorAll('[name]')];
+  for(const field of fields)field.value=filters[field.name]||'';
+  function render(){
+    if(filters.start && filters.end && filters.start>filters.end){
+      count.textContent='请选择有效的起止日期';results.replaceChildren();return;
+    }
+    const visible=filterManagedJournal(rows,filters);
+    count.innerHTML='<span>流水笔数</span> <b>'+visible.length+'</b>';
+    const labels={topup:'充值到账',balance:'余额支付',direct:'逐单收款',platform:'平台统一收款'};
+    const refunds={balance:'退款退回余额',direct:'逐单退款',platform:'平台退款'};
+    const cells=visible.map(r=>[
+      esc(r.day||'日期待核对'),r.type==='refund'?'<span class="portal-kind is-refund">'+refunds[r.method]+'</span>':labels[r.type],
+      portalNumber(r.amount),r.balance==null?'—':portalNumber(r.balance),
+      r.linked?channelJournalOrder(r.orderNo,true):r.orderNo?'待核对':'—',
+      esc(r.reference||r.id||'—'),esc(r.type==='refund'?(r.original||'待核对'):'—')
+    ]);
+    results.innerHTML=portalTable(['入账日期','业务','金额 (USD)','变动后余额','系统订单号','流水号','原支付流水'],cells,'资金流水 0 笔',false);
+  }
+  node.onchange=e=>{
+    if(!fields.includes(e.target))return;
+    filters[e.target.name]=e.target.value;render();
+  };
+  node.querySelector('[data-clear-journal]').onclick=()=>{
+    for(const field of fields)filters[field.name]=field.value='';
+    render();
+  };
+  render();
+}
 function mountManagedChildren(node,d,initial={}){
   node.classList.add('managed-children');
   const state={query:'',childId:'',view:'',...initial};
@@ -124,9 +161,13 @@ function mountManagedChildren(node,d,initial={}){
     const l=d.links.find(link=>link.childId===state.childId),view=state.view;
     detail.hidden=!l || !view || (['price','topup','password'].includes(view) && l.status!=='正常') || (view==='status' && l.status==='平台停用');
     if(detail.hidden){detail.replaceChildren();return;}
+    detail.dataset.child=l.childId;
     let content;
     if(view==='price'){pricing=childPriceSheet(d,l);content=managedPricing(pricing);}
-    else if(view==='password')content=panel('密码管理','','<div class="child-create-card" data-managed-password><p role="status">读取中…</p></div>');
+    else if(view==='history'){
+      content=panel('下级充值与余额','',childWalletSummary(wallets.get(l.childId)))+
+        panel('交易流水','按入账日期筛选，使用北京时间。','<div data-managed-journal></div>',tableRefreshButton);
+    }else if(view==='password')content=panel('密码管理','','<div class="child-create-card" data-managed-password><p role="status">读取中…</p></div>');
     else if(view==='status'){
       const stop=l.status==='正常';
       const form=channelForm('child_status','',stop?'确认停用':'确认启用',{childId:l.childId,suspended:String(stop),statusVersion:l.statusVersion||0});
@@ -137,10 +178,11 @@ function mountManagedChildren(node,d,initial={}){
       const direct=[...orders.values()].flatMap(o=>o.events.filter(e=>e.retailMethod!=='balance'));
       content+=panel('逐单收退款流水','',portalLedger(direct,orders,no=>channelJournalOrder(no,true),false));
     }
-    const identityLabel={topup:'充值对象',price:'定价对象'}[view]||'当前下级';
+    const identityLabel={topup:'充值对象',price:'定价对象',history:'流水对象'}[view]||'当前下级';
     detail.innerHTML='<div class="managed-detail-head"><div class="managed-identity"><span>'+identityLabel+
       '</span><h3 tabindex="-1" data-i18n-raw>'+esc(l.child)+'</h3><p>登录账号 <bdi data-i18n-raw>'+esc(l.account)+'</bdi></p></div>'+
       '<button type="button" class="action-button secondary" data-close-child>返回名单</button></div>'+content;
+    if(view==='history')mountManagedJournal(detail.querySelector('[data-managed-journal]'),managedChildJournal(d,l),state.journalFilters??={});
     if(view==='password')mountManagedPassword(detail.querySelector('[data-managed-password]'),l.childId);
     if(focus){
       const topbar=node.closest('main')?.querySelector('.topbar');
@@ -156,6 +198,7 @@ function mountManagedChildren(node,d,initial={}){
   node.querySelector('[data-managed-refresh]').onclick=()=>loadChannelPanel('',state);
   list.onclick=e=>{
     const b=e.target.closest('[data-manage]');if(!b || b.disabled)return;
+    if(state.childId!==b.dataset.child || state.view!==b.dataset.manage)delete state.journalFilters;
     state.childId=b.dataset.child;state.view=b.dataset.manage;renderDetail(true);
   };
   detail.onclick=e=>{

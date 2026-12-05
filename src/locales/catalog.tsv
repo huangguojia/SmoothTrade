@@ -1943,3 +1943,12 @@ SKU 单独定价优先。二级采购价为一级采购价加每件加价。	SKU
 请填写每件加价	Enter a markup per unit	Introduce el recargo por unidad
 请选择有效的定价对象	Select a valid pricing target	Selecciona una categoría o un SKU válido
 商品不在双方可采购的供应商范围内	The supplier is outside the purchase permissions shared by both users.	El proveedor no está autorizado para ambos usuarios.
+流水对象	Transactions for	Movimientos de
+充值	Top-up	Recarga
+退款	Refund	Reembolso
+交易流水	Transactions	Movimientos
+按入账日期筛选，使用北京时间。	Filter by posting date in Beijing time.	Filtra por fecha de registro en la hora de Pekín.
+流水类型	Transaction type	Tipo de movimiento
+逐单收款	Direct order payment	Cobro por pedido
+逐单退款	Direct order refund	Reembolso por pedido
+平台退款	Platform refund	Reembolso de la plataforma

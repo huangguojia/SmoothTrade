@@ -17,14 +17,16 @@ function channelJournalOrder(no,parent=false){
   if(!no)return '—';
   return `<button type="button" class="channel-order-link" ${parent?'data-channel-parent-order':'data-channel-original-order'}="${esc(no)}">${esc(no)}</button>`;
 }
+function childWalletSummary(w){
+  const metrics=[['可用余额',w.available],['累计充值',w.added],['累计余额支付',w.spent],['累计退回余额',w.returned]];
+  return '<dl class="child-wallet-totals">'+metrics.map(([label,cents])=>
+    '<div><dt>'+label+'</dt><dd>'+channelMoney(cents)+'</dd></div>').join('')+'</dl>';
+}
 function childFundsPanel(accounts,role,selectedId='',links=[],view=''){
   if(!accounts.length)return '';
   const w=accounts.find(account=>account.childId===selectedId)||accounts[0],buyer=role==='child';
   const logins=new Map(links.map(l=>[l.childId,l.account]));
   const chooser=buyer||view?'':`<label>二级账号<select data-child-funds-select>${accounts.map(c=>`<option value="${esc(c.childId)}"${c.childId===w.childId?' selected':''}>${esc(c.name)} · ${esc(logins.get(c.childId)||c.childId)}</option>`).join('')}</select></label>`;
-  const metrics=[['可用余额',w.available],['累计充值',w.added],['累计余额支付',w.spent],['累计退回余额',w.returned]];
-  const summary='<dl class="child-wallet-totals">'+metrics.map(([label,cents])=>
-    '<div><dt>'+label+'</dt><dd>'+channelMoney(cents)+'</dd></div>').join('')+'</dl>';
   const deposit=role==='parent' && view!=='history'?channelForm('child_topup',
     channelField('amount','实收充值金额 (USD)','type="number" inputmode="decimal" min="0.01" step="0.01" placeholder="0.00"'),
     '登记充值到账',{childId:w.childId}):'';
@@ -39,7 +41,7 @@ function childFundsPanel(accounts,role,selectedId='',links=[],view=''){
     return [esc(portalWalletTime.format(new Date(e.at))),kinds[e.kind],delta,portalNumber(e.balance),
       channelJournalOrder(e.orderNo,role==='parent'),reference,esc(e.kind==='repay'?(original||'待核对'):'—')];
   });
-  return panel(buyer?'我的充值':'下级充值与余额','',chooser+summary+deposit)+
+  return panel(buyer?'我的充值':'下级充值与余额','',chooser+childWalletSummary(w)+deposit)+
     panel('余额变动流水','',portalTable(['北京时间','业务','变动金额','变动后余额','系统订单号','流水号','原支付流水'],rows,'资金流水 0 笔',false));
 }
 const channelEntryNames={topup:'充值到账',hold:'冻结',release:'解冻',charge:'审核扣款',credit:'退回预存款',receipt:'一级收到二级付款',repay:'一级退给二级'};
@@ -266,8 +268,8 @@ async function openParentJournalOrder(button){
   try{
     const data=await fetchChannelData();
     if(!button.isConnected)return;
-    const no=button.dataset.channelParentOrder;
-    const sale=data.sales.find(s=>s.orderNo===no && s.parentId===data.wallets[0]?.parentId);
+    const no=button.dataset.channelParentOrder,childId=button.closest('[data-managed-detail]')?.dataset.child;
+    const sale=data.sales.find(s=>s.orderNo===no && s.parentId===data.wallets[0]?.parentId && (!childId || s.childId===childId));
     const order=sale && channelPortalOriginals(data,[sale]).get(no);
     if(!order)return toast('未找到该下级订单');
     portalOriginal(order,button,data.walletSales.find(s=>s.orderNo===no));

@@ -30,15 +30,42 @@ function channelPortalOriginals(data,sales){
     const order={...sale,day,events:[]};
     originals.set(sale.orderNo,order);
   }
-  const references=new Map(data.walletEntries.map(e=>[e.id,e.reference]));
+  const receipts=new Map(data.walletEntries.filter(e=>e.id && e.kind==='receipt').map(e=>[e.id,e]));
   for(const e of [...data.walletEntries,...(data.legacyRetailEntries||[])]){
     const order=originals.get(e.orderNo);
-    if(!order || !['receipt','repay'].includes(e.kind))continue;
+    if(!order || !['receipt','repay'].includes(e.kind) || (e.childId && e.childId!==order.childId) || (e.parentId && e.parentId!==order.parentId))continue;
     const day=channelBusinessDay(e.at);
-    const row={...e,day,original:e.kind==='repay'?references.get(e.sourceId):undefined};
+    const source=e.kind==='repay' && receipts.get(e.sourceId);
+    const original=source && source.orderNo===order.orderNo && (!source.parentId || source.parentId===order.parentId) &&
+      (!source.childId || source.childId===order.childId)?source.reference:undefined;
+    const row={...e,day,original};
     order.events.push(row);
   }
   return originals;
+}
+function managedChildJournal(data,link){
+  const orders=channelPortalOriginals(data,data.sales.filter(s=>s.parentId===link.parentId && s.childId===link.childId));
+  const wallet=data.childWallets.find(w=>w.parentId===link.parentId && w.childId===link.childId);
+  const entries=wallet?.entries||[];
+  const payments=new Map(entries.filter(e=>e.kind==='receipt').map(e=>[e.id,e]));
+  const rows=[];
+  for(const e of entries){
+    const source=e.kind==='repay' && payments.get(e.sourceId);
+    const type={child_topup:'topup',receipt:'balance',repay:'refund'}[e.kind];
+    if(type)rows.push({...e,day:channelBusinessDay(e.at),type,method:'balance',linked:orders.has(e.orderNo),
+      original:source && source.orderNo===e.orderNo?source.reference:undefined});
+  }
+  // Balance payments and their refunds already appear in the child's wallet, with its running balance.
+  for(const order of orders.values())for(const e of order.events){
+    if(e.retailMethod==='balance')continue;
+    const method=e.retailMethod==='platform'?'platform':'direct';
+    rows.push({...e,type:e.kind==='repay'?'refund':method,method,linked:true});
+  }
+  return rows.sort((a,b)=>b.day.localeCompare(a.day) || (Date.parse(b.at)||0)-(Date.parse(a.at)||0));
+}
+function filterManagedJournal(rows,{start='',end='',type=''}={}){
+  return rows.filter(r=>(!type || r.type===type) &&
+    (!start || r.day && r.day>=start) && (!end || r.day && r.day<=end));
 }
 function channelPortalReport(data,{start,end,query=''}){
   const inPeriod=day=>day && day>=start && day<=end;

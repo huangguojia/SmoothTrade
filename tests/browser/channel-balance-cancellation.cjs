@@ -33,7 +33,7 @@ async function openWalletPages({a,b,finance},childId,returned){
     const summary=await readWalletTotals(book);
     assert.deepEqual(amountFields(summary,['可用余额','累计充值','累计余额支付','累计退回余额']),
       [returned?60:21,60,54,returned?54:15].map(dollar));
-    books.push([page,panel(page,'余额变动流水').locator('table')]);
+    books.push([page,panel(page,page===a?'交易流水':'余额变动流水').locator('table')]);
   }
   return books;
 }
@@ -137,8 +137,9 @@ async function acceptBalanceCancellation(origin,password,childPassword,no,initia
     for(const [p,table] of await openWalletPages(pages,sale.childId,true)){
       const line=table.locator('tr').filter({has:p.getByRole('cell',{name:repay.reference,exact:true})});
       const displayed=await readRow(table,repay.reference);
-      assert.deepEqual(['业务','变动金额','变动后余额','系统订单号','流水号','原支付流水'].map(k=>displayed[k]),
-        ['退款退回余额','+$39.00','$60.00',no,repay.reference,receipt.reference]);
+      const amountColumn=p===a?'金额 (USD)':'变动金额';
+      assert.deepEqual(['业务',amountColumn,'变动后余额','系统订单号','流水号','原支付流水'].map(k=>displayed[k]),
+        ['退款退回余额',p===a?'$39.00':'+$39.00','$60.00',no,repay.reference,receipt.reference]);
       await checkOriginal(p,pages,line,no,repay,receipt);
     }
     await checkSalePages(pages,no,initial,'已取消');
