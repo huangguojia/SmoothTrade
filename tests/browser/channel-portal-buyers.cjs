@@ -8,6 +8,7 @@ const {acceptApproval}=require('./channel-portal-approval.cjs');
 const {acceptCancellation}=require('./channel-portal-refund.cjs');
 const {acceptBalanceCancellation}=require('./channel-balance-cancellation.cjs');
 const {acceptBalanceReorder}=require('./channel-balance-reorder.cjs');
+const {acceptRemainingReturns}=require('./channel-remaining-returns.cjs');
 
 const buyers=[
   {account:'channel.child.b',name:'二级乙',sku:'CH-B',category:'外部货盘',vendor:'sup.channel.1',method:'direct',
@@ -132,5 +133,6 @@ if(require.main===module)runLocalSite(async(origin,password)=>{
   await acceptCancellation(origin,password,logins['channel.child.b'],pending,13);
   const balanceOrder=orders['channel.child.c'].find(s=>s.decision==='approve').no;
   await acceptBalanceCancellation(origin,password,logins['channel.child.c'],balanceOrder,26);
-  await acceptBalanceReorder(origin,password,logins['channel.child.c'],balanceOrder,59);
+  const reordered=await acceptBalanceReorder(origin,password,logins['channel.child.c'],balanceOrder,59);
+  await acceptRemainingReturns(origin,password,logins['channel.child.c'],reordered,36);
 }).catch(e=>{console.error(e);process.exitCode=1;});

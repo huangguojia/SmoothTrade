@@ -159,7 +159,7 @@ function channelRefunds(d,role,selected){
     if(parent && prepaid && r.status==='待一级退款') action=channelForm('parent_refund',channelField('amount','实际退款 (USD)','type="number" min="0.01" step="0.01"')+channelField('reference','退款流水号')+channelField('voucher','凭证编号'),'登记退给二级',{id:r.id});
     const order=prepaid && (buyer||parent||role==='finance')?channelJournalOrder(r.orderNo,parent):esc(r.orderNo);
     return [order,r.kind==='cancel'?'取消 / 驳回退款':r.kind==='fee'?'费用退款':esc(r.sku)+' × '+r.qty,parent&&!prepaid?channelMoney(-r.reversal):channelMoney(r.amount),
-      esc(r.status),esc(parent&&!prepaid?'—':r.reference||r.decision||r.reason||'—'),action];
+      esc(r.status),esc(parent&&!prepaid?'—':r.reference||r.decision||r.reason||'—'),esc(r.id),action];
   });
   let forms='';
   if(buyer) for(const s of d.sales.filter(s=>s.eligible && (!selected || s.orderNo===selected))){
@@ -171,9 +171,12 @@ function channelRefunds(d,role,selected){
     const goods=options.length?channelForm('refund',`<label>退款商品<select name="sku">${options.map(i=>`<option value="${esc(i.sku)}">${esc(i.sku)} · 可退 ${i.left} 件</option>`).join('')}</select></label>`+channelField('qty','退货数量','type="number" min="1" step="1"')+reason,'申请商品退款',{...id,kind:'goods'}):'';
     const fees=s.fees-prior.filter(r=>r.kind==='fee').reduce((n,r)=>n+r.amount,0);
     const fee=fees>0?channelForm('refund',channelField('amount','费用退款 (USD)','type="number" min="0.01" step="0.01" max="'+fees/100+'"')+reason,'申请费用退款',{...id,kind:'fee'}):'';
-    if(goods||fee) forms+=panel(esc(s.orderNo),'商品 '+channelMoney(s.goods)+' · 已退款 '+channelMoney(s.refundAmount),goods+fee);
+    if(goods||fee){
+      const refundedGoods=prior.filter(r=>r.kind==='goods' && r.status==='已退款').reduce((sum,r)=>sum+r.amount,0);
+      forms+=panel(esc(s.orderNo),'商品 '+channelMoney(s.goods)+' · 商品已退 '+channelMoney(refundedGoods)+' · 剩余可退订单费用 '+channelMoney(fees),goods+fee);
+    }
   }
-  return panel(buyer&&!d.walletSales.length?'订单售后':'售后退款记录',buyer?'可为已签收、收款结清的订单申请退款。':'',channelTable(['系统订单号','退款项目',parent?'退款金额 / 历史单差价':'退款金额','状态','说明 / 流水','操作'],rows,'暂无售后退款记录。'))+forms;
+  return panel(buyer&&!d.walletSales.length?'订单售后':'售后退款记录',buyer?'可为已签收、收款结清的订单申请退款。':'',channelTable(['系统订单号','退款项目',parent?'退款金额 / 历史单差价':'退款金额','状态','说明 / 流水','售后单号','操作'],rows,'暂无售后退款记录。'))+forms;
 }
 let channelSelectedOrder='';
 let channelSelectedChild='';
@@ -199,18 +202,19 @@ function appendFinanceOrderJournal(no){
   detail.className='drawer-section';
   detail.innerHTML='<summary>本单预存款与收退款流水</summary><div aria-live="polite"></div>';
   const box=detail.lastElementChild;
-  let loaded=false;
+  let version=0;
   detail.ontoggle=async()=>{
-    if(!detail.open||loaded)return;
-    loaded=true;box.textContent='正在读取流水…';
+    const current=++version;
+    if(!detail.open)return;
+    box.textContent='正在读取流水…';
     try{
       const data=await fetchChannelData();
-      if(!detail.isConnected)return;
+      if(!detail.isConnected||current!==version)return;
       const entries=data.walletEntries.filter(e=>e.orderNo===no),byId=new Map(entries.map(e=>[e.id,e]));
       const rows=entries.reverse().map(e=>[channelEntryLabel(e),channelMoney(e.amount),
-        '<span data-i18n-raw>'+esc(e.reference||e.id)+'</span>',esc(channelRelatedEntry(byId.get(e.sourceId)))]);
-      box.innerHTML=channelTable(['业务','金额 (USD)','流水号','关联流水'],rows,'本单资金流水 0 笔');
-    }catch(err){loaded=false;box.textContent=err.message+'。请重新展开以重试。';}
+        '<span data-i18n-raw>'+esc(e.reference||e.id)+'</span>',esc(channelRelatedEntry(byId.get(e.sourceId))),esc(e.refundId||'—')]);
+      box.innerHTML=channelTable(['业务','金额 (USD)','流水号','关联流水','售后单号'],rows,'本单资金流水 0 笔');
+    }catch(err){if(detail.isConnected && current===version)box.textContent=err.message+'。请重新展开以重试。';}
   };
   byId('drawer-content').append(detail);
 }

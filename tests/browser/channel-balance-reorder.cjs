@@ -32,12 +32,12 @@ async function shipOrder(supplier,no){
   await write(supplier,supplier.locator('[data-unified-submit="ship"]'),'/action');
 }
 
-async function returnForm(p,no){
+async function returnForm(p,no,left=3){
   await go(p,'我的订单');await p.locator('[data-channel-order="'+no+'"]').click();
   const form=p.locator('form[data-channel-action=refund]').filter({has:p.locator('[name=kind][value=goods]')})
     .filter({has:p.locator('[name=orderNo][value="'+no+'"]')});
   await form.locator('[name=sku]').selectOption('CH-A');
-  assert.match(await form.locator('option:checked').innerText(),/可退 3 件/);
+  assert.equal(await form.locator('option:checked').innerText(),'CH-A · 可退 '+left+' 件');
   await form.locator('[name=qty]').fill('1');await form.locator('[name=reason]').fill('签收后退一件 CH-A');
   return form;
 }
@@ -178,6 +178,7 @@ async function acceptBalanceReorder(origin,password,childPassword,oldNo,opening)
     assert.deepEqual([record.settled,record.afterSaleRefund,record.cashReceived],[33,10,0]);
     console.log('PASS balance reorder',JSON.stringify({oldNo,no,child:[60,21,33],parent:[opening,opening-33,opening-23],
       receipt:current.receipt.reference,repay:current.repay.reference,charge:current.charge.id,credit:current.credit.id,refund:refund.id}));
+    return no;
   }finally{await browser.close();}
 }
-module.exports={acceptBalanceReorder};
+module.exports={acceptBalanceReorder,returnForm,submitForm};

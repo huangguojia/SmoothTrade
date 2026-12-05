@@ -60,6 +60,8 @@ async function journey(origin,password){
   await post(ops,'approve_refund',{id:refund.id});
   await post(ops,'approve_refund',{id:refund.id},409);
   await post(b,'refund',application,409); // Another tab still shows the original refundable quantity.
+  const {expectedLastRefund,...legacyApplication}=application;
+  await post(b,'refund',legacyApplication,409);
   await post(a,'parent_refund',{id:refund.id,...bank('DOUBLE',12)},409);
   await balances(2300,4300,0);
   const bView=await b('channels'),book=bView.childWallets[0];

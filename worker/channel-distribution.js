@@ -281,7 +281,11 @@ function channelMutate(state,u,b) {
     const summary=channelSales(state).find(s=>s.orderNo===sale.orderNo);
     channelCheck(summary?.eligible,'订单须已签收并完成收款与代收清算',409);
     const history=book.refunds.filter(r=>r.orderNo===sale.orderNo);
-    if(b.expectedLastRefund!==undefined)channelCheck(b.expectedLastRefund===(history.at(-1)?.id||''),'本单售后记录已更新，请刷新并核对可退数量和金额',409);
+    // An unversioned balance-payment form cannot distinguish a second return from a replay.
+    const fresh=b.expectedLastRefund===undefined
+      ? sale.retailMethod!=='balance' || !history.some(r=>r.kind===b.kind && (r.kind==='fee' || r.sku===b.sku))
+      : b.expectedLastRefund===(history.at(-1)?.id||'');
+    channelCheck(fresh,'本单售后记录已更新，请刷新并核对可退数量和金额',409);
     const prior=history.filter(r=>r.kind!=='cancel' && r.status!=='已驳回');
     // Serialise applications per order so changing a reservation cannot change rounding on a later refund.
     channelCheck(!prior.some(r=>r.status!=='已退款'),'该订单已有退款申请处理中',409);
