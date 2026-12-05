@@ -29,3 +29,17 @@ assert.deepEqual(rows.get('deposit-A').fundingUses, [
 assert.deepEqual(rows.get('hold-X').fundingSources, [{id:'deposit-X', amount:1000}]);
 assert.deepEqual(rows.get('incomplete-history').fundingSources, [{id:'refund-A', amount:500}]);
 assert.equal(rows.get('incomplete-history').untracedAmount, 200);
+
+const statements=[
+  entry('A','topup','deposit',8200),entry('B','topup','other',900),
+  entry('A','hold','first',2300),entry('A','charge','paid',2300,'first'),
+  entry('A','receipt','buyer-pay',2700),entry('A','hold','pending',1300),
+  entry('A','credit','part-refund',1000,'paid'),entry('A','hold','reject',1300),
+  entry('A','release','unfreeze',1300,'reject'),entry('A','repay','buyer-refund',1500),
+];
+const projected=wallet.walletFundingTrace(statements);
+assert.deepEqual(Array.from(projected,e=>[e.availableAfter,e.frozenAfter]),[
+  [8200,0],[900,0],[5900,2300],[5900,0],[undefined,undefined],[4600,1300],
+  [5600,1300],[4300,2600],[5600,1300],[undefined,undefined],
+]);
+assert.deepEqual({...wallet.walletTotals(statements.filter(e=>e.parentId==='A'))},{available:5600,frozen:1300,balance:6900});

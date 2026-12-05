@@ -6,22 +6,32 @@ async function channelPrepaidActive(env) {
 function prepaidSale(state,orderNo) {
   return state.channelProgram?.sales.find(s=>s.orderNo===orderNo && s.model==='prepaid');
 }
-function walletTotals(entries) {
-  let available=0,frozen=0;
-  for (const e of entries) {
-    if (['topup','release','credit'].includes(e.kind)) available+=e.amount;
-    if (e.kind==='hold') {available-=e.amount; frozen+=e.amount;}
-    if (['charge','release'].includes(e.kind)) frozen-=e.amount;
+function postPrepaidEntry(account,{kind,amount}) {
+  switch(kind){
+    case 'topup': case 'credit': account.available+=amount;break;
+    case 'hold': account.available-=amount;account.frozen+=amount;break;
+    case 'charge': account.frozen-=amount;break;
+    case 'release': account.frozen-=amount;account.available+=amount;break;
+    default: return false;
   }
-  return {available,frozen,balance:available+frozen};
+  return true;
+}
+function walletTotals(entries) {
+  const account={available:0,frozen:0};
+  for(const entry of entries)postPrepaidEntry(account,entry);
+  return {...account,balance:account.available+account.frozen};
 }
 // Attribute fungible wallet funds in journal order. A release restores the original lots;
 // a refund after a charge is a new credit, available from the time the credit was posted.
 function walletFundingTrace(entries) {
   const rows=entries.map(e=>({...e})), byId=new Map(rows.map(e=>[e.id,e])), accounts=new Map();
   for (const entry of rows) {
-    if(!accounts.has(entry.parentId)) accounts.set(entry.parentId,new Map());
-    const balances=accounts.get(entry.parentId);
+    if(!accounts.has(entry.parentId)) accounts.set(entry.parentId,{available:0,frozen:0,lots:new Map()});
+    const account=accounts.get(entry.parentId),balances=account.lots;
+    if(postPrepaidEntry(account,entry)){
+      entry.availableAfter=account.available;
+      entry.frozenAfter=account.frozen;
+    }
     if(entry.kind==='topup' || entry.kind==='credit') balances.set(entry.id,entry.amount);
     if(entry.kind==='hold'){
       let needed=entry.amount;

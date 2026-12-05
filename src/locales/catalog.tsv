@@ -1837,3 +1837,21 @@ B 净消费	Sub-distributor net spend	Consumo neto de subdistribuidores
 原单已退	Order refunds	Reembolsos del pedido
 原单净消费	Order net spend	Consumo neto del pedido
 按下单日期列出，金额含原单全部收退款。	Orders use their placement date. Amounts include all payments and refunds for each order.	Los pedidos se filtran por fecha de creación. Los importes incluyen todos sus pagos y reembolsos.
+我的预存款流水	My prepaid account activity	Movimientos de mi cuenta prepagada
+下单冻结	Order hold	Retención al pedir
+审核扣款	Debited on approval	Cargo al aprobar
+退款退回预存款	Refund to prepaid account	Reembolso a la cuenta prepagada
+解冻	Hold released	Liberación de la retención
+历次冻结	Order holds funded	Retenciones financiadas
+资金来源	Funding source	Origen de los fondos
+关联流水	Related transaction	Movimiento relacionado
+预存款流水范围	Prepaid activity scope	Alcance de los movimientos
+全部流水	All transactions	Todos los movimientos
+当前冻结	Currently held	Retenido actualmente
+账面余额	Ledger balance	Saldo contable
+变动后可用	Available after entry	Disponible tras el movimiento
+变动后冻结	Held after entry	Retenido tras el movimiento
+预存款流水 0 笔	0 prepaid transactions	0 movimientos de prepago
+本单一级预存款	Parent prepaid funds for this order	Prepago del distribuidor principal para este pedido
+一级采购货款	Parent purchase cost	Coste de compra del distribuidor principal
+一级在平台的账户 · 全部日期和下级	Parent platform account · All dates and sub-distributors	Cuenta del distribuidor principal en la plataforma · Todas las fechas y subdistribuidores

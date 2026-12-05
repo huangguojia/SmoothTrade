@@ -3,6 +3,7 @@ const {chromium}=require('playwright');
 const {runLocalSite,signIn,grantCustomerCategories}=require('../helpers/local-site.cjs');
 const {setup}=require('../channel-prepaid-journey.test.cjs');
 const {go,readRow,dollar}=require('./workspace-helpers.cjs');
+const {verifyPendingHold}=require('./channel-portal-wallet.cjs');
 
 const buyers=[
   {account:'channel.child.b',name:'二级乙',sku:'CH-B',category:'外部货盘',vendor:'sup.channel.1',method:'direct',
@@ -103,6 +104,8 @@ async function verifyBuyers(origin,password,logins,orders,original){
     assert.equal(data.wallets[0].frozen,1300);
     await portal.locator('.metric-grid [data-portal-view=overview]').click();
     assert.equal(await summary.locator('tbody tr').count(),3);
+    const financeApi=await signIn(origin,'finance',password);
+    await verifyPendingHold(a,await financeApi('channels'),orders['channel.child.b'].find(s=>s.decision==='pending').no,original.available);
     console.log('PASS multi-B portal, buyer isolation and finance: paid',paid,'refunded',refunded,'net',paid-refunded,JSON.stringify(Object.fromEntries(Object.entries(orders).map(([k,ss])=>[k,ss.map(s=>s.no)]))));
   }finally{await browser.close();}
 }

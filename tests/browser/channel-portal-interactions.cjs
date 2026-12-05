@@ -39,6 +39,14 @@ async function exercisePortal(page,{count,otherBuyers={},screenshots}){
     await start.fill(valid);await end.fill(valid);await period.selectOption('month');
     await widthCheck(portal,width);
     await snap(portal,'overview-'+width);
+    await card('wallet').click();
+    const credit=detail.locator('tbody tr').filter({has:page.getByText('退款退回预存款',{exact:true})}).first();
+    await credit.locator('[data-portal-original]').click();
+    const returned=page.getByRole('dialog').locator('section').filter({has:page.getByRole('heading',{name:'本单一级预存款'})});
+    assert.notEqual(await returned.locator('b').last().innerText(),'$0.00');
+    await page.keyboard.press('Escape');await widthCheck(detail,width);
+    if(screenshots)await snap(detail,'wallet-'+width);
+    await openOverview();
     for(const view of ['orders','ledger']){
       await card(view).click();
       assert.equal(await card(view).getAttribute('aria-pressed'),'true');

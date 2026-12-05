@@ -22,6 +22,24 @@ function channelPortalRange(preset,today=channelBusinessDay(new Date())){
   }
   return {start:iso(first),end:today};
 }
+function channelPortalOriginals(data,sales){
+  const originals=new Map();
+  for(const sale of sales){
+    if(sale.orderStatus==='草稿' || originals.has(sale.orderNo))continue;
+    const day=channelBusinessDay(sale.createdAt||sale.date);
+    const order={...sale,day,events:[]};
+    originals.set(sale.orderNo,order);
+  }
+  const references=new Map(data.walletEntries.map(e=>[e.id,e.reference]));
+  for(const e of [...data.walletEntries,...(data.legacyRetailEntries||[])]){
+    const order=originals.get(e.orderNo);
+    if(!order || !['receipt','repay'].includes(e.kind))continue;
+    const day=channelBusinessDay(e.at);
+    const row={...e,day,original:e.kind==='repay'?references.get(e.sourceId):undefined};
+    order.events.push(row);
+  }
+  return originals;
+}
 function channelPortalReport(data,{start,end,query=''}){
   const inPeriod=day=>day && day>=start && day<=end;
   const match=query.trim().toLowerCase();
@@ -33,28 +51,16 @@ function channelPortalReport(data,{start,end,query=''}){
     if(exact?childId===exact.childId:label.toLowerCase().includes(match))
       children.set(childId,{id:childId,label,balance:balances.get(childId)||0,orders:[],events:[],paid:0,refunded:0,net:0});
   }
-  const originals=new Map(),undated=[];
-  for(const sale of data.sales){
-    const child=children.get(sale.childId);
-    if(!child || sale.orderStatus==='草稿' || originals.has(sale.orderNo))continue;
-    const day=channelBusinessDay(sale.createdAt||sale.date);
-    const order={...sale,day,events:[]};
-    originals.set(sale.orderNo,order);
-    if(inPeriod(day))child.orders.push(order);
-  }
-  const references=new Map(data.walletEntries.map(e=>[e.id,e.reference]));
-  for(const e of [...data.walletEntries,...(data.legacyRetailEntries||[])]){
-    const order=originals.get(e.orderNo);
-    if(!order || !['receipt','repay'].includes(e.kind))continue;
-    const day=channelBusinessDay(e.at);
-    const row={...e,day,original:e.kind==='repay'?references.get(e.sourceId):undefined};
-    order.events.push(row);
-    if(!day){undated.push(row);continue;}
-    if(!inPeriod(day))continue;
+  const originals=channelPortalOriginals(data,data.sales.filter(s=>children.has(s.childId))),undated=[];
+  for(const order of originals.values()){
     const child=children.get(order.childId);
-    child.events.push(row);
-    if(e.kind==='receipt')child.paid+=e.amount;
-    else child.refunded+=e.amount;
+    if(inPeriod(order.day))child.orders.push(order);
+    for(const e of order.events){
+      if(!e.day){undated.push(e);continue;}
+      if(!inPeriod(e.day))continue;
+      child.events.push(e);
+      if(e.kind==='receipt')child.paid+=e.amount;else child.refunded+=e.amount;
+    }
   }
   const rows=[...children.values()];
   const totals={orders:0,active:0,paid:0,refunded:0,net:0};

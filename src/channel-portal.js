@@ -1,4 +1,4 @@
-const portalViews={overview:'下级经营明细',orders:'下级订单',ledger:'收退款流水',undated:'历史流水日期待核对'};
+const portalViews={wallet:'我的预存款流水',overview:'下级经营明细',orders:'下级订单',ledger:'收退款流水',undated:'历史流水日期待核对'};
 const portalNumber=(cents)=>'<span class="portal-number">'+channelMoney(cents)+'</span>';
 function portalLink(action,label,childId,name){
   return `<button type="button" class="channel-order-link" data-portal-view="${action}" data-child="${esc(childId)}" aria-label="${esc(name)}">${label}</button>`;
@@ -30,14 +30,50 @@ function portalRetailTotals(events){
   for(const e of events){if(e.kind==='receipt')totals.paid+=e.amount;else if(e.kind==='repay')totals.refunded+=e.amount;}
   return totals;
 }
+const portalWalletTime=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium'});
+function portalWalletLedger(data,wallet,originals,frozenOnly){
+  const names={topup:'充值到账',hold:'下单冻结',charge:'审核扣款',release:'解冻',credit:'退款退回预存款'};
+  const entries=data.walletEntries.filter(e=>e.parentId===wallet.parentId && Object.hasOwn(names,e.kind));
+  const byId=new Map(entries.map(e=>[e.id,e]));
+  const active=new Set(data.walletSales.filter(s=>s.parentId===wallet.parentId && s.stage==='held' && s.reserved>0).map(s=>s.holdId));
+  const orderLink=no=>originals.has(no)?portalOriginalLink(no):esc(no||'—');
+  const note=html=>'<small class="portal-wallet-note">'+html+'</small>';
+  const rows=entries.filter(e=>!frozenOnly||active.has(e.id)).reverse().map(e=>{
+    const time=new Date(e.at),source=byId.get(e.sourceId);
+    let order=e.orderNo?orderLink(e.orderNo)+note(esc(originals.get(e.orderNo)?.child||'')):'—';
+    if(e.kind==='topup' && e.fundingUses?.length){
+      order=note('历次冻结')+e.fundingUses.map(part=>{
+        const no=byId.get(part.id)?.orderNo;
+        return '<div>'+orderLink(no)+' · '+portalNumber(part.amount)+'</div>';
+      }).join('');
+    }
+    let reference=esc(e.reference||e.id);
+    if(e.voucher)reference+=note('凭证编号 · '+esc(e.voucher));
+    if(source)reference+=note('关联流水 · '+esc(source.reference||source.id));
+    for(const part of e.fundingSources||[]){
+      const funding=byId.get(part.id);
+      reference+=note('资金来源 · '+esc(funding?.reference||funding?.id||'待核对')+' · '+portalNumber(part.amount));
+    }
+    if(e.untracedAmount)reference+=note('待核对 · '+portalNumber(e.untracedAmount));
+    return [e.at&&Number.isFinite(time.getTime())?portalWalletTime.format(time):'日期待核对',names[e.kind],
+      portalNumber(e.amount),order,portalNumber(e.availableAfter),portalNumber(e.frozenAfter),reference];
+  });
+  const switches='<div class="portal-switch" role="group" aria-label="预存款流水范围">'+
+    [[false,'全部流水'],[true,'当前冻结']].map(([held,label])=>'<button type="button" data-wallet-scope="'+(held?'held':'all')+'" aria-pressed="'+(frozenOnly===held)+'">'+label+'</button>').join('')+'</div>';
+  return switches+'<div class="portal-detail-summary">'+portalAmounts([['可用余额',wallet.available],['当前冻结',wallet.frozen],['账面余额',wallet.balance]])+
+    '<p class="portal-count">流水笔数 <b>'+rows.length+'</b></p></div>'+
+    portalTable(['北京时间','业务','金额 (USD)','系统订单号','变动后可用','变动后冻结','流水号'],rows,'预存款流水 0 笔');
+}
 let portalOrderTrigger=null;
-function portalOriginal(order,button){
+function portalOriginal(order,button,prepaid){
   const skus=order.items.map(i=>[esc(i.sku),i.qty,money(i.price,i.currency)]);
   const totals=portalRetailTotals(order.events);
   const fields=[['二级分销商',order.child],['下单日期',order.day],['订单状态',order.orderStatus||order.status],['履约状态',order.fulfillmentStatus]];
   showDrawer('My Portal',order.orderNo,'<div id="portal-original" tabindex="0"><dl class="portal-order-meta">'+fields.map(([k,v])=>
     '<div><dt>'+k+'</dt><dd>'+esc(v||'—')+'</dd></div>').join('')+'</dl><section class="portal-original-section"><h4>订单商品</h4>'+
     portalTable(['SKU','数量','二级成交单价'],skus,'订单商品 0 件')+'</section>'+
+    (prepaid?'<section class="portal-original-section"><h4>本单一级预存款</h4>'+
+      portalAmounts([['一级采购货款',prepaid.cost-prepaid.fees],['订单费用',prepaid.fees],['本单冻结',prepaid.reserved],['平台已扣',prepaid.charged],['平台已退',prepaid.credits]])+'</section>':'')+
     '<section class="portal-original-section"><h4>原单全部收退款</h4>'+portalMoneySummary(totals.paid,totals.refunded)+portalLedger(order.events)+'</section></div>');
   if(!byId('portal-original'))return;
   portalOrderTrigger=button;
@@ -61,15 +97,16 @@ document.addEventListener('keydown',e=>{
     (document.activeElement===byId('close-drawer')?byId('portal-original'):byId('close-drawer')).focus();
   }
 });
-function portalMoneySummary(paid,refunded){
-  return '<div class="portal-money-summary">'+[['支付总额',paid],['退款总额',refunded],['净消费',paid-refunded]].map(([label,value])=>
+function portalAmounts(fields){
+  return '<div class="portal-money-summary">'+fields.map(([label,value])=>
     '<span>'+label+' <b>'+channelMoney(value)+'</b></span>').join('')+'</div>';
+}
+function portalMoneySummary(paid,refunded){
+  return portalAmounts([['支付总额',paid],['退款总额',refunded],['净消费',paid-refunded]]);
 }
 function portalMetric(label,value,hint,view,selected){
   const content='<span class="portal-metric-label">'+label+'</span><strong>'+value+'</strong><small>'+hint+'</small>';
-  return '<article class="metric portal-metric">'+(view?
-    `<button type="button" class="portal-card-button" data-portal-view="${view}" aria-pressed="${selected}" aria-label="${esc(label+' '+value+'，查看'+portalViews[view])}">${content}<span class="portal-arrow" aria-hidden="true">→</span></button>`:
-    '<div class="portal-card-static">'+content+'</div>')+'</article>';
+  return `<article class="metric portal-metric"><button type="button" class="portal-card-button" data-portal-view="${view}" aria-pressed="${selected}" aria-label="${esc(label+' '+value+'，查看'+portalViews[view])}">${content}<span class="portal-arrow" aria-hidden="true">→</span></button></article>`;
 }
 let portalReturn=null;
 function mountChannelPortal(node,initialData){
@@ -95,7 +132,7 @@ function mountChannelPortal(node,initialData){
   const period=field('period'),start=field('start'),end=field('end'),child=field('child');
   period.value=preset;start.value=range.start||'';end.value=range.end||'';child.value=saved.query||'';
   const cards=node.querySelector('.metric-grid'),overview=node.querySelector('[data-portal-overview]'),detail=node.querySelector('[data-portal-detail]'),feedback=node.querySelector('[role=status]');
-  let report,selected=portalReturn?.owner===owner?portalReturn.selected:null,refreshing=false;
+  let report,originals,selected=portalReturn?.owner===owner?portalReturn.selected:null,refreshing=false;
   portalReturn=null;
   function updateOptions(){
     node.querySelector('datalist').innerHTML=data.links.map(l=>`<option value="${esc([l.child,l.account].filter(Boolean).join(' · '))}"></option>`).join('');
@@ -116,9 +153,10 @@ function mountChannelPortal(node,initialData){
     feedback.textContent='';
     try{sessionStorage.setItem(key,JSON.stringify(filter));}catch{}
     report=channelPortalReport(data,filter);
+    originals=report.originals;
     const t=report.totals,wallet=data.wallets[0];
     if(selected?.childId && !report.rows.some(r=>r.id===selected.childId))selected=null;
-    cards.innerHTML=portalMetric('我的可用预存款',channelMoney(wallet.available),'当前 · 已冻结 '+channelMoney(wallet.frozen))+
+    cards.innerHTML=portalMetric('我的可用预存款',channelMoney(wallet.available),'当前 · 已冻结 '+channelMoney(wallet.frozen),'wallet',selected?.view==='wallet')+
       portalMetric('直属 B 数量',data.links.length,'期间下单 B 数 '+t.active,'overview',!selected)+
       portalMetric('B 订单数',t.orders,'按下单日期','orders',selected?.view==='orders'&&!selected.childId)+
       portalMetric('B 净消费',channelMoney(t.net),'支付 '+channelMoney(t.paid)+' · 退款 '+channelMoney(t.refunded),'ledger',selected?.view==='ledger'&&!selected.childId);
@@ -133,6 +171,11 @@ function mountChannelPortal(node,initialData){
       return;
     }
     overview.innerHTML='';
+    if(selected.view==='wallet'){
+      originals=channelPortalOriginals(data,data.sales.filter(s=>s.parentId===owner));
+      detail.innerHTML=reportPanel(portalViews.wallet,'一级在平台的账户 · 全部日期和下级',portalWalletLedger(data,wallet,originals,!!selected.frozenOnly),true);
+      return;
+    }
     const rows=selected.childId?report.rows.filter(c=>c.id===selected.childId):report.rows;
     const orders=selected.view==='orders',undated=selected.view==='undated';
     const switches=undated?'':'<div class="portal-switch" role="group" aria-label="明细类型">'+['orders','ledger'].map(view=>
@@ -175,7 +218,15 @@ function mountChannelPortal(node,initialData){
     if(button.hasAttribute('data-portal-refresh'))return refresh(button);
     if(button.hasAttribute('data-channel-portal-page')){portalReturn={owner,selected};return;}
     if(!report)return;
-    if(button.hasAttribute('data-portal-original')){const o=report.originals.get(button.dataset.portalOriginal);if(o)portalOriginal(o,button);return;}
+    if(button.hasAttribute('data-wallet-scope')){
+      selected.frozenOnly=button.dataset.walletScope==='held';render();
+      detail.querySelector('[data-wallet-scope][aria-pressed=true]')?.focus();return;
+    }
+    if(button.hasAttribute('data-portal-original')){
+      const o=originals.get(button.dataset.portalOriginal);
+      if(o)portalOriginal(o,button,data.walletSales.find(s=>s.parentId===owner && s.orderNo===o.orderNo));
+      return;
+    }
     if(button.hasAttribute('data-portal-close')){
       const previous=selected;selected=null;render();
       const trigger=[...node.querySelectorAll('[data-portal-view]')].find(b=>b.dataset.portalView===previous.view&&(b.dataset.child||'')===previous.childId);

@@ -75,6 +75,12 @@ async function accept(origin,password,{child,vendors},{childPassword=password,ch
     }
     const context={a,b,finance,ops,s1,s2,panel,submit,purchase,review,checkFunds,shipAndApproveRefund};
     if(fundedScenario){await fundedScenario(context);assert.deepEqual(errors,[]);return;}
+    await go(a,'My Portal');
+    const home=a.locator('#channel-panel');
+    await home.locator('.metric-grid [data-portal-view=wallet]').click();
+    await home.getByText('预存款流水 0 笔',{exact:true}).waitFor();
+    await home.locator('[data-wallet-scope=held]').click();
+    await home.getByText('预存款流水 0 笔',{exact:true}).waitFor();
     await purchase('钱包余额不足',true);
     await go(finance,'渠道收益结算');
     await submit(finance,'topup',{amount:33,reference:'UI-DEP-33',voucher:'DEP'});
