@@ -32,9 +32,9 @@ for (const [role, {nav}] of Object.entries(roles)) {
   }
 }
 db.channelPortalEnabled=false;
-assert.doesNotMatch(renderNav('distributor',0),/My Portal|我的下级|渠道定价|渠道收益|订单售后/);
+assert.doesNotMatch(renderNav('distributor',0),/My Portal|管理下级|创建下级|渠道定价|渠道收益|订单售后/);
 db.channelTier=2;
 const childMenu=renderNav('distributor',11);
 assert.match(childMenu,/订单售后/);
-assert.doesNotMatch(childMenu,/My Portal|我的下级|渠道定价|渠道收益/);
+assert.doesNotMatch(childMenu,/My Portal|管理下级|创建下级|渠道定价|渠道收益/);
 console.log('PASS every role has a flat sidebar with a direct entry for each page');

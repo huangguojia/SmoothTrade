@@ -174,7 +174,12 @@ async function channelView(state,u) {
     const summary={id:r.id,orderNo:r.orderNo,sku:r.sku,kind:r.kind,qty:r.qty,status:r.status,date:r.date};
     return sale.childId===id?{...summary,amount:r.amount,reason:r.reason,decision:r.decision,reference:r.reference}:sale.model==='prepaid'?{...summary,amount:r.amount,credit:r.credit,reference:r.reference,reason:r.reason}:{...summary,reversal:r.reversal};
   });
-  const links=book.links.filter(l=>staff||l.parentId===id).map(l=>({...l,parent:channelCustomer(state,l.parentId)?.name,child:channelCustomer(state,l.childId)?.name,account:channelCustomer(state,l.childId)?.account,categories:channelCustomer(state,l.childId)?.visibleCategories||[]}));
+  const links=book.links.filter(l=>staff||l.parentId===id).map(l=>{
+    const child=channelCustomer(state,l.childId);
+    const email=[child?.account,child?.email,child?.contact].find(v=>typeof v==='string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim()))?.trim()||'';
+    return {...l,parent:channelCustomer(state,l.parentId)?.name,child:child?.name,account:child?.account,email,
+      status:child?.status!=='正常'?'平台停用':l.suspended?'已停用':'正常',categories:child?.visibleCategories||[]};
+  });
   const rules=book.rules.filter(r=>staff || r.parentId===id);
   const own=channelCustomer(state,id);
   const serverInventoryCache=buyer && !link ? serverInventory(state) : {};
@@ -262,10 +267,19 @@ function channelMutate(state,u,b) {
       } else r.status='待启用';
     }
     r.updatedAt=now;r.by=u.username;
+  } else if(b.action==='child_status'){
+    role('distributor');
+    const link=channelLink(state,b.childId);
+    channelCheck(link && link.parentId===actor,'只能管理自己的直属下级',403);
+    channelCheck(channelCustomer(state,link.childId)?.status==='正常','账号已由平台停用',409);
+    channelCheck(typeof b.suspended==='boolean','请选择有效的账号状态');
+    channelCheck(b.statusVersion===(link.statusVersion||0) && !!link.suspended!==b.suspended,'账号状态已变更，请刷新后核对',409);
+    Object.assign(link,{suspended:b.suspended,statusVersion:(link.statusVersion||0)+1,statusAt:now,statusBy:u.username});
   } else if(b.action==='price') {
     role('distributor');
     const link=channelLink(state,b.childId);
     channelCheck(link && link.parentId===actor,'无权为此账号定价',403);
+    channelCheck(!link.suspended && channelCustomer(state,link.childId)?.status==='正常','二级账号不可用',409);
     const child=channelCustomer(state,link.childId), scope=b.scope, key=text(b.key), currency=b.currency;
     const product=state.skus.find(s=>(scope==='sku'?s.sku:s.category)===key && (s.currency||'USD')===currency && own.visibleCategories?.includes(s.category) && child.visibleCategories?.includes(s.category));
     channelCheck(['sku','category'].includes(scope) && product,'请选取双方均可采购的 SKU 或品类及对应币种');
@@ -382,7 +396,7 @@ async function channelApi(req,env,u) {
     const row=await env.DB.prepare('SELECT payload,version FROM business_state WHERE id=1').first();
     if(!row) return json({error:'数据库尚未初始化'},409);
     const state=normalizeState(JSON.parse(row.payload));
-    if(u.role==='distributor' && channelCustomer(state,u.distributorId)?.status!=='正常') return json({error:'账号不可用'},403);
+    if(u.role==='distributor' && (channelCustomer(state,u.distributorId)?.status!=='正常' || channelLink(state,u.distributorId)?.suspended)) return json({error:'账号不可用'},403);
     try {
       if(u.role==='distributor' && !channelLink(state,u.distributorId) && !channelPortalGrant(state,u.distributorId))
         return json({error:'该账号尚未开通二级分销门户'},403);
@@ -413,10 +427,15 @@ async function channelApi(req,env,u) {
       else await channelMutate(state,u,b);
       receipts.push({key,fingerprint});
       const at=new Date().toISOString(),writer=u.username+':channel:'+crypto.randomUUID();
-      const result=await env.DB.batch([
+      const auditAction=b.action==='child_status'?(b.suspended?'一级停用直属二级':'一级启用直属二级'):'渠道业务 '+b.action;
+      const writes=[
         env.DB.prepare('UPDATE app_state SET payload=?,version=version+1,updated_at=?,updated_by=? WHERE id=1 AND version=?').bind(JSON.stringify(state),at,writer,row.version),
-        env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)').bind(at,u.username,u.role,'渠道业务 '+b.action,String(b.orderNo||b.id||b.parentId||b.childId||b.account||''),b.requestId,row.version+1,writer)
-      ]);
+        env.DB.prepare('INSERT INTO audit_events(occurred_at,username,role,action,object_id,detail) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)').bind(at,u.username,u.role,auditAction,String(b.action==='child_status'?b.childId:b.orderNo||b.id||b.parentId||b.childId||b.account||''),b.requestId,row.version+1,writer)
+      ];
+      if(b.action==='child_status' && b.suspended)writes.push(env.DB.prepare(
+        'DELETE FROM sessions WHERE distributor_id=? AND EXISTS (SELECT 1 FROM app_state WHERE id=1 AND version=? AND updated_by=?)'
+      ).bind(b.childId,row.version+1,writer));
+      const result=await env.DB.batch(writes);
       if(result[0]?.meta?.changes) return json({ok:true});
     } catch(e) { if(e.status) return json({error:e.message},e.status); throw e; }
   }

@@ -84,9 +84,9 @@ async function exercisePortal(page,{count,otherBuyers={},screenshots}){
       await row.locator('[data-portal-view="ledger"]').click();
       assert.equal(await detail.locator('tbody tr').count(),events);await closeDetail();
       await row.locator('[data-portal-view="balance"]').click();
-      const chooser=portal.locator('[data-child-funds-select]');
-      await chooser.waitFor();assert.equal(await chooser.inputValue(),c.id);
-      assert.equal(await chooser.locator('option:checked').textContent(),c.name);await widthCheck(portal,width);
+      const heading=portal.locator('[data-managed-detail] h3').first();
+      await heading.waitFor();
+      assert.equal(await heading.textContent(),c.name);await widthCheck(portal,width);
       await portal.locator('[data-channel-portal-page="12"]').click();await summary.locator('h3').waitFor();
     }
     await child.fill('二级甲');await card('ledger').click();
@@ -98,7 +98,7 @@ async function exercisePortal(page,{count,otherBuyers={},screenshots}){
     await child.fill('二级甲');await card('orders').click();await openOverview();
     assert.equal(await rows.count(),1);assert.equal(await child.inputValue(),'二级甲');
     await card('ledger').click();
-    for(const [id,heading] of [[8,'我的下级'],[9,'渠道定价'],[10,'渠道收益']]){
+    for(const [id,heading] of [[8,'创建下级'],[14,'管理下级'],[9,'渠道定价'],[10,'渠道收益']]){
       await portal.locator('[data-channel-portal-page="'+id+'"]').click();
       await portal.getByRole('heading',{name:heading,exact:true}).first().waitFor();
       await widthCheck(portal,width);

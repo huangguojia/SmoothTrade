@@ -1873,3 +1873,23 @@ B 净消费	Sub-distributor net spend	Consumo neto de subdistribuidores
 该登录账号已存在或已有绑定申请	This login already exists or has a pending link request	Esta cuenta ya existe o tiene una solicitud de vinculación
 初始充值须为非负金额，最多两位小数	Enter a nonnegative initial deposit with up to two decimal places	Introduce una recarga inicial no negativa con hasta dos decimales
 请先在「我的下级」创建或绑定下级账号。	Create or link a user in My sub-distributors first.	Primero crea o vincula un usuario en Mis subdistribuidores.
+搜索下级	Search users	Buscar usuarios
+姓名、邮箱或登录账号	Name, email or login	Nombre, correo o cuenta
+绑定已有账号	Link an existing account	Vincular una cuenta existente
+邮箱 / 登录账号	Email / login	Correo / cuenta
+查看流水	View history	Ver movimientos
+匹配账号 0 个	0 matching accounts	0 cuentas coincidentes
+逐单收退款流水	Direct order payments and refunds	Cobros y reembolsos por pedido
+平台停用	Disabled by platform	Desactivada por la plataforma
+停用后将退出该下级的现有登录。余额、订单和交易流水继续保留。	Disabling signs this user out of all active sessions. Their balance, orders and transaction history are retained.	La desactivación cierra las sesiones de este usuario. Se conservan su saldo, pedidos y movimientos.
+启用后该下级可重新登录。	Reactivating allows this user to sign in again.	Al reactivar la cuenta este usuario podrá iniciar sesión de nuevo.
+确认停用	Confirm deactivation	Confirmar desactivación
+确认启用	Confirm activation	Confirmar activación
+返回名单	Back to users	Volver a la lista
+只能管理自己的直属下级	You can only manage your direct users	Solo puedes gestionar tus usuarios directos
+账号已由平台停用	The platform disabled this account	La plataforma desactivó esta cuenta
+请选择有效的账号状态	Select a valid account status	Selecciona un estado válido
+账号状态已变更，请刷新后核对	Account status changed. Refresh to check it.	El estado ha cambiado. Actualiza para comprobarlo.
+请先创建或绑定下级账号。	Create or link a user first.	Primero crea o vincula un usuario.
+一级停用直属二级	Parent disabled a direct user	El distribuidor desactivó a un usuario directo
+一级启用直属二级	Parent enabled a direct user	El distribuidor activó a un usuario directo

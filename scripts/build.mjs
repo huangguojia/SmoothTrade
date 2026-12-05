@@ -24,7 +24,7 @@ const skuReviewsUi=await readFile(new URL('src/sku-reviews.js',root),'utf8');
 const supplierUi=await readFile(new URL('src/suppliers.js',root),'utf8');
 const statePatch=await readFile(new URL("shared/state-patch.js",root),"utf8");
 const channelWorker=(await Promise.all(['shared/channel-portal.js','worker/channel-distribution.js','worker/channel-wallet.js'].map(file=>readFile(new URL(file,root),'utf8')))).join('\n');
-const channelUi=(await Promise.all(['shared/channel-portal.js','src/channel-distribution.js','src/channel-portal.js'].map(file=>readFile(new URL(file,root),'utf8')))).join('\n');
+const channelUi=(await Promise.all(['shared/channel-portal.js','src/channel-distribution.js','src/channel-portal.js','src/channel-users.js'].map(file=>readFile(new URL(file,root),'utf8')))).join('\n');
 const bundled=(statePatch+"\n"+channelWorker+"\n"+settlementWorker+"\n"+supplierPricesWorker+"\n"+supplierFinanceWorker+"\n"+supplierWorker+"\n"+skuReviewsWorker+"\n"+quotation+"\n"+finance+"\n"+statementReview+"\n"+quoteHistoryWorker+"\n"+worker).replace("__HTML__",()=>JSON.stringify(html)).replace("__CSS__",()=>JSON.stringify(css)).replace("__APP__",()=>JSON.stringify(statePatch+"\n"+quotation+"\n"+i18n+"\n"+finance+"\n"+app+"\n"+template+"\n"+skuImport+"\n"+customerQuote+"\n"+historyUi+"\n"+supplierUi+"\n"+skuReviewsUi+"\n"+settlementUi+"\n"+channelUi));
 await writeFile(new URL("server/index.js",output),bundled);
 await mkdir(new URL(".openai/",output),{recursive:true});await cp(new URL(".openai/hosting.json",root),new URL(".openai/hosting.json",output));

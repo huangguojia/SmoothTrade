@@ -14,7 +14,7 @@ const menus={
   admin:'全局概览 账号与角色 品类权限 专属价格 代收费率 权限矩阵 审计日志 分销商订单收费 供应商管理'.split(' '),
   operations:['运营概览','订单管理','分销商管理','SKU 管理','供应商履约','供应商结算','报价导出','导入模板'],
   finance:'财务概览 收款对账 代收资金 返款复核 采购成本 利润报表 异常与审计 供应商结算 渠道收益结算'.split(' '),
-  distributor:[...distributor.split(' '),'My Portal','我的下级','渠道定价','渠道收益'],
+  distributor:[...distributor.split(' '),'My Portal','创建下级','管理下级','渠道定价','渠道收益'],
   'audit.child':(distributor+' 我的充值 订单售后').split(' '),
   'sup.split.platform':suppliers,'sup.split.external':suppliers,
 };

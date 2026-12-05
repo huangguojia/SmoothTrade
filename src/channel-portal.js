@@ -14,11 +14,11 @@ function portalTable(headers,rows,empty){
     rows.map((cells,i)=>'<tr><td class="portal-sequence">'+(i+1)+'</td>'+cells.map((cell,j)=>
       '<td'+(['流水号','原支付流水'].includes(headers[j])?' class="portal-reference"':'')+'><span class="portal-cell-label" aria-hidden="true">'+headers[j]+'</span><span class="portal-cell-value">'+cell+'</span></td>').join('')+'</tr>').join('')+'</tbody></table></div>';
 }
-function portalLedger(events,orders){
+function portalLedger(events,orders,orderLink=portalOriginalLink){
   const rows=events.slice().sort((a,b)=>b.day.localeCompare(a.day)||String(b.at).localeCompare(String(a.at))).map(e=>{
     const payment=e.kind==='receipt';
     const cells=[esc(e.day||'日期待核对')];
-    if(orders)cells.push(portalOriginalLink(e.orderNo),esc(orders.get(e.orderNo)?.child||'—'));
+    if(orders)cells.push(orderLink(e.orderNo),esc(orders.get(e.orderNo)?.child||'—'));
     return [...cells,'<span class="portal-kind '+(payment?'':'is-refund')+'">'+(payment?'支付':'退款')+'</span>',portalNumber(e.amount),
       e.retailMethod==='platform'?'平台统一收款':e.retailMethod==='balance'?'充值余额支付':'逐单向一级付款',
       esc(e.reference||'—'),esc(e.original||'—')];
@@ -119,7 +119,7 @@ function mountChannelPortal(node,initialData){
   const presets={month:'本月',today:'今日',week:'近 7 天',previous:'上月',custom:'自定义'};
   const preset=Object.hasOwn(presets,saved.preset)?saved.preset:'month';
   const range=preset==='custom'?saved:channelPortalRange(preset);
-  const actions=[[8,'我的下级'],[9,'渠道定价'],[10,'渠道收益']].map(([page,label])=>
+  const actions=[[8,'创建下级'],[14,'管理下级'],[9,'渠道定价'],[10,'渠道收益']].map(([page,label])=>
     `<button type="button" class="action-button secondary" data-channel-portal-page="${page}">${label}</button>`).join('');
   node.classList.add('distributor-portal');
   node.innerHTML='<header class="portal-head"><h2>My Portal</h2><div>'+actions+'</div></header>'+
@@ -234,7 +234,7 @@ function mountChannelPortal(node,initialData){
     }
     if(!button.hasAttribute('data-portal-view'))return;
     const view=button.dataset.portalView,childId=button.dataset.child||'';
-    if(view==='balance'){portalReturn={owner,selected,balance:childId};channelSelectedChild=childId;renderRole('distributor',8);return;}
+    if(view==='balance'){portalReturn={owner,selected,balance:childId};renderRole('distributor',14);return;}
     selected=view==='overview'?null:{view,childId};render();
     (selected?detail:overview).querySelector('h3')?.focus();
   };

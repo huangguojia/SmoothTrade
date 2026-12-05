@@ -251,6 +251,9 @@ async function audit(env, u, action, objectId = "", detail = "") {
     )
     .run();
 }
+function distributorLoginStatus(state,customer) {
+  return state.channelProgram?.links?.some(l=>l.childId===customer.id && l.suspended) ? '停用' : customer.status;
+}
 function stateUser(state, username) {
   const roleMap = { 管理员: "admin", 运营: "operations", 财务: "finance" },
     normalized = String(username || "").trim().toLowerCase(),
@@ -273,7 +276,7 @@ function stateUser(state, username) {
         role: "distributor",
         distributorId: c.id,
         hash: c.passwordHash,
-        status: c.status,
+        status: distributorLoginStatus(state,c),
       }
     : null;
 }
@@ -2425,7 +2428,7 @@ async function performOrderCollectionAction(env, u, action, body) {
       return {error:'二级新单由一级收款，请选择非代收，订单提交后向一级付款',status:422};
     for (const order of incoming) {
       const customer = opsImport ? state.customers.find(c=>c.name===order.distributor) : buyer;
-      if (!customer || customer.status !== '正常') return {error:'分销商不存在或已停用',status:422};
+      if (!customer || distributorLoginStatus(state,customer)!=='正常') return {error:'分销商不存在或已停用',status:422};
       if (opsImport && (channelLink(state,customer.id) || channelWaiting(state,customer)))
         return {error:'二级分销订单须由分销商本人提交',status:403};
       if (!productsByCustomer.has(customer)) productsByCustomer.set(customer,[]);
@@ -4600,6 +4603,15 @@ async function api(req, env, url, ctx) {
       tokenHash = await hash(token),
       expires = new Date(sessionExpiryIso(env, nowMs));
     if(account.role==='supplier')await env.DB.prepare('INSERT INTO supplier_sessions(token_hash,supplier_id,expires_at) VALUES(?,?,?)').bind(tokenHash,account.supplierId,expires.toISOString()).run();
+    else if(account.role==='distributor' && state){
+      // A simultaneous suspension must also invalidate a login that is still verifying its password.
+      const saved=await env.DB.prepare(`INSERT INTO sessions(token_hash,username,role,distributor_id,expires_at,created_at)
+        SELECT ?,?,?,?,?,? FROM business_state WHERE id=1 AND EXISTS
+        (SELECT 1 FROM json_each(payload,'$.customers') c WHERE c.value->>'$.id'=? AND COALESCE(c.value->>'$.status','')<>'停用' AND c.value->>'$.passwordHash'=?)
+        AND NOT EXISTS (SELECT 1 FROM json_each(payload,'$.channelProgram.links') l WHERE l.value->>'$.childId'=? AND l.value->>'$.suspended'=1)`)
+        .bind(tokenHash,account.username,account.role,account.distributorId,expires.toISOString(),now.toISOString(),account.distributorId,account.hash,account.distributorId).run();
+      if(!saved.meta.changes)return json({error:'账号或密码不正确'},401);
+    }
     else await env.DB.prepare(
       "INSERT INTO sessions(token_hash,username,role,distributor_id,expires_at,created_at) VALUES(?,?,?,?,?,?)",
     )

@@ -1258,6 +1258,16 @@ textarea,option{color:var(--ink);font-family:inherit}
 .portal-kind.is-refund {color:var(--amber)}
 .portal-empty {margin:0;padding:24px 18px;color:var(--muted)}
 .portal-return {display:flex}
+.managed-search,.managed-detail-head,.managed-actions {display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px}
+.managed-search,.managed-detail-head,.managed-binding {padding:12px 16px}
+.managed-search {justify-content:space-between;color:var(--muted)}
+.managed-search label {display:grid;gap:4px;font-size:.85rem}
+.managed-search input {width:min(26rem,72vw);box-sizing:border-box;padding:8px 10px;border:1px solid var(--line);border-radius:5px}
+.managed-actions button:disabled {color:var(--muted);opacity:.6;cursor:default}
+.managed-detail-head {justify-content:space-between;background:var(--surface-3)}
+.managed-detail-head h3 {margin:0;overflow-wrap:anywhere}
+.managed-binding summary {cursor:pointer}
+[data-managed-detail] {min-width:0}
 .channel-workspace:has(>.portal-return) {grid-template-columns:minmax(0,1fr)}
 .channel-workspace:has(>.portal-return) :is(.panel,[data-child-funds],.scroll) {min-width:0;max-width:100%;box-sizing:border-box}
 .channel-workspace:has(>.portal-return) .scroll {overflow-x:auto}

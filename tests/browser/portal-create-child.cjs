@@ -14,7 +14,7 @@ async function run(origin,password){
     // Validate the copy button without touching the workstation's clipboard.
     await a.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{window.copiedLogin=value;}}}));
     await a.request.post(origin+'/api/login',{data:{username:'distributor',password}});
-    await a.goto(origin);await go(a,'我的下级');
+    await a.goto(origin);await go(a,'创建下级');
     const form=a.locator('form[data-channel-action=create_child]'),card=a.locator('.child-create-card');
     await form.waitFor();assert.equal(await form.locator('[name=password]').count(),0);
     for(const width of [1440,390]){
@@ -41,12 +41,12 @@ async function run(origin,password){
     await b.locator('#login-form button[type=submit]').click();
     await b.locator('#role-nav').getByRole('button',{name:'我的充值',exact:true}).click();
     await b.getByText('$7.25',{exact:true}).first().waitFor();
-    assert.equal(await b.locator('#role-nav').getByRole('button',{name:'我的下级',exact:true}).count(),0);
-    await a.getByRole('button',{name:'管理下级',exact:true}).click();
-    await a.getByRole('heading',{name:'已启用关系'}).waitFor();
+    assert.equal(await b.locator('#role-nav').getByRole('button',{name:'创建下级',exact:true}).count(),0);
+    await a.locator('#channel-panel [data-channel-portal-page="14"]').click();
+    await a.locator('[data-managed-list] tr').filter({hasText:normalized}).waitFor();
     assert.equal(await a.getByLabel('初始密码').count(),0);
     const d=await parent('channels');assert.equal(d.links.length,1);assert.equal(d.childWallets[0].entries.length,1);
-    await a.getByRole('button',{name:'创建下级',exact:true}).click();await form.waitFor();
+    await a.locator('#channel-panel [data-channel-portal-page="8"]').click();await form.waitFor();
     await form.getByLabel('登录邮箱').fill(normalized);await form.getByRole('button',{name:'创建账号'}).click();
     await form.getByText('该登录账号已存在或已有绑定申请').waitFor();
     assert.equal(await form.getByLabel('登录邮箱').inputValue(),normalized);

@@ -138,7 +138,8 @@ const roles = {
       ["♙", "账户资料"],
       ["⇄", "分销商往来账"],
       ["⌂", "My Portal", 12],
-      ["♙", "我的下级", 8],
+      ["♙", "创建下级", 8],
+      ["♙", "管理下级", 14],
       ["$", "渠道定价", 9],
       ["$", "渠道收益", 10],
     ],
@@ -4594,7 +4595,7 @@ function renderRole(role, page = 0) {
       distributorSettlementPage,
       distributorAccountPage,
       distributorStatementPage,
-      channelPage,channelPage,channelPage,channelPage,channelPage,channelPage,
+      channelPage,channelPage,channelPage,channelPage,channelPage,channelPage,channelPage,
     ],
     financeViews = [
       financeHome,

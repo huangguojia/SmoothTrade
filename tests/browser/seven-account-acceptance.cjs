@@ -321,8 +321,8 @@ async function accept(origin,password,receiptScenario){
     await channelSubmit(ops,enable);
     await go(a,'My Portal');
     await a.getByRole('heading',{name:'下级经营明细',exact:true}).waitFor();
-    await a.locator('[data-channel-portal-page="8"]').click();
-    await a.getByRole('button',{name:'管理下级',exact:true}).click();
+    await a.locator('[data-channel-portal-page="14"]').click();
+    await a.locator('.managed-binding summary').click();
     await channelSubmit(a,form(a,'propose'),{account:child.account});
     await go(ops,'分销商管理');let row=await readRow(panel(ops,'二级分销关系'),child.account);
     check('运营接到申请',row['状态'],'待运营审核');await channelSubmit(ops,form(ops,'approve_link'));

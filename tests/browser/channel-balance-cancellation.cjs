@@ -25,11 +25,11 @@ async function checkSalePages({a,b,finance},no,initial,status){
 
 async function openWalletPages({a,b,finance},childId,returned){
   const books=[];
-  for(const [page,menu] of [[b,'我的充值'],[a,'我的下级'],[finance,'渠道收益结算']]){
+  for(const [page,menu] of [[b,'我的充值'],[a,'管理下级'],[finance,'渠道收益结算']]){
     await go(page,menu);
-    if(menu==='我的下级')await page.getByRole('button',{name:'管理下级',exact:true}).click();
+    if(page===a)await page.locator('[data-manage=history][data-child="'+childId+'"]').click();
     const book=panel(page,page===b?'我的充值':'下级充值与余额');
-    if(page!==b)await book.locator('[data-child-funds-select]').selectOption(childId);
+    if(page===finance)await book.locator('[data-child-funds-select]').selectOption(childId);
     const summary=await readRow(book.locator('table').first(),/./);
     assert.deepEqual(amountFields(summary,['可用余额','累计充值','累计余额支付','累计退回余额']),
       [returned?60:21,60,54,returned?54:15].map(dollar));

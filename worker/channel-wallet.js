@@ -136,7 +136,7 @@ function walletMutate(state,u,b) {
   if(b.action==='child_topup'){
     const link=channelLink(state,b.childId);
     channelCheck(u.role==='distributor' && link && link.parentId===u.distributorId,'仅所属一级可登记二级充值',403);
-    channelCheck(channelCustomer(state,b.childId)?.status==='正常','二级账号不可用',409);
+    channelCheck(!link.suspended && channelCustomer(state,b.childId)?.status==='正常','二级账号不可用',409);
     const amount=channelCents(Number(b.amount));
     channelCheck(['string','number'].includes(typeof b.amount) && Number.isSafeInteger(amount) && amount>0 && amount/100===Number(b.amount),'充值金额须为正数，最多两位小数');
     channelCheck(Number.isSafeInteger(childWallet(state,link.parentId,b.childId).available+amount),'充值后余额超出可记账范围');

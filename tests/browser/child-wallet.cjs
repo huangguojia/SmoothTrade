@@ -5,7 +5,7 @@ async function acceptChildFunds(context){
   const {a,b,finance,panel,submit,purchase,review,shipAndApproveRefund,checkFunds}=context;
   async function checkBook(page,menu,expected){
     await go(page,menu);
-    if(menu==='我的下级')await page.getByRole('button',{name:'管理下级',exact:true}).click();
+    if(page===a)await page.locator('[data-managed-list] tr').filter({hasText:'channel.child'}).first().locator('[data-manage=topup]').click();
     const section=panel(page,page===b?'我的充值':'下级充值与余额');
     const summary=section.locator('table').first();
     const row=await readRow(summary,/./);
@@ -13,7 +13,7 @@ async function acceptChildFunds(context){
     return section;
   }
   await checkBook(b,'我的充值',[0,0,0,0]);
-  await checkBook(a,'我的下级',[0,0,0,0]);
+  await checkBook(a,'管理下级',[0,0,0,0]);
   await submit(a,'child_topup',{amount:50,reference:'DEMO-B-TOPUP-50',voucher:'DEMO-B-50'});
   await checkBook(b,'我的充值',[50,50,0,0]);
   await checkFunds(a,'渠道收益',['$33.00','$0.00','$33.00']);
@@ -21,7 +21,7 @@ async function acceptChildFunds(context){
   await checkBook(b,'我的充值',[11,50,39,0]);
   await review(no,true);
   await shipAndApproveRefund(context,no);
-  for(const [page,menu] of [[b,'我的充值'],[a,'我的下级'],[finance,'渠道收益结算']]){
+  for(const [page,menu] of [[b,'我的充值'],[a,'管理下级'],[finance,'渠道收益结算']]){
     const section=await checkBook(page,menu,[23,50,39,12]);
     const journal=section.locator('table').nth(1);
     const payment=await readRow(journal,'余额支付');
