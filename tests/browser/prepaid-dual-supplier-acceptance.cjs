@@ -32,7 +32,7 @@ async function prepare(origin,password) {
   const b=await signIn(origin,account,password);
   const child=(await b('state')).state.customers[0];
   await grantCustomerCategories(admin,child,categories);
-  return {vendors,child,ops,parentApi:a};
+  return {vendors,child,ops,parentApi:a,childApi:b};
 }
 
 async function importAndReview(opsPage,operator,vendors) {
@@ -98,7 +98,7 @@ async function restock(v,date) {
 }
 
 async function run(origin,password) {
-  const {vendors,child,ops:operator,parentApi}=await prepare(origin,password);
+  const {vendors,child,ops:operator,parentApi,childApi}=await prepare(origin,password);
   await accept(origin,password,{vendors,child},{fundedScenario:async ctx=>{
     const {a,b,ops,finance,s1,s2,submit,checkFunds,purchase,review}=ctx;
     vendors[0].page=s1;vendors[1].page=s2;
@@ -187,7 +187,7 @@ async function run(origin,password) {
     await write(ops,opRow.locator('[data-confirm-delivery]'),'/delivery');
     await go(b,'我的订单');buyer=await readRow(b.locator('#dist-order-results'),no);
     check('B 整单签收',buyer['履约状态'],'已签收');
-    await acceptSupplierSettlements(ctx,no,vendors);
+    const settled=await acceptSupplierSettlements(ctx,no,vendors);
     await verifyEarnings();await stock(operator,vendors,1);
     const {walletEntries}=await parentApi('channels');
     const entries=walletEntries.filter(e=>e.orderNo===no).map(e=>[e.kind,e.amount]).sort();
@@ -202,6 +202,11 @@ async function run(origin,password) {
       check(v.name+' 出库件数和成本（美分）',issues.map(r=>[r.sku,r.qty,r.costCents]),v===own?[[v.sku,2,1000]]:[]);
     }
     console.log('PASS 双供应商同一预存款订单从导入至结清',no,track1,track2);
+    if(process.argv.includes('--after-sale')){
+      const {acceptSettledReturn}=require('./prepaid-dual-supplier-return.cjs');
+      const api={a:parentApi,b:childApi,ops:operator,finance:await signIn(origin,'finance',password)};
+      await acceptSettledReturn(ctx,api,no,vendors,settled);
+    }
   }});
 }
 runLocalSite(run).catch(e=>{console.error(e);process.exitCode=1;});
