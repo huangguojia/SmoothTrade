@@ -1,3 +1,14 @@
+// Amounts are cumulative per original order and expressed in USD cents.
+function channelOrderReconciliation(sales){
+  const totals={received:0,refunded:0,charged:0,credits:0,gross:0,reversal:0};
+  const fields=Object.keys(totals);
+  for(const sale of sales){
+    for(const field of fields)totals[field]+=sale[field]??0;
+  }
+  return {...totals,retailNet:totals.received-totals.refunded,
+    platformNet:totals.charged-totals.credits,net:totals.gross-totals.reversal};
+}
+
 // The parent view supplies prepaid orders and book entries in USD cents. A charge
 // recognizes the locked spread; its refund credit reverses it even before B is repaid.
 function channelEarningsReport(data,filters={}){
@@ -17,9 +28,8 @@ function channelEarningsReport(data,filters={}){
   for(const sale of data.walletSales){
     const link=links.get(sale.childId);
     if(!link || link.parentId!==sale.parentId || sale.orderStatus==='草稿')continue;
-    originals.set(sale.orderNo,{...sale,account:link.account,day:channelBusinessDay(sale.createdAt||sale.date),
-      method:sale.retailMethod||'direct',journal:[],refunds:[],
-      retailNet:sale.received-sale.refunded,platformNet:sale.charged-sale.credits});
+    originals.set(sale.orderNo,{...sale,...channelOrderReconciliation([sale]),account:link.account,
+      day:channelBusinessDay(sale.createdAt||sale.date),method:sale.retailMethod||'direct',journal:[],refunds:[]});
   }
   for(const refund of data.refunds){
     const order=originals.get(refund.orderNo);

@@ -1,6 +1,43 @@
 const assert=require('node:assert/strict');
 const {go,dollar}=require('./workspace-helpers.cjs');
 
+const reconciliationLabels=[['retailNet','下级实际支付'],['platformNet','平台实际扣款'],['net','本单净收益']];
+
+async function checkReconciliationSummary(summary,amounts,breakdowns){
+  await summary.waitFor();
+  assert.deepEqual(await summary.locator('dt').allTextContents(),reconciliationLabels.map(([,label])=>label));
+  for(const [i,[key,label]] of reconciliationLabels.entries()){
+    assert.equal(await summary.locator('[data-earnings-value="'+key+'"]').innerText(),dollar(amounts[i]),label);
+  }
+  if(breakdowns){
+    assert.deepEqual(await summary.locator('dd small').allTextContents(),[
+      '下级已付 '+dollar(breakdowns[0])+' − 已退下级 '+dollar(breakdowns[1]),
+      '平台已扣 '+dollar(breakdowns[2])+' − 平台已退 '+dollar(breakdowns[3]),
+      '订单新增收益 '+dollar(breakdowns[4])+' − 退款扣回的收益 '+dollar(breakdowns[5])
+    ]);
+  }
+}
+async function checkListedOrder(page,no,amounts,breakdowns,{goodsBasis,timing}={}){
+  const table=page.locator('[data-earnings-results] table');
+  const link=table.locator('[data-channel-parent-order="'+no+'"]');
+  const row=table.locator('tbody tr').filter({has:page.locator('[data-channel-parent-order="'+no+'"]')});
+  const headers=await table.getByRole('columnheader').allTextContents();
+  const cells=await row.locator('.portal-cell-value').allInnerTexts();
+  for(const [i,[,label]] of reconciliationLabels.entries()){
+    assert.equal(cells[headers.indexOf(label)],dollar(amounts[i]),no+' '+label);
+  }
+  await link.click();
+  const detail=page.getByRole('dialog',{name:no,exact:true});
+  await checkReconciliationSummary(detail.locator('[data-earnings-order-detail]'),amounts,breakdowns);
+  if(goodsBasis){
+    const text=await detail.locator('[data-earnings-goods-basis]').innerText();
+    assert(text.includes(goodsBasis));
+    assert(text.includes('双方订单费用各 $3.00'));
+  }
+  if(timing)assert.match(await detail.locator('[data-earnings-timing]').innerText(),timing);
+  await page.locator('#close-drawer').click();
+}
+
 async function openHistoricalEarnings(page){
   await page.locator('[data-earnings-legacy]').waitFor();
   if(!await page.locator('[data-earnings-history]').isVisible())await page.locator('[data-earnings-legacy]').click();
@@ -13,12 +50,17 @@ async function readParentStatement(page,no){
   const status=await row.locator('.portal-cell-value').last().locator('span').first().innerText();
   await row.locator('[data-channel-parent-order]').click();
   const drawer=page.getByRole('dialog',{name:no,exact:true});
-  await drawer.getByRole('heading',{name:'本单收益',exact:true}).waitFor();
+  const summary=drawer.locator('[data-earnings-order-detail]');
+  await summary.waitFor();
   const values=await drawer.locator('.portal-money-summary > span').evaluateAll(spans=>Object.fromEntries(
     spans.map(span=>[span.firstChild.textContent.trim(),span.querySelector('b').textContent])));
+  const parts=await summary.locator('[data-earnings-part]').evaluateAll(spans=>Object.fromEntries(
+    spans.map(span=>[span.dataset.earningsPart,span.textContent])));
+  const net=await summary.locator('[data-earnings-value=net]').innerText();
   await page.locator('#close-drawer').click();
   // Use the finance column names for comparisons across both workspaces.
-  return {...values,'原差价':values['订单新增收益'],'已冲回差价':values['退款扣回的收益'],'一级净差价':values['本单净收益'],'状态':status};
+  return {...values,'一级已收':parts.received,'已退二级':parts.refunded,'平台已扣':parts.charged,'平台已退':parts.credits,
+    '原差价':parts.gross,'已冲回差价':parts.reversal,'一级净差价':net,'状态':status};
 }
 async function readParentWallet(page){
   await go(page,'渠道收益');
@@ -67,4 +109,5 @@ async function checkParentRefundJournal(page,no,refunds,receipt,charge){
   }
   return drawer;
 }
-module.exports={openHistoricalEarnings,readParentStatement,readParentWallet,openParentJournal,parentEntryRow,checkParentRefundJournal};
+module.exports={openHistoricalEarnings,readParentStatement,readParentWallet,openParentJournal,parentEntryRow,checkParentRefundJournal,
+  checkReconciliationSummary,checkListedOrder};

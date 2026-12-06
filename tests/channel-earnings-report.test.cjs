@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm');
-const report=vm.runInThisContext('(function(){'+['shared/channel-portal.js','shared/channel-earnings.js']
-  .map(file=>fs.readFileSync(file,'utf8')).join('\n')+';return channelEarningsReport;})()');
+const {report,reconcile}=vm.runInThisContext('(function(){'+['shared/channel-portal.js','shared/channel-earnings.js']
+  .map(file=>fs.readFileSync(file,'utf8')).join('\n')+';return {report:channelEarningsReport,reconcile:channelOrderReconciliation};})()');
 
 const parentId='A';
 const links=['甲','乙'].map((name,i)=>({childId:name,parentId,child:'二级'+name,account:'child.'+(i+1),email:'buyer'+i+'@example.org'}));
@@ -84,4 +84,22 @@ const due={...sales[0],charged:0,credits:0,outstanding:0,received:1600,refunded:
 const pending=report({...data,walletSales:[due],walletEntries:[],refunds:[]},december);
 assert.deepEqual([pending.totals.collect,pending.totals.collectCount,pending.totals.net],[1600,1,0]);
 assert.deepEqual(pending.todos.collect.map(o=>o.orderNo),[old]);
+
+// Three original $39 purchases by the same child. One full cancellation and two partial returns.
+const jiaReturns=[[1200,1000,200],[3900,3300,600],[1200,1000,200]];
+const jiaOrders=jiaReturns.map(([refunded,credits,reversal])=>({
+  received:3900,charged:3300,gross:600,refunded,credits,reversal
+}));
+assert.deepEqual(reconcile(jiaOrders),{
+  received:11700,refunded:6300,charged:9900,credits:5300,gross:1800,reversal:1000,retailNet:5400,platformNet:4600,net:800
+});
+const reconciliationAmounts=sales=>{
+  const {retailNet,platformNet,net}=reconcile(sales);
+  return [retailNet,platformNet,net];
+};
+assert.deepEqual(jiaOrders.map(order=>reconciliationAmounts([order])),[[2700,2300,400],[0,0,0],[2700,2300,400]]);
+assert.deepEqual(reconciliationAmounts([]),[0,0,0]);
+// Collection before approval and cancellation before the retail refund both leave money on hand and zero earned.
+assert.deepEqual(reconciliationAmounts([{received:1600,hold:1300}]),[1600,0,0]);
+assert.deepEqual(reconciliationAmounts([{received:1600,charged:1300,credits:1300,gross:300,reversal:300}]),[1600,0,0]);
 console.log('PASS order-linked earned margins, Shanghai periods, child and reference filters, wallet scopes and all-date pending actions');

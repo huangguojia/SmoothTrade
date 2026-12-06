@@ -6,6 +6,7 @@ const {chromium}=require('playwright');
 const {runLocalSite}=require('../helpers/local-site.cjs');
 const {setup}=require('../channel-prepaid-journey.test.cjs');
 const {go,write,dollar}=require('./workspace-helpers.cjs');
+const {checkListedOrder,checkReconciliationSummary}=require('./parent-earnings-helpers.cjs');
 
 const filters=p=>p.locator('.earnings-filters');
 const results=p=>p.locator('[data-earnings-results]');
@@ -50,8 +51,7 @@ async function checkThreeOrderEarnings(page,{batch,first,second,replacement,jia,
   await orderLink(page,first).click();
   const detail=page.locator('#portal-original');
   await detail.waitFor();
-  const income=detail.locator('section').filter({has:page.getByRole('heading',{name:'本单收益',exact:true})});
-  assert.deepEqual(await income.locator('.portal-money-summary > span').allTextContents(),[earned+' $3.00',deducted+' $3.00','本单净收益 $0.00']);
+  await checkReconciliationSummary(detail.locator('[data-earnings-order-detail]'),[0,0,0],[16,16,13,13,3,3]);
   const detailText=await detail.innerText();
   for(const value of ['CH-B','$10.00','$13.00','$16.00',credit.id,credit.sourceId,repay.reference,receipt.reference])
     assert(detailText.includes(value),'原单应包含 '+value);
@@ -183,22 +183,29 @@ async function checkCrossMonthAndPending(origin,password,root){
     const work=p.locator('[data-earnings-work-order="'+no+'"]');
     await go(p,'渠道收益');await card(p,'collect').click();await work.click();
     await record('parent_receipt','CROSS-PAY-16');
+    await go(p,'渠道收益');await tab(p,'orders').click();
+    await filters(p).locator('[name=period]').selectOption('all');
+    await checkListedOrder(p,no,[16,0,0],[16,0,0,0,0,0],{timing:/冻结.*审核扣款/});
     await ops('orders/'+no+'/actions/review_order',{...review,assignments:review.assignments.filter(line=>line.sku==='CH-B')});
+    await go(p,'渠道收益');await tab(p,'orders').click();
+    await checkListedOrder(p,no,[16,13,3]);
     previousMonthFunding(root,no,monthStart);
     await b('orders/'+no+'/actions/request_cancel',{reason:'跨月发货前取消'});
     await ops('orders/'+no+'/actions/decide_cancel',{approved:true,note:'已核实尚未发货'});
 
     await go(p,'渠道收益');
+    await filters(p).locator('[name=period]').selectOption('month');
     await totals(p,0,3,-3);
     await tab(p,'orders').click();
     const dateBasis=p.locator('[name=dateBasis]');
     await dateBasis.selectOption('activity');
     assert.equal(await orderLink(p,no).count(),1);
     assert((await p.locator('[data-earnings-scope]').innerText()).includes('金额为原单截至当前累计'));
-    const orderRow=results(p).getByRole('row').filter({has:p.locator('[data-channel-parent-order="'+no+'"]')});
-    assert.equal(await orderRow.locator('.portal-cell-value').nth(4).innerText(),'$0.00');
+    await checkListedOrder(p,no,[16,0,0],[16,0,13,13,3,3],{timing:/待退给下级\s*\$16\.00/});
+    await checkReconciliationSummary(p.locator('[data-earnings-order-totals]'),[16,0,0]);
     await dateBasis.selectOption('created');
     assert.equal(await orderLink(p,no).count(),0);
+    await checkReconciliationSummary(p.locator('[data-earnings-order-totals]'),[0,0,0]);
     await card(p,'reversed').click();
     assert.equal(await orderLink(p,no).count(),1);
     const statuses=async()=>{
@@ -216,6 +223,8 @@ async function checkCrossMonthAndPending(origin,password,root){
     assert.deepEqual(await statuses(),[1300,1600,0,0]);
     await go(p,'渠道收益');
     await period.selectOption('month');await totals(p,0,3,-3);
+    await tab(p,'orders').click();await dateBasis.selectOption('activity');
+    await checkListedOrder(p,no,[0,0,0]);
     assert((await card(p,'refund').innerText()).includes('$0.00'));
     await tab(p,'journal').click();
     await filters(p).locator('[name=query]').fill('CROSS-REFUND-16');

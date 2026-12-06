@@ -99,9 +99,8 @@ function earningsOrderHistory(order,data,prepaid){
       esc(r.status),portalNumber(r.amount),legs.map(link).join('<br>')||'—'];
   });
   const section=(title,body)=>'<section class="portal-original-section"><h4>'+title+'</h4>'+body+'</section>';
-  return section('本单收益',portalAmounts([[earningsKinds.confirmed,prepaid.gross],[earningsKinds.reversed,prepaid.reversal],['本单净收益',prepaid.net]]))+
-    section('原单全部收退款',portalAmounts([['二级应付',prepaid.due],['一级已收',prepaid.received],['已退二级',prepaid.refunded],
-      ['待退二级',prepaid.outstanding],['净支付',prepaid.received-prepaid.refunded]])+journal(['receipt','repay']))+
+  return section('原单全部收退款',portalAmounts([['二级应付',prepaid.due],['一级已收',prepaid.received],['已退二级',prepaid.refunded],
+      ['待退二级',prepaid.outstanding]])+journal(['receipt','repay']))+
     section('本单一级预存款',portalAmounts([['一级采购货款',prepaid.cost-prepaid.fees],['订单费用',prepaid.fees],
       ['本单冻结',prepaid.reserved],['平台已扣',prepaid.charged],['平台已退',prepaid.credits]])+journal(['hold','release','charge','credit']))+
     (refundRows.length?section('售后退款记录',portalTable(['售后单号','退款项目','状态','退款金额','关联流水'],refundRows,'',false)):'');
@@ -111,10 +110,21 @@ function portalOriginal(order,button,prepaid,earnings=null){
   const skus=order.items.map(i=>[esc(i.sku),i.qty,...(statement?[money(i.base,i.currency)]:[]),money(i.price,i.currency)]);
   const totals=portalRetailTotals(order.events);
   const fields=[['二级分销商',order.child],['下单日期',order.day],['订单状态',order.orderStatus||order.status],['履约状态',order.fulfillmentStatus]];
-  if(statement)fields.push(['分销商订单号',prepaid.referenceNo],['付款方式',prepaid.retailMethod==='balance'?'余额支付':'逐单付款']);
+  let reconciliation='',goodsBasis='';
+  if(statement){
+    fields.push(['分销商订单号',prepaid.referenceNo],['付款方式',prepaid.retailMethod==='balance'?'余额支付':'逐单付款']);
+    reconciliation=earningsOrderSummary([prepaid],true);
+    if(prepaid.stage==='held')reconciliation+='<p class="earnings-order-note" data-earnings-timing>预存款已冻结，运营审核扣款时才确认本单收益。</p>';
+    if(prepaid.outstanding>0)reconciliation+='<p class="earnings-order-note" data-earnings-timing><span>待退给下级</span> <b>'+channelMoney(prepaid.outstanding)+
+      '</b> · <span>实际退款登记后，下级实际支付才会减少。</span></p>';
+    const goodsPaid=prepaid.due-prepaid.fees,goodsCost=prepaid.cost-prepaid.fees;
+    goodsBasis='<div class="earnings-goods-basis" data-earnings-goods-basis><p><span>下级商品成交额</span> '+channelMoney(goodsPaid)+
+      ' − <span>我的平台采购额</span> '+channelMoney(goodsCost)+' = <span>商品差价</span> <b>'+earningsMoney(goodsPaid-goodsCost)+'</b></p>'+
+      '<p><span>双方订单费用各</span> <b>'+channelMoney(prepaid.fees)+'</b> · <span>按下单时锁定的单价与数量计算。两端同额的订单费用不产生收益。</span></p></div>';
+  }
   showDrawer(statement?'渠道收益':'My Portal',order.orderNo,'<div id="portal-original" tabindex="0"><dl class="portal-order-meta">'+fields.map(([k,v])=>
-    '<div><dt>'+k+'</dt><dd>'+esc(v||'—')+'</dd></div>').join('')+'</dl><section class="portal-original-section"><h4>订单商品</h4>'+
-    portalTable(['SKU','数量',...(statement?['一级采购单价']:[]),'二级成交单价'],skus,'订单商品 0 件')+'</section>'+
+    '<div><dt>'+k+'</dt><dd>'+esc(v||'—')+'</dd></div>').join('')+'</dl>'+reconciliation+'<section class="portal-original-section"><h4>订单商品</h4>'+
+    portalTable(['SKU','数量',...(statement?['我的采购单价','我卖给下级的单价']:['二级成交单价'])],skus,'订单商品 0 件')+goodsBasis+'</section>'+
     (statement?earningsOrderHistory(order,earnings,prepaid):(prepaid?'<section class="portal-original-section"><h4>本单一级预存款</h4>'+
       portalAmounts([['一级采购货款',prepaid.cost-prepaid.fees],['订单费用',prepaid.fees],['本单冻结',prepaid.reserved],['平台已扣',prepaid.charged],['平台已退',prepaid.credits]])+'</section>':'')+
     '<section class="portal-original-section"><h4>原单全部收退款</h4>'+portalMoneySummary(totals.paid,totals.refunded)+portalLedger(order.events)+'</section>')+'</div>');

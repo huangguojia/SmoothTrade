@@ -1,5 +1,36 @@
 const assert=require('node:assert/strict');
 const {go,readRow}=require('./workspace-helpers.cjs');
+const {checkListedOrder,checkReconciliationSummary}=require('./parent-earnings-helpers.cjs');
+
+async function verifyJiaEarnings(page,byOrder,orderCount){
+  await go(page,'渠道收益');
+  await page.locator('[data-earnings-tab=orders]').click();
+  const filters=page.locator('.earnings-filters');
+  await filters.locator('[name=period]').selectOption('all');
+  await filters.locator('[name=child]').fill('二级甲');
+  const query=filters.locator('[name=query]');
+  const totals=page.locator('[data-earnings-order-totals]');
+  const orderLinks=page.locator('[data-earnings-results] tbody [data-channel-parent-order]');
+  assert.equal(await orderLinks.count(),orderCount);
+  for(const [key,amount] of [['confirmed','$18.00'],['reversed','$10.00'],['net','$8.00']]){
+    assert.equal(await page.locator('[data-earnings-card="'+key+'"] strong').innerText(),amount);
+  }
+  await checkReconciliationSummary(totals,[54,46,8],[117,63,99,53,18,10]);
+  for(const [no,v] of byOrder){
+    const cancelled=v['退款'].amount==='$39.00';
+    const amounts=cancelled?[0,0,0]:[27,23,4];
+    const breakdowns=cancelled?[39,39,33,33,6,6]:[39,12,33,10,6,2];
+    await query.fill(no);
+    assert.equal(await orderLinks.count(),1);
+    await checkListedOrder(page,no,amounts,breakdowns,{goodsBasis:'下级商品成交额 $36.00 − 我的平台采购额 $30.00 = 商品差价 $6.00'});
+    await checkReconciliationSummary(totals,amounts,breakdowns);
+  }
+  await query.fill('不存在的订单号');
+  assert.equal(await orderLinks.count(),0);
+  await checkReconciliationSummary(totals,[0,0,0]);
+  await query.fill('');
+  await checkReconciliationSummary(totals,[54,46,8]);
+}
 
 async function verifyPortalSample({a,b,finance},{orderCount,start,end}){
   await go(a,'My Portal');
@@ -79,6 +110,7 @@ async function verifyPortalSample({a,b,finance},{orderCount,start,end}){
   assert.deepEqual(await cards.allTextContents(),expected);
   await summary.locator('[data-portal-view="balance"]').click();
   await a.getByRole('heading',{name:'下级充值与余额',exact:true}).waitFor();
+  await verifyJiaEarnings(a,byOrder,orderCount);
   await go(a,'My Portal');
   console.log('PASS portal and original-order links, A/B/finance agree on 117 paid, 63 refunded, 54 net:',[...byOrder.keys()].join(', '));
 }

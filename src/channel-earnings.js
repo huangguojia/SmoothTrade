@@ -15,8 +15,20 @@ function earningsOrderLink(no,entry){
   return no?'<button type="button" class="channel-order-link" data-channel-parent-order="'+esc(no)+'"'+
     (entry?' data-earnings-entry="'+esc(entry)+'"':'')+'>'+esc(no)+'</button>':'—';
 }
+const earningsOrderLabels={retailNet:'下级实际支付',platformNet:'平台实际扣款',net:'本单净收益'};
+function earningsOrderSummary(orders,detail=false){
+  const totals=channelOrderReconciliation(orders);
+  const amount=key=>'<span data-earnings-part="'+key+'">'+earningsMoney(totals[key])+'</span>';
+  const row=(key,first,amountKey,second,deductionKey)=>'<div><dt>'+earningsOrderLabels[key]+'</dt><dd><strong data-earnings-value="'+key+'">'+
+    earningsMoney(totals[key])+'</strong><small><span>'+first+'</span> '+amount(amountKey)+' − <span>'+second+'</span> '+amount(deductionKey)+'</small></dd></div>';
+  return '<section class="earnings-order-summary" '+(detail?'data-earnings-order-detail':'data-earnings-order-totals')+'><h4>'+
+    (detail?'本单对账':'所列订单合计')+'</h4><dl>'+
+    row('retailNet','下级已付','received','已退下级','refunded')+
+    row('platformNet','平台已扣','charged','平台已退','credits')+
+    row('net',earningsKinds.confirmed,'gross',earningsKinds.reversed,'reversal')+'</dl></section>';
+}
 function earningsOrderTable(orders){
-  return portalTable(['系统订单号','二级分销商','B 净支付','平台净扣 A','本单净收益','状态'],orders.map(order=>{
+  return earningsOrderSummary(orders)+portalTable(['系统订单号','二级分销商',earningsOrderLabels.retailNet,earningsOrderLabels.platformNet,earningsOrderLabels.net,'状态'],orders.map(order=>{
     const work=order.status==='待一级确认收款'?'确认收款':order.outstanding>0?'登记退款':'';
     const button=work?'<button type="button" class="channel-order-link" data-earnings-work-order="'+esc(order.orderNo)+'">'+work+'</button>':'';
     return [earningsOrderLink(order.orderNo)+'<small class="portal-wallet-note">'+esc(order.day||'—')+'</small>',earningsChild(order),
@@ -141,8 +153,8 @@ function mountChannelEarnings(node,data,context={}){
     const todo=(key,label,count,amount)=>'<button type="button" data-earnings-card="'+key+'" aria-pressed="'+(state.todo===key)+'">'+
       '<span>'+label+'</span><b>'+count+' 笔 · '+channelMoney(amount)+'</b></button>';
     cards.innerHTML=metric('net','本期渠道净收益',t.net,'订单新增收益 − 退款扣回的收益')+
-      metric('confirmed',earningsKinds.confirmed,t.gross,'订单审核扣款时计入买卖差价')+
-      metric('reversed',earningsKinds.reversed,t.reversal,'平台退回采购款时扣回对应差价')+
+      metric('confirmed',earningsKinds.confirmed,t.gross,'下级商品成交额减我的平台采购额，审核扣款时计入。')+
+      metric('reversed',earningsKinds.reversed,t.reversal,'按应退下级金额减平台退回金额，在平台退款时扣回。')+
       '<div class="metric earnings-todos"><span>当前待办 · 全部日期</span>'+todo('collect','待确认收款',t.collectCount,t.collect)+
       todo('refund','待退给 B',t.refundCount,t.refund)+'</div>';
   }
