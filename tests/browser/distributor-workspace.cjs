@@ -280,7 +280,39 @@ async function run(origin, password) {
     await checkPurchaseAccess('COD · 指定 1 家','否');
     await admin(path,{visibleCategories:['COD'],supplierScope:[],expected:selected});
     await checkPurchaseAccess('COD · 全部供应商','是');
+    for (const width of [1366,390]) {
+      await profile.setViewportSize({width,height:844});
+      await navigate(profile,'业务概览');
+      const overview=profile.locator('#workspace-content');
+      await overview.getByText('采购订单数',{exact:true}).waitFor();
+      assert.doesNotMatch(await overview.innerText(),/代收|待冲抵负余额|返款待确认/);
+      assert.equal(await overview.locator('.metric strong').allTextContents().then(v=>v.join(',')),
+        '0,$0.00,$0.00,0,0,0,0');
+      assert(await profile.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    }
     await profile.close();
+    await navigate(page,'业务概览');
+    await loc('#workspace-content').getByText('代收总金额',{exact:true}).waitFor();
+    const original=(await site.buyer('state')).state.customers[0];
+    const expected=Object.fromEntries(['allowCod','codLimit','codOutstandingLimit','codShortfallCreditLimit',
+      'riskLevel','codEffectiveDate','codApprovalReason'].map(k=>[k,original[k]??null]));
+    await admin('customers/'+original.id+'/cod-settings',{expected,settings:{...expected,allowCod:false},reason:'验收停用后历史代收可查'});
+    await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+    await loc('#workspace-content').getByText('待结清采购款',{exact:true}).waitFor();
+    assert.doesNotMatch(await loc('#workspace-content').innerText(),/代收总金额|返款待确认|已用历史待返余额 \$0\.00/);
+    assert.equal(await loc('.distributor-order-scroll [data-order-detail="'+cod+'"]').count(),0);
+    await loc('#date-mode').selectOption('day');
+    await loc('#date-start').fill('2000-01-01');
+    await loc('#date-start').dispatchEvent('change');
+    await page.waitForFunction(()=>document.querySelector('.distributor-financial-overview strong')?.textContent==='0');
+    await page.getByRole('button',{name:'历史代收订单',exact:true}).click();
+    await detail(cod).waitFor();
+    assert.equal(await loc('#dist-order-type').inputValue(),'cod');
+    assert.equal(await loc('#date-mode').inputValue(),'all');
+    assert.equal(await detail(unpaid).count(),0);
+    await detail(cod).click();
+    assert((await loc('#drawer-title').innerText()).includes(cod));
+    console.log('PASS 未开通、已开通、停用后历史代收订单及日期筛选');
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

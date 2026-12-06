@@ -75,6 +75,9 @@ async function journey(origin,password,root){
   await funds(3300,0);
   await action(ops,rejected,'review_order',{approved:false,note:'重复驳回'},409);
   const [no]=(await intake(next)).orderNos;await funds(0,3300);
+  const buyerLines=(await b('state')).state.orders.filter(o=>o.orderNo===no);
+  assert.equal(buyerLines.length,2);
+  assert(buyerLines.every(o=>o.channelRetailTotal===39 && o.parentReceived===0));
   await action(b,rejected,'update_rejected',draft,409);await funds(0,3300);
   const holdId=async(no)=>(await view(a)).walletSales.find(s=>s.orderNo===no).holdId;
   const staleHold=await holdId(rejected);

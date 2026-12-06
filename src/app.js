@@ -2464,11 +2464,55 @@ function distributorGroups(filter = () => true) {
 function distributorHeader(title, desc, actions = "", showDates = true) {
   return pageToolbar({ eyebrow: "DISTRIBUTOR CENTER", title, desc, filters: showDates ? dateControls() : "", actions, cls: "distributor-toolbar" });
 }
+function distributorPurchaseMetrics(groups) {
+  const workflow = groups.filter(([o]) => !isVoidedOrder(o) && o.cancellationStatus !== "待运营审核");
+  const payableStates = ["待付款", "付款异常", "审核中"];
+  let confirmedCents = 0, outstandingCents = 0;
+  for (const lines of groups) {
+    const o = lines[0], review = orderReviewState(o);
+    if (isVoidedOrder(o) || o.fxPending || review === "审核驳回") continue;
+    const total = o.channelRetailTotal ?? orderCharges(lines).total;
+    if (review === "已确认") confirmedCents += Math.round(roundMoney(total) * 100);
+    if (o.cancellationStatus === "待运营审核") continue;
+    if (o.channelModel === "prepaid") {
+      outstandingCents += Math.round(roundMoney(Math.max(0, total - (o.parentReceived || 0))) * 100);
+    } else if (review === "已确认" && payableStates.includes(o.paymentStatus)) {
+      outstandingCents += Math.round(roundMoney(FinancialReporting.directRemaining(o, total)) * 100);
+    }
+  }
+  const paid = workflow.filter(([o]) => orderReviewState(o) === "已确认" && o.paymentStatus === "已付款");
+  const pendingShip = paid.filter(lines => {
+    const state = lines[0].fulfillmentStatus;
+    return state !== "已签收" && (isPartiallyShipped(lines) || ["待采购", "待锁库", "已锁库", "待发货"].includes(state));
+  });
+  const shipped = paid.filter(lines => lines[0].fulfillmentStatus === "已发货" && !isPartiallyShipped(lines));
+  return `<div class="metric-grid distributor-financial-overview">
+    ${metric("采购订单数", groups.length, "含已取消订单", "⇄")}
+    ${metric("已确认订单金额", money(confirmedCents / 100), "含商品、操作费和物流费，按未取消原单统计", "$")}
+    ${metric("待结清采购款", money(outstandingCents / 100), "按订单尚未确认收款的金额汇总", "$")}
+  </div><div class="metric-grid distributor-workflow-overview purchase-workflow">
+    ${metric("待审核订单", workflow.filter(([o]) => orderReviewState(o) === "待运营审核").length, "", "…")}
+    ${metric("待发货订单", pendingShip.length, "含部分发货订单", "⇢")}
+    ${metric("运输中", shipped.length, "整单已发出，等待签收", "→")}
+    ${metric("已签收", paid.filter(([o]) => o.fulfillmentStatus === "已签收").length, "", "✓")}
+  </div>`;
+}
 function distributorHome() {
-  const groups = distributorGroups(
-    (o) => !isVoidedOrder(o) && inPeriod(o.date),
-  ),
-    financial = FinancialReporting.totals(FinancialReporting.records({orders:groups.flat()})),
+  const p = distributorProfile(), recent = sortedDistributorOrders();
+  const groups = p.allowCod ? recent : recent.filter(([o]) => !o.cod);
+  const hasHistoricalCod = !p.allowCod && db.orders.some(o => o.distributor === p.name && o.cod);
+  const history = hasHistoricalCod ? '<button class="primary-button secondary-primary" data-history-cod-orders>历史代收订单</button>' : "";
+  const actions = history + '<button class="primary-button" data-page="2">＋ 导入新订单</button>';
+  const accountMetric = p.allowCod
+    ? `<span>未结算代收总额度</span><strong>${money(p.codOutstandingLimit)}</strong>`
+    : `<span>可购 SKU</span><strong>${distributorSkuCatalog().length}</strong>`;
+  return distributorHeader("我的业务中心", `${esc(p.company)} · ${periodLabel()}`, actions)
+    + `<div class="distributor-identity"><div><span>分销商编号</span><strong>${esc(p.id)}</strong></div><div><span>可经营品类</span><strong>${esc((p.visibleCategories || []).join(" / ") || "未授权采购")}</strong></div><div>${accountMetric}</div><div><span>账户状态</span>${status(p.status, "green")}</div></div>`
+    + (p.allowCod ? distributorCodMetrics(groups.filter(([o]) => !isVoidedOrder(o))) : distributorPurchaseMetrics(groups))
+    + panel("近期订单", p.allowCod ? "订单、付款、履约与代收结算分别跟踪" : "", distributorOrdersTable(groups.slice(0, 5), {purchaseOverview: !p.allowCod}));
+}
+function distributorCodMetrics(groups) {
+  const financial = FinancialReporting.totals(FinancialReporting.records({orders:groups.flat()})),
     confirmedGroups = groups.filter(g=>g[0].orderReviewStatus === "已确认" && !g.some(isVoidedOrder)),
     distributorCost = financial.distributorCost,
     creditDebt = outstandingCredit(distributorProfile().name, {includeShippingGuarantees:false}),
@@ -2493,7 +2537,7 @@ function distributorHome() {
           g[0].settlementStatus === "待返款",
       )
       .reduce((n, g) => n + Math.max(0, codCalc(g).refund), 0);
-  return `${distributorHeader("我的业务中心", `${distributorProfile().company} · ${periodLabel()}`, `<button class="primary-button" data-page="2">＋ 导入新订单</button>`)}<div class="distributor-identity"><div><span>分销商编号</span><strong>${distributorProfile().id}</strong></div><div><span>可经营品类</span><strong>${esc((distributorProfile().visibleCategories || []).join(" / ") || "未授权采购")}</strong></div><div><span>未结算代收总额度</span><strong>${distributorProfile().allowCod ? money(distributorProfile().codOutstandingLimit) : "未开通"}</strong></div><div><span>账户状态</span>${status(distributorProfile().status, "green")}</div></div><div class="metric-grid distributor-financial-overview">${collectionTotalMetric(confirmedGroups, financial.codCollected)}${metric("商品与物流成本", money(distributorCost), `商品采购 ${money(financial.paidProducts)} · 操作费 ${money(financial.paidOperation)} · 物流 ${money(financial.paidLogisticsCharge)} · 手续费 ${money(financial.fees)}`, "−")}${metric("订单数量", groups.length, "当前筛选周期", "⇄")}${metric("待支付采购款", money(payable), "提交付款凭证后由运营审核", "$")}${metric("付款审核中", review, "等待运营确认", "…", review ? "warn" : "up")}${metric("待结算代收款", money(refund), "运营付款审核通过后计入", "↩", refund ? "warn" : "up")}</div><div class="metric-grid distributor-workflow-overview">${metric("待冲抵负余额", money(creditDebt), "后续代收待返款自动冲抵", "−", creditDebt ? "warn" : "up")}${metric("待履约订单", shipping, "已付款、待采购或待发货", "⇢")}${metric("已发货", groups.filter((g) => ["已发货", "已签收"].includes(g[0].fulfillmentStatus)).length, "可查看物流跟踪号", "✓", "up")}${metric("可购 SKU", distributorSkuCatalog().length, "显示专属分销价格", "▤")}${metric("返款待确认", groups.filter((g) => g[0].settlementStatus === "运营已返款").length, "确认到账后交易完成", "!", "warn")}</div>${panel("近期订单", "订单、付款、履约与代收结算分别跟踪", distributorOrdersTable(sortedDistributorOrders().slice(0, 5)))}`;
+  return `<div class="metric-grid distributor-financial-overview">${collectionTotalMetric(confirmedGroups, financial.codCollected)}${metric("商品与物流成本", money(distributorCost), `商品采购 ${money(financial.paidProducts)} · 操作费 ${money(financial.paidOperation)} · 物流 ${money(financial.paidLogisticsCharge)} · 手续费 ${money(financial.fees)}`, "−")}${metric("订单数量", groups.length, "当前筛选周期", "⇄")}${metric("待支付采购款", money(payable), "提交付款凭证后由运营审核", "$")}${metric("付款审核中", review, "等待运营确认", "…", review ? "warn" : "up")}${metric("待结算代收款", money(refund), "运营付款审核通过后计入", "↩", refund ? "warn" : "up")}</div><div class="metric-grid distributor-workflow-overview">${metric("待冲抵负余额", money(creditDebt), "后续代收待返款自动冲抵", "−", creditDebt ? "warn" : "up")}${metric("待履约订单", shipping, "已付款、待采购或待发货", "⇢")}${metric("已发货", groups.filter((g) => ["已发货", "已签收"].includes(g[0].fulfillmentStatus)).length, "可查看物流跟踪号", "✓", "up")}${metric("可购 SKU", distributorSkuCatalog().length, "显示专属分销价格", "▤")}${metric("返款待确认", groups.filter((g) => g[0].settlementStatus === "运营已返款").length, "确认到账后交易完成", "!", "warn")}</div>`;
 }
 // Refresh grants on catalog navigation and before starting an order, without replacing an open draft.
 async function withCurrentDistributorCatalog(action){
@@ -2521,20 +2565,20 @@ function navigateWorkspacePage(page){
     return withCurrentDistributorCatalog(()=>renderRole('distributor',1));
   }
   renderRole(currentRole,page);
-  if(currentRole==='distributor' && db.channelTier===2 && [0,2,6].includes(page))
+  if(currentRole==='distributor' && (page===0 || (db.channelTier===2 && [2,6].includes(page))))
     return withCurrentDistributorCatalog(()=>renderRole('distributor',page));
 }
 document.addEventListener("visibilitychange",()=>{
   const page=currentPage;
-  const showsCatalog=page===1 || (db.channelTier===2 && [0,2,6].includes(page));
+  const showsCatalog=page===0 || page===1 || (db.channelTier===2 && [2,6].includes(page));
   if(document.visibilityState!=="visible" || currentRole!=="distributor" || !showsCatalog || !sessionUser ||
     syncing || pendingSync || syncTimer || saveConflict || byId("action-drawer").classList.contains("show"))return;
   catalogVisit++;
   if(catalogPending)return;
   const snapshot=()=>JSON.stringify([db.skus,distributorProfile(),db.categoryFees,db.channelCatalogCategories]);
-  const previous=snapshot();
+  const previous=page===0 ? null : snapshot();
   withCurrentDistributorCatalog(()=>{
-    if(previous===snapshot())return;
+    if(page!==0 && previous===snapshot())return;
     const active=document.activeElement;
     const selector=active?.id?"#"+CSS.escape(active.id):active?.dataset.profitQty?'[data-profit-qty="'+CSS.escape(active.dataset.profitQty)+'"]':null;
     const wasEditing=byId("workspace-content").contains(active) && active instanceof HTMLInputElement;
@@ -2971,13 +3015,13 @@ async function submitSingleOrder() {
     return;
   }
   toast(`订单 ${orderNo} 已保存并同步`);
-  showSubmittedDistributorOrder(orderNo);
+  openDistributorOrderSearch(orderNo);
 }
-function showSubmittedDistributorOrder(orderNo) {
+function openDistributorOrderSearch(orderNo, type = "all") {
   closeDrawer();
   applyPreset("all");
   distOrderFlow = "all";
-  distOrderType = "all";
+  distOrderType = type;
   distOrderSearch = orderNo;
   renderRole("distributor", 3);
 }
@@ -3114,14 +3158,16 @@ function distributorOffsetDetails(o, entries, heading) {
     <tbody>${offsets.map(r => `<tr><td>${r.sourceOrderNo ? statementOrderLink(r.sourceOrderNo, true) : "来源待核对"}</td><td>${money(r.amount)}</td><td>${esc(r.state)}</td></tr>`).join("")}</tbody>
     <tfoot><tr><th scope="row">明细合计</th><td>${money(totalCents / 100)}</td><td></td></tr></tfoot></table>${mismatch}</details>`;
 }
-function distributorDirectPaymentSummary(o, charges, {inline = false, statementEntries} = {}) {
+function distributorDirectPaymentSummary(o, charges, {inline = false, statementEntries, hideUnusedBalance = false} = {}) {
   if(o.channelModel==='prepaid'){
     const summary=`${o.channelRetailMethod==='balance'?'充值余额支付 · ':''}收款方 ${esc(o.channelPayee||'一级分销商')} · 一级已收 ${money(o.parentReceived||0)}`
       +(o.parentRefundDue?' · 待一级退款 '+money(o.parentRefundDue):'')+(o.parentRefunded?' · 已退 '+money(o.parentRefunded):'');
     return inline?summary:`<div class="formula-row">${summary}</div>`;
   }
   const debt = Number(o.creditDebt || 0);
-  const rows = [["已用历史待返余额", money(o.refundBalanceUsed || 0)]];
+  const rows = [];
+  if (!hideUnusedBalance || Number(o.refundBalanceUsed) > 0)
+    rows.push(["已用历史待返余额", money(o.refundBalanceUsed || 0)]);
   if (Number.isFinite(debt) && Math.round(debt * 100) !== 0)
     rows.push(["待冲抵负余额", money(debt)]);
   const due = isVoidedOrder(o) ? 0 : FinancialReporting.directRemaining(o, charges.total);
@@ -3134,13 +3180,13 @@ function distributorDirectPaymentSummary(o, charges, {inline = false, statementE
     return `<div class="${index === rows.length - 1 ? "formula-total" : "formula-row"}">${heading}</div>`;
   }).join("");
 }
-function distributorOrdersTable(groups) {
+function distributorOrdersTable(groups, {purchaseOverview = false} = {}) {
   return table(
     [
       "系统订单号",
       "分销商订单号",
       "订单日期",
-      "订单类型",
+      ...(purchaseOverview ? [] : ["订单类型"]),
       "收件人",
       "收件地址",
       "SKU 明细",
@@ -3160,7 +3206,7 @@ function distributorOrdersTable(groups) {
         charges = orderCharges(g),
         fees = o.fxPending ? "汇率待更新 · 美元金额待核算" :
           (review === "已确认" || o.channelModel==='prepaid')
-            ? `<strong>操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong><small>${o.expedited ? "加急物流 · " : ""}${o.cod ? codSettlementText(o,codCalc(g)) : distributorDirectPaymentSummary(o, charges, {inline:true})}</small>`
+            ? `<strong>操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong><small>${o.expedited ? "加急物流 · " : ""}${o.cod ? codSettlementText(o,codCalc(g)) : distributorDirectPaymentSummary(o, charges, {inline:true, hideUnusedBalance:purchaseOverview})}</small>`
             : `<strong>默认操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong><small>待运营审核，可按单修改</small>`,
         address = `${esc(o.address1 || "—")} ${esc(o.address2 || "")}<small>${esc(o.city || "")}, ${esc(o.state || "")} ${esc(o.postalCode || "")} ${esc(o.country || "")}</small>`,
         action =
@@ -3176,7 +3222,7 @@ function distributorOrdersTable(groups) {
         o.orderNo,
         o.referenceNo || "—",
         orderDateCell(o),
-        o.cod ? status("代收", "blue") : status("非代收", "green"),
+        ...(purchaseOverview ? [] : [o.cod ? status("代收", "blue") : status("非代收", "green")]),
         o.recipientName || "—",
         address,
         items,
@@ -3196,7 +3242,7 @@ function distributorOrderResults() {
     groups = filteredDistributorOrders(all);
   return panel(
     "订单列表",
-    `显示 ${groups.length} / ${all.length} 条订单记录 · 已取消记录仅供查询，不计入统计 · 按订单日期从新到旧`,
+    `显示 ${groups.length} / ${all.length} 条订单记录 · 按订单日期从新到旧`,
     `${orderStatusLegend()}${groups.length ? distributorOrdersTable(groups) : `<div class="order-filter-empty">当前条件下没有订单。请调整筛选条件或清除筛选。</div>`}`,
   );
 }
@@ -6623,6 +6669,8 @@ byId("workspace-content").addEventListener("click", (e) => {
   }
   if (currentRole === "operations" && b.hasAttribute("data-view-collection-rates"))
     return openCollectionRates();
+  if (currentRole === "distributor" && b.hasAttribute("data-history-cod-orders"))
+    return openDistributorOrderSearch("", "cod");
   if (b.dataset.page !== undefined)
     return navigateWorkspacePage(+b.dataset.page);
   if (b.dataset.viewPaymentProofs) return openOrderPaymentProofs(b.dataset.viewPaymentProofs);
@@ -7789,7 +7837,7 @@ document.addEventListener("click", e => {
   }
   if (e.target.closest("[data-continue-trial]")) closeDrawer();
   const view = e.target.closest("[data-view-trial-order]");
-  if (view) showSubmittedDistributorOrder(view.dataset.viewTrialOrder);
+  if (view) openDistributorOrderSearch(view.dataset.viewTrialOrder);
 });
 
 function skuAttributeInputs(prefix,s={}){

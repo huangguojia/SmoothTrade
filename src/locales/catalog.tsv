@@ -66,6 +66,17 @@ Sites 后端与 Cloudflare D1 持久化；关键业务变更由服务端校验�
 权限矩阵	Permission matrix	Matriz de permisos
 审计日志	Audit log	Registro de auditoría
 我的业务中心	My business overview	Resumen de mi negocio
+采购订单数	Purchase orders	Pedidos de compra
+含已取消订单	Includes canceled orders	Incluye pedidos cancelados
+已确认订单金额	Confirmed order value	Importe de pedidos confirmados
+含商品、操作费和物流费，按未取消原单统计	Original value of uncanceled orders, including goods, handling and shipping	Importe original de los pedidos sin cancelar, incluidos productos, gestión y envío
+待结清采购款	Outstanding order payments	Pagos de compra pendientes
+按订单尚未确认收款的金额汇总	Amounts still awaiting receipt confirmation	Importes pendientes de confirmación de cobro
+待审核订单	Orders awaiting review	Pedidos pendientes de revisión
+待发货订单	Orders awaiting shipment	Pedidos pendientes de envío
+含部分发货订单	Includes partially shipped orders	Incluye pedidos parcialmente enviados
+整单已发出，等待签收	Fully shipped, awaiting delivery	Enviados por completo, pendientes de entrega
+历史代收订单	Past COD orders	Historial de pedidos contra reembolso
 运营数据中心	Operations overview	Resumen de operaciones
 财务控制中心	Finance overview	Resumen financiero
 全局治理中心	Administration overview	Resumen de administración
