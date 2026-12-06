@@ -1486,6 +1486,24 @@ body.supplier-portal-mode .supplier-overview-metric strong .supplier-metric-amou
 #portal-original .earnings-traced-row td {background:var(--brand-tint);color:var(--ink)}
 #portal-original .earnings-traced-row td:first-child {box-shadow:inset 3px 0 0 var(--brand-strong)}
 .earnings-workspace [data-earnings-history] .scroll {max-width:100%;overflow:auto}
+.channel-catalog-scope {
+  flex:0 0 auto; min-width:0; padding:12px 14px; border:1px solid var(--line);
+  border-radius:var(--radius); background:var(--surface,#fff);
+}
+.channel-catalog-scope h3 {margin:0 0 8px; font-size:var(--fs-3)}
+.channel-catalog-scope p {margin:0; color:var(--muted)}
+.channel-catalog-categories {
+  display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));
+  gap:8px; max-height:24vh; overflow:auto;
+}
+.channel-catalog-categories > * {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:start; gap:4px 8px;
+  padding:8px 10px; border:1px solid var(--line); border-radius:var(--radius-sm);
+  background:white; color:var(--ink); text-align:start; font:inherit; overflow-wrap:anywhere;
+}
+.channel-catalog-categories > button:hover,
+.channel-catalog-categories > button[aria-pressed="true"] {border-color:var(--brand-strong); background:var(--brand-tint)}
+.channel-catalog-categories small {grid-column:1/-1; line-height:1.45; color:var(--muted)}
 [data-earnings-action-drawer] .channel-form {display:grid;gap:12px;margin:12px 0}
 [data-earnings-action-drawer] :is(input,label) {width:100%;box-sizing:border-box}
 @media(max-width:1050px) {

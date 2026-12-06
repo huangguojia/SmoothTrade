@@ -1205,16 +1205,50 @@ async function catalogSkuOwners(env,products,scopes) {
     JOIN supplier_accounts a ON ${permittedSkuOwnerSql}`).bind(...guard.args).all()).results;
   return new Map(rows.map(p=>[p.sku,p]));
 }
+// Keep the child's grants visible even before the parent has a matching catalog or a price.
+// Only the final purchasable SKU list exposes product details to the child.
+async function childCatalogOwners(env,state,view,child,parent) {
+  const categories=new Set(view.categories);
+  const products=state.skus.filter(p=>categories.has(p.category));
+  const owners=await catalogSkuOwners(env,products,[child.supplierScope || []]);
+  const quoted=new Set(view.skus.map(p=>p.sku));
+  const summary=new Map(view.categories.map(category=>[category,{category,purchasableCount:0,pendingPriceCount:0}]));
+  const childSupply=new Set();
+  const sharedOwners=new Map();
+  for(const {sku,category,allowed} of skuOwnerRequirements(products,buyerSupplierScopes(state,child))){
+    const owner=owners.get(sku),row=summary.get(category);
+    if(!owner)continue;
+    childSupply.add(category);
+    if(parent?.status!=='正常' || !parent.visibleCategories?.includes(category) || (allowed && !allowed.includes(owner.supplierId)))continue;
+    if(quoted.has(sku)){
+      sharedOwners.set(sku,owner);
+      row.purchasableCount++;
+    }else row.pendingPriceCount++;
+  }
+  view.channelCatalogCategories=Array.from(summary.values(),row=>{
+    let status='no_supply';
+    if(parent?.status!=='正常')status='parent_inactive';
+    else if(row.purchasableCount)status='available';
+    else if(row.pendingPriceCount)status='pending_price';
+    else if(!parent.visibleCategories?.includes(row.category) || childSupply.has(row.category))status='parent_scope';
+    return {...row,status};
+  });
+  return sharedOwners;
+}
 async function buyerCatalogState(env,state,u) {
   const view=publicState(state,u);
+  if(u.role!=='distributor')return view;
+  const customer=view.customers[0];
+  let owners;
   if(view.channelTier===2){
     view.prepaidIntake=await channelPrepaidActive(env);
     const parentId=channelLink(state,u.distributorId).parentId;
-    view.channelPayee=channelCustomer(state,parentId)?.name;
+    const parent=channelCustomer(state,parentId);
+    view.channelPayee=parent?.name;
     view.childAvailable=childWallet(state,parentId,u.distributorId).available;
-  }
-  if(u.role!=='distributor'||!view.skus.length)return view;
-  const owners=await catalogSkuOwners(env,view.skus,buyerSupplierScopes(state,view.customers[0])),inventory=new Map();
+    owners=await childCatalogOwners(env,state,view,customer,parent);
+  }else owners=await catalogSkuOwners(env,view.skus,buyerSupplierScopes(state,customer));
+  const inventory=new Map();
   view.skus=view.skus.filter(p=>owners.has(p.sku)).map(p=>{
     const {supplierId,inventoryMode}=owners.get(p.sku);
     return {...p,inventoryMode,availableQty:supplierAvailableQuantity(state,inventory,p.sku,supplierId,inventoryMode)};
@@ -4886,8 +4920,9 @@ async function api(req, env, url, ctx) {
       ORDER BY a.name,a.username`).bind(JSON.stringify(categories)).all()).results;
     const byCategory=new Map(categories.map(category=>[category,[]]));
     for(const {category,...supplier} of options)byCategory.get(category).push(supplier);
+    const link=id && channelLink(state,id);
     return json({categories:categories.map(category=>({category,suppliers:byCategory.get(category)})),
-      grant:customerPurchaseGrant(customer || {})});
+      grant:customerPurchaseGrant(customer || {}),channelParentName:link?channelCustomer(state,link.parentId)?.name ?? null:null});
   }
   if(/^\/api\/customers\/[^/]+\/purchase-scope$/.test(url.pathname) && req.method==='POST'){
     if(u.role!=='admin')return json({error:'仅管理员可配置分销商采购授权'},403);

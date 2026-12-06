@@ -2484,7 +2484,7 @@ function distributorHome() {
           g[0].settlementStatus === "待返款",
       )
       .reduce((n, g) => n + Math.max(0, codCalc(g).refund), 0);
-  return `${distributorHeader("我的业务中心", `${distributorProfile().company} · ${periodLabel()}`, `<button class="primary-button" data-page="2">＋ 导入新订单</button>`)}<div class="distributor-identity"><div><span>分销商编号</span><strong>${distributorProfile().id}</strong></div><div><span>可经营品类</span><strong>${(distributorProfile().visibleCategories || []).join(" / ")}</strong></div><div><span>未结算代收总额度</span><strong>${distributorProfile().allowCod ? money(distributorProfile().codOutstandingLimit) : "未开通"}</strong></div><div><span>账户状态</span>${status(distributorProfile().status, "green")}</div></div><div class="metric-grid distributor-financial-overview">${collectionTotalMetric(confirmedGroups, financial.codCollected)}${metric("商品与物流成本", money(distributorCost), `商品采购 ${money(financial.paidProducts)} · 操作费 ${money(financial.paidOperation)} · 物流 ${money(financial.paidLogisticsCharge)} · 手续费 ${money(financial.fees)}`, "−")}${metric("订单数量", groups.length, "当前筛选周期", "⇄")}${metric("待支付采购款", money(payable), "提交付款凭证后由运营审核", "$")}${metric("付款审核中", review, "等待运营确认", "…", review ? "warn" : "up")}${metric("待结算代收款", money(refund), "运营付款审核通过后计入", "↩", refund ? "warn" : "up")}</div><div class="metric-grid distributor-workflow-overview">${metric("待冲抵负余额", money(creditDebt), "后续代收待返款自动冲抵", "−", creditDebt ? "warn" : "up")}${metric("待履约订单", shipping, "已付款、待采购或待发货", "⇢")}${metric("已发货", groups.filter((g) => ["已发货", "已签收"].includes(g[0].fulfillmentStatus)).length, "可查看物流跟踪号", "✓", "up")}${metric("可购 SKU", db.skus.filter((s) => (distributorProfile().visibleCategories || []).includes(s.category)).length, "显示专属分销价格", "▤")}${metric("返款待确认", groups.filter((g) => g[0].settlementStatus === "运营已返款").length, "确认到账后交易完成", "!", "warn")}</div>${panel("近期订单", "订单、付款、履约与代收结算分别跟踪", distributorOrdersTable(sortedDistributorOrders().slice(0, 5)))}`;
+  return `${distributorHeader("我的业务中心", `${distributorProfile().company} · ${periodLabel()}`, `<button class="primary-button" data-page="2">＋ 导入新订单</button>`)}<div class="distributor-identity"><div><span>分销商编号</span><strong>${distributorProfile().id}</strong></div><div><span>可经营品类</span><strong>${esc((distributorProfile().visibleCategories || []).join(" / ") || "未授权采购")}</strong></div><div><span>未结算代收总额度</span><strong>${distributorProfile().allowCod ? money(distributorProfile().codOutstandingLimit) : "未开通"}</strong></div><div><span>账户状态</span>${status(distributorProfile().status, "green")}</div></div><div class="metric-grid distributor-financial-overview">${collectionTotalMetric(confirmedGroups, financial.codCollected)}${metric("商品与物流成本", money(distributorCost), `商品采购 ${money(financial.paidProducts)} · 操作费 ${money(financial.paidOperation)} · 物流 ${money(financial.paidLogisticsCharge)} · 手续费 ${money(financial.fees)}`, "−")}${metric("订单数量", groups.length, "当前筛选周期", "⇄")}${metric("待支付采购款", money(payable), "提交付款凭证后由运营审核", "$")}${metric("付款审核中", review, "等待运营确认", "…", review ? "warn" : "up")}${metric("待结算代收款", money(refund), "运营付款审核通过后计入", "↩", refund ? "warn" : "up")}</div><div class="metric-grid distributor-workflow-overview">${metric("待冲抵负余额", money(creditDebt), "后续代收待返款自动冲抵", "−", creditDebt ? "warn" : "up")}${metric("待履约订单", shipping, "已付款、待采购或待发货", "⇢")}${metric("已发货", groups.filter((g) => ["已发货", "已签收"].includes(g[0].fulfillmentStatus)).length, "可查看物流跟踪号", "✓", "up")}${metric("可购 SKU", distributorSkuCatalog().length, "显示专属分销价格", "▤")}${metric("返款待确认", groups.filter((g) => g[0].settlementStatus === "运营已返款").length, "确认到账后交易完成", "!", "warn")}</div>${panel("近期订单", "订单、付款、履约与代收结算分别跟踪", distributorOrdersTable(sortedDistributorOrders().slice(0, 5)))}`;
 }
 // Refresh grants on catalog navigation and before starting an order, without replacing an open draft.
 async function withCurrentDistributorCatalog(action){
@@ -2512,13 +2512,17 @@ function navigateWorkspacePage(page){
     return withCurrentDistributorCatalog(()=>renderRole('distributor',1));
   }
   renderRole(currentRole,page);
+  if(currentRole==='distributor' && db.channelTier===2 && [0,2,6].includes(page))
+    return withCurrentDistributorCatalog(()=>renderRole('distributor',page));
 }
 document.addEventListener("visibilitychange",()=>{
-  if(document.visibilityState!=="visible" || currentRole!=="distributor" || currentPage!==1 || !sessionUser ||
+  const page=currentPage;
+  const showsCatalog=page===1 || (db.channelTier===2 && [0,2,6].includes(page));
+  if(document.visibilityState!=="visible" || currentRole!=="distributor" || !showsCatalog || !sessionUser ||
     syncing || pendingSync || syncTimer || saveConflict || byId("action-drawer").classList.contains("show"))return;
   catalogVisit++;
   if(catalogPending)return;
-  const snapshot=()=>JSON.stringify([db.skus,distributorProfile(),db.categoryFees]);
+  const snapshot=()=>JSON.stringify([db.skus,distributorProfile(),db.categoryFees,db.channelCatalogCategories]);
   const previous=snapshot();
   withCurrentDistributorCatalog(()=>{
     if(previous===snapshot())return;
@@ -2526,7 +2530,7 @@ document.addEventListener("visibilitychange",()=>{
     const selector=active?.id?"#"+CSS.escape(active.id):active?.dataset.profitQty?'[data-profit-qty="'+CSS.escape(active.dataset.profitQty)+'"]':null;
     const wasEditing=byId("workspace-content").contains(active) && active instanceof HTMLInputElement;
     const selection=wasEditing?active.selectionStart:null;
-    renderRole("distributor",1);
+    renderRole("distributor",page);
     const restored=wasEditing && selector && document.querySelector(selector);
     if(restored){
       restored.value=active.value;
@@ -2563,6 +2567,28 @@ function distributorSupplyLabel(s,available) {
   if (available <= 0) return "供应商库存为 0，可下单";
   return available <= s.lowStock ? "库存紧张" : "可下单";
 }
+const childPurchaseStates = {
+  parent_scope: ["上级采购范围未覆盖", "请联系管理员核对你和一级分销商在该品类的供应商采购授权。"],
+  no_supply: ["授权范围内无可供商品", "请联系管理员核对该品类的供货范围和商品。"],
+  pending_price: ["待一级报价", "请联系一级分销商在「管理下级」为你设置品类或 SKU 价格。"],
+  available: ["可采购", ""],
+  parent_inactive: ["上级账号未启用", "请联系管理员核对一级分销商账号状态。"],
+};
+function childCatalogScope(interactive = false) {
+  if (!Array.isArray(db.channelCatalogCategories)) return "";
+  const cards = db.channelCatalogCategories.map(row => {
+    const [label, hint] = childPurchaseStates[row.status];
+    const content = `<strong data-i18n-raw>${esc(row.category)}</strong>${status(label,row.status==="available"?"green":"amber")}
+      <small><span>可购 SKU</span> ${row.purchasableCount}${row.pendingPriceCount ? ` · <span>待报价 SKU</span> ${row.pendingPriceCount}` : ""}</small>
+      ${hint ? `<small>${hint}</small>` : ""}`;
+    return interactive
+      ? `<button type="button" data-channel-category="${esc(row.category)}" aria-pressed="${row.category===currentDistCategory}">${content}</button>`
+      : `<div data-channel-category="${esc(row.category)}">${content}</div>`;
+  }).join("");
+  return `<section class="channel-catalog-scope" data-channel-catalog-scope><h3>我的授权品类</h3>${cards
+    ? `<div class="channel-catalog-categories">${cards}</div>`
+    : `<p>请联系管理员配置采购授权。</p>`}</section>`;
+}
 function distributorProductResults() {
   const p = distributorProfile(),
     inv = inventory(),
@@ -2586,7 +2612,11 @@ function distributorProductResults() {
     const hasProducts=distributorSkuCatalog().some(s=>currentDistCategory==="ALL" || s.category===currentDistCategory);
     if(hasProducts)empty=emptyState("没有匹配的商品","请调整 SKU 搜索或商品分类。");
     else if(!p.visibleCategories.length)empty=emptyState("可采购品类为 0","请联系管理员配置采购授权。");
-    else empty=emptyState("授权范围内可采购 SKU 为 0","请联系管理员核对该品类的供货范围和商品。");
+    else if(Array.isArray(db.channelCatalogCategories)){
+      const scope=db.channelCatalogCategories.filter(row=>currentDistCategory==="ALL" || row.category===currentDistCategory);
+      const hint=scope.length===1 ? childPurchaseStates[scope[0].status][1] : "请查看各授权品类的采购状态。";
+      empty=emptyState("授权范围内可采购 SKU 为 0",hint);
+    }else empty=emptyState("授权范围内可采购 SKU 为 0","请联系管理员核对该品类的供货范围和商品。");
   }
   return `<div class="product-profit-layout"><section class="panel product-catalog-panel"><div class="panel-head"><div><span class="eyebrow">PRODUCT CATALOG</span><h3>可采购商品</h3><p>显示 ${rows.length} 个 SKU · 按 SKU 编码升序</p></div><div class="panel-actions">${tableRefreshButton}</div></div>${table(["SKU", "产品名称", "品类", "我的分销价", "供货状态", "操作"], rows.map((r) => [r[0], r[1], r[2], r[4], r[5], r[6]]), "product-catalog-scroll distributor-action-scroll",empty)}</section>${distributorProfitCalculator()}</div>`;
 }
@@ -2626,7 +2656,7 @@ function distributorProducts() {
   const labels=distributorProductClassifications();
   if(!labels.includes(distProductClass))distProductClass='';
   const actions = `<label class="sku-price-filter">筛选 SKU<input id="dist-product-search" type="search" value="${esc(distProductSearch)}" placeholder="输入 SKU 或产品名称"></label><label class="category-price-filter">商品品类<select id="dist-category-filter">${categories.map((c) => `<option value="${esc(c)}" ${c === currentDistCategory ? "selected" : ""}>${c === "ALL" ? "全部授权品类" : esc(c)} · ${c==="ALL"?catalog.length:counts.get(c)||0} SKU</option>`).join("")}</select></label><label class="classification-price-filter">商品分类<select id="dist-class-filter" ${labels.length?'':'disabled'}><option value="">${labels.length?'全部分类':''}</option>${labels.map(c=>`<option value="${esc(c)}" ${c===distProductClass?'selected':''}>${esc(c)}</option>`).join('')}</select></label><button class="action-button secondary" data-clear-product-filters="1" ${distProductSearch||distProductClass||currentDistCategory!=='ALL'?'':'disabled'}>重置</button><button class="action-button secondary" data-export-price-list="1">⇩ 下载筛选结果</button>`;
-  return `${distributorHeader("商品与专属价格", "按 SKU、品类或分类筛选，点击“试算”计算利润。", actions, false)}<div id="dist-product-results">${distributorProductResults()}</div>`;
+  return `${distributorHeader("商品与专属价格", "按 SKU、品类或分类筛选，点击“试算”计算利润。", actions, false)}${childCatalogScope(true)}<div id="dist-product-results">${distributorProductResults()}</div>`;
 }
 function exportDistributorPriceList() {
   const p = distributorProfile(),
@@ -2666,7 +2696,7 @@ function exportDistributorPriceList() {
   toast(`已下载当前筛选结果，共 ${rows.length - 1} 个 SKU`);
 }
 function distributorImportPage() {
-  return `${distributorHeader("创建与导入订单", "可以手动提交一个订单，也可以使用统一表格模板批量导入。", `<button class="primary-button secondary-primary" data-history-open="1">历史试算与报价</button><button class="primary-button" data-single-order="1">＋ 手动创建订单</button><button class="primary-button secondary-primary" data-import="distorder">⇧ 批量导入</button><input class="file-input" id="file-distorder" type="file" accept=".xlsx,.xls,.csv" data-file="distorder">`)}<div class="creation-choice"><button data-page="1"><span>↗</span><div><strong>从商品试算创建</strong><p>选择商品并试算后，直接带入 SKU 和数量。</p></div></button><button data-single-order="1"><span>＋</span><div><strong>手动创建单个订单</strong><p>在线填写收件人、地址和多个 SKU，无需准备表格。</p></div></button><button data-import="distorder"><span>⇧</span><div><strong>批量导入订单</strong><p>一行一个订单，SKU1 / 数量1、SKU2 / 数量2 依次填写。</p></div></button></div><div class="import-steps"><article><span>1</span><strong>下载统一模板</strong><p>一行一个订单；代收与方式可用表格下拉选择。</p><button data-template="distorder">下载 Excel 订单模板</button></article><article><span>2</span><strong>填写订单</strong><p>分销商列留空（运营导入时填写）；填写 SKU1 / 数量1 等，代收方式从下拉选择。</p></article><article><span>3</span><strong>系统校验</strong><p>自动检查 SKU、地址、重复行、账号价格和代收额度。</p></article><article><span>4</span><strong>生成订单号</strong><p>提交成功后自动生成永久唯一的系统订单号。</p></article></div>${panel("订单规则", "手动创建和批量导入采用相同的价格与权限规则。", `<div class="rule-grid"><div><strong>主单信息</strong><span>分销商订单号、日期、收件人及完整地址</span></div><div><strong>SKU 明细</strong><span>单个订单可添加多个 SKU，每个 SKU 设置不同数量</span></div><div><strong>价格与费用</strong><span>分销价格由系统读取；操作费和物流费由运营确认</span></div><div><strong>代收订单</strong><span>代收金额不得超过账号额度，手续费按规则自动计算</span></div></div>`)}`;
+  return `${distributorHeader("创建与导入订单", "可以手动提交一个订单，也可以使用统一表格模板批量导入。", `<button class="primary-button secondary-primary" data-history-open="1">历史试算与报价</button><button class="primary-button" data-single-order="1">＋ 手动创建订单</button><button class="primary-button secondary-primary" data-import="distorder">⇧ 批量导入</button><input class="file-input" id="file-distorder" type="file" accept=".xlsx,.xls,.csv" data-file="distorder">`)}${childCatalogScope()}<div class="creation-choice"><button data-page="1"><span>↗</span><div><strong>从商品试算创建</strong><p>选择商品并试算后，直接带入 SKU 和数量。</p></div></button><button data-single-order="1"><span>＋</span><div><strong>手动创建单个订单</strong><p>在线填写收件人、地址和多个 SKU，无需准备表格。</p></div></button><button data-import="distorder"><span>⇧</span><div><strong>批量导入订单</strong><p>一行一个订单，SKU1 / 数量1、SKU2 / 数量2 依次填写。</p></div></button></div><div class="import-steps"><article><span>1</span><strong>下载统一模板</strong><p>一行一个订单；代收与方式可用表格下拉选择。</p><button data-template="distorder">下载 Excel 订单模板</button></article><article><span>2</span><strong>填写订单</strong><p>分销商列留空（运营导入时填写）；填写 SKU1 / 数量1 等，代收方式从下拉选择。</p></article><article><span>3</span><strong>系统校验</strong><p>自动检查 SKU、地址、重复行、账号价格和代收额度。</p></article><article><span>4</span><strong>生成订单号</strong><p>提交成功后自动生成永久唯一的系统订单号。</p></article></div>${panel("订单规则", "手动创建和批量导入采用相同的价格与权限规则。", `<div class="rule-grid"><div><strong>主单信息</strong><span>分销商订单号、日期、收件人及完整地址</span></div><div><strong>SKU 明细</strong><span>单个订单可添加多个 SKU，每个 SKU 设置不同数量</span></div><div><strong>价格与费用</strong><span>分销价格由系统读取；操作费和物流费由运营确认</span></div><div><strong>代收订单</strong><span>代收金额不得超过账号额度，手续费按规则自动计算</span></div></div>`)}`;
 }
 let singleOrderLineSequence = 0;
 let singleOrderContext = null;
@@ -2703,6 +2733,8 @@ function singleOrderItemRow() {
   return `<div class="single-order-item" data-order-line="${index}"><div class="single-line-head"><span>商品 ${index}</span><button type="button" class="remove-line" data-remove-order-line="${index}" title="删除该商品">删除</button></div><label class="single-category-field"><span>① 选择品类</span><select class="single-category">${categories.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("")}</select></label><label class="single-sku-field"><span>② 搜索并选择 SKU</span><div class="single-sku-search"><i>⌕</i><input class="single-sku" placeholder="输入 SKU 编码或产品名称" autocomplete="off"><button type="button" class="clear-single-sku" title="清空">×</button></div><div class="single-sku-results">${singleSkuResults(category)}</div><div class="single-sku-selected">尚未选择商品</div></label><label class="single-qty-field"><span>③ 数量</span><input class="single-qty" type="number" min="1" step="1" value="1"></label></div>`;
 }
 function openSingleOrder(fromTrial = false, history = null) {
+  if(Array.isArray(db.channelCatalogCategories) && !distributorSkuCatalog().length)
+    return showDrawer("CREATE ORDER","手动创建单个订单",`<p class="drawer-help">授权范围内可采购 SKU 为 0</p>${childCatalogScope()}`);
   const items = history ? history.payload.items.map(x=>[x.sku,x.qty]) : fromTrial ? Object.entries(profitTrial.items) : [];
   if (fromTrial && !items.length) return toast("请先加入试算商品");
   const missing = items.find(([sku]) => !distributorSkuCatalog().some(s => s.sku === sku));
@@ -5569,7 +5601,7 @@ function openCustomerGrant(id) {
 async function loadCustomerGrant(button,id) {
   const host=byId('customer-supplier-scope');
   try {
-    const {categories,grant}=await supplierRequest('customers/purchase-options?customerId='+encodeURIComponent(id));
+    const {categories,grant,channelParentName}=await supplierRequest('customers/purchase-options?customerId='+encodeURIComponent(id));
     if (!host.isConnected) return;
     const rows = categories.map(({category,suppliers})=>{
       const selected=grant.supplierScope.find(r=>r.category===category)?.supplierIds || [];
@@ -5587,7 +5619,9 @@ async function loadCustomerGrant(button,id) {
           ${missing.map(id=>`<label class="check-row"><input type="checkbox" checked value="${esc(id)}"><span>原供货资格失效 · ${esc(id)}</span></label>`).join('')}</fieldset>`:'<small>此品类暂无启用的供应商</small>'}
       </div>`;
     });
-    host.innerHTML='<h4>品类与供应商授权</h4><p class="drawer-help">选择「全部供应商」会包含此品类以后新增的供应商。</p>'+
+    const channelHelp=channelParentName
+      ? `<p class="drawer-help"><span>所属一级分销商</span> · <strong data-i18n-raw>${esc(channelParentName)}</strong><br><span>保存后，二级可查看授权品类。双方采购范围内的商品由一级报价后可下单。</span></p>` : '';
+    host.innerHTML='<h4>品类与供应商授权</h4><p class="drawer-help">选择「全部供应商」会包含此品类以后新增的供应商。</p>'+channelHelp+
       (rows.join('') || '<p>暂无可授权品类。账号创建后暂时无法采购商品。</p>');
     host.addEventListener('change',event=>{
       if(!event.target.matches('[data-grant-mode]'))return;
@@ -6787,6 +6821,14 @@ byId("workspace-content").addEventListener("input", (e) => {
   if (results) results.innerHTML = distributorProductResults();
 });
 byId("workspace-content").addEventListener("click", (e) => {
+  const category=e.target.closest('button[data-channel-category]');
+  if(category){
+    currentDistCategory=category.dataset.channelCategory;
+    distProductClass="";
+    renderRole("distributor",1);
+    byId("dist-category-filter").focus({preventScroll:true});
+    return;
+  }
   if(e.target.closest('[data-clear-product-filters]')){
     distProductSearch='';distProductClass='';currentDistCategory='ALL';renderRole('distributor',1);return;
   }

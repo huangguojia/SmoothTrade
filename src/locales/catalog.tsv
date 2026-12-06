@@ -2093,3 +2093,16 @@ B 净支付	B net payment	Pago neto de B
 请先完成当前数据同步	Wait for the current changes to finish syncing.	Espera a que finalice la sincronización en curso.
 当前登录账号已切换，请重新登录。	The active account has changed. Please sign in again.	La cuenta activa ha cambiado. Vuelve a iniciar sesión.
 正在读取可采购商品…	Loading products available for purchase…	Cargando los productos disponibles para comprar…
+可采购	Available to order	Disponible para comprar
+上级采购范围未覆盖	Outside your parent distributor’s purchasing scope	Fuera del ámbito de compra del distribuidor superior
+请联系管理员核对你和一级分销商在该品类的供应商采购授权。	Ask your administrator to check which suppliers you and your parent may buy from in this category.	Pide al administrador que compruebe los proveedores autorizados para ti y tu distribuidor superior en esta categoría.
+授权范围内无可供商品	No products from authorized suppliers	Sin productos de los proveedores autorizados
+待一级报价	Awaiting pricing from your parent distributor	Pendiente de precio del distribuidor superior
+请联系一级分销商在「管理下级」为你设置品类或 SKU 价格。	Ask your parent distributor to set your category or SKU price in Manage users.	Pide al distribuidor superior que configure tu precio por categoría o SKU en Gestionar usuarios.
+上级账号未启用	Parent account inactive	Cuenta superior inactiva
+请联系管理员核对一级分销商账号状态。	Ask your administrator to check the parent distributor’s account status.	Pide al administrador que compruebe el estado de la cuenta del distribuidor superior.
+待报价 SKU	SKUs awaiting a price	SKU pendientes de precio
+我的授权品类	My authorized categories	Mis categorías autorizadas
+请查看各授权品类的采购状态。	Check the purchasing status for each authorized category.	Consulta el estado de compra de cada categoría autorizada.
+所属一级分销商	Parent distributor	Distribuidor superior
+保存后，二级可查看授权品类。双方采购范围内的商品由一级报价后可下单。	After saving, the child can see the authorized categories. Products within both accounts’ purchasing scope can be ordered once the parent sets a price.	Una vez guardados los cambios, el distribuidor de segundo nivel verá las categorías autorizadas. Podrá pedir productos autorizados para ambas cuentas cuando el distribuidor superior fije su precio.

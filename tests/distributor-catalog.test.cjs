@@ -60,6 +60,29 @@ assert.equal(browser.effectivePrice('甲',externalProduct.sku),17);
 assert.equal(browser.distributorSupplyLabel(externalProduct,0),'外部系统管理库存，可下单');
 assert.equal(browser.distributorSupplyLabel({lowStock:2},0),'供应商库存为 0，可下单');
 
+const catalogUi = vm.createContext({db:{}, currentDistCategory:'Peptides', distributorSkuCatalog:()=>[],
+  showDrawer:(_eyebrow,_title,html)=>html});
+vm.runInContext(app.slice(app.indexOf('const esc ='),app.indexOf('const proofActions =')) +
+  app.slice(app.indexOf('const status ='),app.indexOf('const metric =')) +
+  block('distributorSupplyLabel','distributorProductResults') + block('openSingleOrder','renumberSingleOrderLines'),catalogUi);
+assert.equal(catalogUi.childCatalogScope(true),'');
+catalogUi.db.channelCatalogCategories=[
+  {category:'Peptides',status:'pending_price',purchasableCount:0,pendingPriceCount:3},
+  {category:'甲 & 乙',status:'parent_scope',purchasableCount:0,pendingPriceCount:0},
+];
+const scopeHtml=catalogUi.childCatalogScope(true);
+assert.match(scopeHtml,/data-channel-category="Peptides" aria-pressed="true"/);
+assert.match(scopeHtml,/待一级报价/);
+assert.match(scopeHtml,/待报价 SKU<\/span> 3/);
+assert.match(scopeHtml,/data-channel-category="甲 &amp; 乙"/);
+assert.match(scopeHtml,/上级采购范围未覆盖/);
+const blockedForm=catalogUi.openSingleOrder();
+assert.match(blockedForm,/Peptides/);
+assert.match(blockedForm,/管理下级/);
+assert.doesNotMatch(blockedForm,/<button|data-submit-single-order/);
+catalogUi.db.channelCatalogCategories=[];
+assert.match(catalogUi.openSingleOrder(),/请联系管理员配置采购授权/);
+
 vm.runInContext(block('orderFulfillmentRoute','logisticsBadge') + block('orderReviewState','openOrderReview') +
   block('operationsOrderNextStep','sortedOperationsOrders') + block('distributorOrderNextStep','distributorOrderDate'), browser);
 const ready = {orderReviewStatus:'已确认', paymentStatus:'已付款', fulfillmentStatus:'已锁库'};
