@@ -296,15 +296,52 @@ async function run(origin, password) {
     const original=(await site.buyer('state')).state.customers[0];
     const expected=Object.fromEntries(['allowCod','codLimit','codOutstandingLimit','codShortfallCreditLimit',
       'riskLevel','codEffectiveDate','codApprovalReason'].map(k=>[k,original[k]??null]));
+    const pendingShip = await site.create('OVERVIEW-READY',0,false);
+    const inTransit = await site.create('OVERVIEW-IN-TRANSIT',0,false);
+    for (const order of [pendingShip,inTransit]) {
+      const due = (await site.read(order)).paymentDue;
+      if (due > 0) {
+        await site.submit(order,due,'OVERVIEW-PAY-'+order);
+        await site.action(order,'payment_review',{approved:true,paid:due,paymentReference:'OVERVIEW-PAY-'+order});
+      }
+    }
+    await site.ship(inTransit);
     await admin('customers/'+original.id+'/cod-settings',{expected,settings:{...expected,allowCod:false},reason:'验收停用后历史代收可查'});
     await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
     await loc('#workspace-content').getByText('待结清采购款',{exact:true}).waitFor();
     assert.doesNotMatch(await loc('#workspace-content').innerText(),/代收总金额|返款待确认|已用历史待返余额 \$0\.00/);
     assert.equal(await loc('.distributor-order-scroll [data-order-detail="'+cod+'"]').count(),0);
+    await navigate(page,'我的订单');
+    await loc('#dist-order-search').fill('STALE-FILTER');
+    await loc('#dist-order-type').selectOption('cod');
+    await navigate(page,'业务概览');
+    const start=site.date.slice(0,4)+'-01-01';
+    await loc('#date-mode').selectOption('range');
+    await loc('#date-start').fill(start);
+    await loc('#date-end').fill(site.date);
+    for (const [flow,knownOrder] of [['all',unpaid],['review',persisted.orderNo],['fulfillment',pendingShip],['shipped',inTransit],['delivered',no]]) {
+      const card=loc('[data-purchase-flow="'+flow+'"]');
+      const expectedCount=Number(await card.locator('strong').innerText());
+      assert(expectedCount > 0,flow);
+      await card.press('Enter');
+      await detail(knownOrder).waitFor();
+      assert.equal(await loc('#dist-order-results tbody tr').count(),expectedCount,flow);
+      assert.equal(await loc('#dist-order-flow').inputValue(),flow);
+      assert.equal(await loc('#dist-order-type').inputValue(),'normal');
+      assert.equal(await loc('#dist-order-search').inputValue(),'');
+      assert.deepEqual(await Promise.all(['mode','start','end'].map(k=>loc('#date-'+k).inputValue())),['range',start,site.date]);
+      assert.equal(await detail(cod).count(),0);
+      await navigate(page,'业务概览');
+    }
     await loc('#date-mode').selectOption('day');
     await loc('#date-start').fill('2000-01-01');
     await loc('#date-start').dispatchEvent('change');
     await page.waitForFunction(()=>document.querySelector('.distributor-financial-overview strong')?.textContent==='0');
+    await loc('[data-purchase-flow="all"]').click();
+    await loc('.order-filter-empty').waitFor();
+    assert.equal(await loc('#date-start').inputValue(),'2000-01-01');
+    assert.equal(await loc('#date-mode').inputValue(),'day');
+    await navigate(page,'业务概览');
     await page.getByRole('button',{name:'历史代收订单',exact:true}).click();
     await detail(cod).waitFor();
     assert.equal(await loc('#dist-order-type').inputValue(),'cod');

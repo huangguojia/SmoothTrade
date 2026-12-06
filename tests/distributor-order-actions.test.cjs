@@ -9,7 +9,7 @@ function block(first, next) {
 const ui = vm.createContext({esc:String, distOrderSearch:'', distOrderType:'all', db:{skus:[]}});
 vm.runInContext(block('isVoidedOrder','orderGroups') + block('orderFulfillmentRoute','orderStatusLegend') +
   block('orderReviewState','orderReviewItems') + block('distributorOrderNextStep','distributorOrderDate') +
-  block('filteredDistributorOrders','distributorOrdersTable'), ui);
+  block('distributorPurchaseStage','purchaseOrderCard') + block('filteredDistributorOrders','distributorOrdersTable'), ui);
 const normal = {orderNo:'UI', orderReviewStatus:'已确认', paymentStatus:'待付款', fulfillmentStatus:'待锁库'};
 const cod = {...normal, cod:true};
 const paid = {...cod, paymentStatus:'已付款'};

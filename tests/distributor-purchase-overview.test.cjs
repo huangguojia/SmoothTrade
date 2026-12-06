@@ -6,6 +6,7 @@ const metrics = new Map();
 const ui = vm.createContext({
   metric: (label, value) => { metrics.set(label, value); return ''; },
   money: n => n,
+  distOrderSearch:'', distOrderType:'normal', db:{skus:[]},
 });
 function section(start, end) {
   const from = app.indexOf(start), to = app.indexOf(end, from + start.length);
@@ -18,7 +19,8 @@ vm.runInContext([
   section('function orderCharges(', 'function codCalc('),
   section('function orderReviewState(', 'function orderReviewItems('),
   section('function isPartiallyShipped(', 'function logisticsBadge('),
-  section('function distributorPurchaseMetrics(', 'function distributorHome('),
+  section('function distributorPurchaseStage(', 'function distributorHome('),
+  section('function filteredDistributorOrders(', 'function distributorPaymentAction('),
 ].join('\n'), ui);
 
 function line(orderNo, changes = {}) {
@@ -27,7 +29,20 @@ function line(orderNo, changes = {}) {
 }
 function check(lines, expected) {
   metrics.clear();
-  ui.distributorPurchaseMetrics(ui.orderGroups(lines));
+  const groups = ui.orderGroups(lines);
+  const html = ui.distributorPurchaseMetrics(groups);
+  const filters = {all:'采购订单数',review:'待审核订单',fulfillment:'待发货订单',shipped:'运输中',delivered:'已签收'};
+  const otherType = [line('COD',{cod:true})];
+  for (const [flow,label] of Object.entries(filters)) {
+    const card = html.match(new RegExp('data-purchase-flow="'+flow+'"[^>]*>([\\s\\S]*?)</button>'));
+    assert(card && card[1].includes(label), label);
+    const count = Number(card[1].match(/<strong>(\d+)<\/strong>/)[1]);
+    metrics.set(label,count);
+    ui.distOrderFlow = flow;
+    const result = ui.filteredDistributorOrders([...groups,otherType]);
+    assert.equal(result.length,count,label);
+    assert(result.every(([o])=>!o.cod));
+  }
   assert.deepEqual(Object.fromEntries(metrics), expected);
 }
 const empty = {采购订单数:0, 已确认订单金额:0, 待结清采购款:0, 待审核订单:0, 待发货订单:0, 运输中:0, 已签收:0};

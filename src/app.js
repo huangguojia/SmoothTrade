@@ -2464,12 +2464,28 @@ function distributorGroups(filter = () => true) {
 function distributorHeader(title, desc, actions = "", showDates = true) {
   return pageToolbar({ eyebrow: "DISTRIBUTOR CENTER", title, desc, filters: showDates ? dateControls() : "", actions, cls: "distributor-toolbar" });
 }
+function distributorPurchaseStage(lines) {
+  const o = lines[0], review = orderReviewState(o), state = o.fulfillmentStatus;
+  if (isVoidedOrder(o) || o.cancellationStatus === "待运营审核") return "";
+  if (review === "待运营审核") return "review";
+  if (review !== "已确认" || o.paymentStatus !== "已付款") return "";
+  if (state === "已签收") return "delivered";
+  if (isPartiallyShipped(lines) || ["待采购", "待锁库", "已锁库", "待发货"].includes(state)) return "fulfillment";
+  return state === "已发货" ? "shipped" : "";
+}
+function purchaseOrderCard(flow, label, count, hint = "") {
+  return `<button type="button" class="metric purchase-order-card" data-purchase-flow="${flow}" title="我的订单">
+    <span class="metric-head"><span>${label}</span><span class="metric-icon" aria-hidden="true">→</span></span>
+    <strong>${count}</strong>${hint ? `<small>${hint}</small>` : ""}</button>`;
+}
 function distributorPurchaseMetrics(groups) {
-  const workflow = groups.filter(([o]) => !isVoidedOrder(o) && o.cancellationStatus !== "待运营审核");
+  const counts = {review:0, fulfillment:0, shipped:0, delivered:0};
   const payableStates = ["待付款", "付款异常", "审核中"];
   let confirmedCents = 0, outstandingCents = 0;
   for (const lines of groups) {
     const o = lines[0], review = orderReviewState(o);
+    const stage = distributorPurchaseStage(lines);
+    if (stage) counts[stage]++;
     if (isVoidedOrder(o) || o.fxPending || review === "审核驳回") continue;
     const total = o.channelRetailTotal ?? orderCharges(lines).total;
     if (review === "已确认") confirmedCents += Math.round(roundMoney(total) * 100);
@@ -2480,21 +2496,15 @@ function distributorPurchaseMetrics(groups) {
       outstandingCents += Math.round(roundMoney(FinancialReporting.directRemaining(o, total)) * 100);
     }
   }
-  const paid = workflow.filter(([o]) => orderReviewState(o) === "已确认" && o.paymentStatus === "已付款");
-  const pendingShip = paid.filter(lines => {
-    const state = lines[0].fulfillmentStatus;
-    return state !== "已签收" && (isPartiallyShipped(lines) || ["待采购", "待锁库", "已锁库", "待发货"].includes(state));
-  });
-  const shipped = paid.filter(lines => lines[0].fulfillmentStatus === "已发货" && !isPartiallyShipped(lines));
   return `<div class="metric-grid distributor-financial-overview">
-    ${metric("采购订单数", groups.length, "含已取消订单", "⇄")}
+    ${purchaseOrderCard("all", "采购订单数", groups.length, "含已取消订单")}
     ${metric("已确认订单金额", money(confirmedCents / 100), "含商品、操作费和物流费，按未取消原单统计", "$")}
     ${metric("待结清采购款", money(outstandingCents / 100), "按订单尚未确认收款的金额汇总", "$")}
   </div><div class="metric-grid distributor-workflow-overview purchase-workflow">
-    ${metric("待审核订单", workflow.filter(([o]) => orderReviewState(o) === "待运营审核").length, "", "…")}
-    ${metric("待发货订单", pendingShip.length, "含部分发货订单", "⇢")}
-    ${metric("运输中", shipped.length, "整单已发出，等待签收", "→")}
-    ${metric("已签收", paid.filter(([o]) => o.fulfillmentStatus === "已签收").length, "", "✓")}
+    ${purchaseOrderCard("review", "待审核订单", counts.review)}
+    ${purchaseOrderCard("fulfillment", "待发货订单", counts.fulfillment, "含部分发货订单")}
+    ${purchaseOrderCard("shipped", "运输中", counts.shipped, "整单已发出，等待签收")}
+    ${purchaseOrderCard("delivered", "已签收", counts.delivered)}
   </div>`;
 }
 function distributorHome() {
@@ -3111,7 +3121,9 @@ function filteredDistributorOrders(all) {
       (distOrderType === "normal" && o.cod)
     )
       return false;
-    if (distOrderFlow !== "all") {
+    if (distOrderFlow === "delivered" || (!o.cod && ["review", "fulfillment", "shipped"].includes(distOrderFlow))) {
+      if (distributorPurchaseStage(g) !== distOrderFlow) return false;
+    } else if (distOrderFlow !== "all") {
       const next = distributorOrderNextStep(o, g);
       const active = !isVoidedOrder(o) && o.cancellationStatus !== "待运营审核";
       const matches = next.flow === distOrderFlow || (active && (
@@ -3415,7 +3427,8 @@ function distributorOrdersPage() {
     ["review", "待运营审核"],
     ["payment_review", "付款审核中"],
     ["fulfillment", "待采购 / 发货"],
-    ["shipped", "已发货"],
+    ["shipped", "运输中"],
+    ["delivered", "已签收"],
     ["refund", "代收待返款"],
     ["complete", "已完成"],
     ["exception", "异常待处理"],
@@ -6671,6 +6684,12 @@ byId("workspace-content").addEventListener("click", (e) => {
     return openCollectionRates();
   if (currentRole === "distributor" && b.hasAttribute("data-history-cod-orders"))
     return openDistributorOrderSearch("", "cod");
+  if (currentRole === "distributor" && b.dataset.purchaseFlow) {
+    distOrderFlow = b.dataset.purchaseFlow;
+    distOrderType = "normal";
+    distOrderSearch = "";
+    return renderRole("distributor", 3);
+  }
   if (b.dataset.page !== undefined)
     return navigateWorkspacePage(+b.dataset.page);
   if (b.dataset.viewPaymentProofs) return openOrderPaymentProofs(b.dataset.viewPaymentProofs);
