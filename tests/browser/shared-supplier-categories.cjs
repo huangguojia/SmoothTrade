@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const {chromium} = require('playwright');
-const {runLocalSite,signIn} = require('../helpers/local-site.cjs');
+const {runLocalSite,signIn,grantCustomerCategories} = require('../helpers/local-site.cjs');
 const {go,write} = require('./workspace-helpers.cjs');
 
 async function run(origin,password) {
@@ -145,6 +145,77 @@ async function run(origin,password) {
     const retained=(await buyer('state')).state.customers[0];
     assert.deepEqual(retained.visibleCategories.sort(),[category,secondCategory].sort());
     assert.deepEqual(retained.supplierScope,[{category,supplierIds:[cable.id]}]);
+    // Keep this buyer tab open while the admin changes its grant in another session.
+    const shop=await browser.newPage();
+    assert((await shop.request.post(origin+'/api/login',{data:{username:'cable.buyer',password}})).ok());
+    await shop.goto(origin);
+    const menu=name=>shop.locator('#role-nav').getByRole('button',{name,exact:true});
+    const product=sku=>shop.locator('[data-profit-add="'+sku+'"]');
+    const filter=shop.locator('#dist-category-filter');
+    await menu('商品与价格').click();
+    await product('CASE').click();await product('CABLE').click();
+    await shop.locator('[data-profit-qty="CABLE"]').fill('3');
+    await shop.locator('#profit-goods-income').fill('52');
+    await filter.selectOption(secondCategory);
+    await shop.locator('#dist-product-search').fill('C');
+    const returned=()=>shop.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+    // Hold the old response while the buyer switches to the admin and back a second time.
+    let sendOld,gotOld;
+    const oldResponse=new Promise(resolve=>{gotOld=resolve;}),send=new Promise(resolve=>{sendOld=resolve;});
+    await shop.route('**/api/state',async route=>{
+      const response=await route.fetch();gotOld();await send;await route.fulfill({response});
+    },{times:1});
+    await returned();await oldResponse;
+    await grantCustomerCategories(admin,(await buyer('state')).state.customers[0],[category,adminOnly],retained.supplierScope);
+    await returned();
+    sendOld();
+    await filter.locator('option[value="'+adminOnly+'"]').waitFor({state:'attached'});
+    assert.equal(await filter.inputValue(),'ALL','revoked selected category resets on refresh');
+    assert.equal(await shop.locator('#dist-product-search').inputValue(),'C');
+    assert(await shop.locator('#dist-product-search').evaluate(el=>el===document.activeElement && el.selectionStart===1));
+    assert.equal(await shop.locator('[data-profit-qty="CASE"]').count(),0);
+    assert.equal(await shop.locator('[data-profit-qty="CABLE"]').inputValue(),'3');
+    assert.equal(await shop.locator('#profit-goods-income').inputValue(),'52');
+    assert.equal(await filter.locator('option[value="'+adminOnly+'"]').innerText(),adminOnly+' · 0 SKU');
+    await filter.selectOption(adminOnly);
+    await shop.getByText('授权范围内可采购 SKU 为 0',{exact:true}).waitFor();
+    await filter.selectOption(category);
+    await shop.locator('#dist-product-search').fill('not-found');
+    await shop.getByText('没有匹配的商品',{exact:true}).waitFor();
+    const grantNow=(await buyer('state')).state.customers[0];
+    await grantCustomerCategories(admin,grantNow,[category,secondCategory],[]);
+    await shop.locator('.product-catalog-panel [data-refresh-table]').click();
+    await filter.locator('option[value="'+secondCategory+'"]').waitFor({state:'attached'});
+    await shop.locator('[data-clear-product-filters]').click();
+    assert.deepEqual((await shop.locator('[data-profit-add]').evaluateAll(nodes=>nodes.map(n=>n.dataset.profitAdd))).sort(),['CABLE','CASE','HEAD']);
+    await menu('创建与导入订单').click();
+    await grantCustomerCategories(admin,(await buyer('state')).state.customers[0],[category],[{category,supplierIds:[cable.id]}]);
+    await shop.locator('[data-single-order]').first().click();
+    await shop.locator('.single-category').waitFor();
+    assert.deepEqual(await shop.locator('.single-category option').allTextContents(),[category]);
+    assert.deepEqual(await shop.locator('[data-pick-single-sku]').evaluateAll(nodes=>nodes.map(n=>n.dataset.pickSingleSku)),['CABLE']);
+    await shop.locator('#single-recipient').fill('draft');
+    await returned();
+    assert.equal(await shop.locator('#single-recipient').inputValue(),'draft');
+    await shop.locator('#close-drawer').click();
+    await menu('商品与价格').click();
+    await product('CABLE').waitFor();assert.equal(await product('CASE').count(),0);
+    await shop.reload();await menu('商品与价格').click();await product('CABLE').waitFor();
+    assert.equal(await product('HEAD').count(),0);
+    // A delayed catalog response must not navigate back after the user has left the page.
+    let release,started;
+    const barrier=new Promise(resolve=>{release=resolve;}),captured=new Promise(resolve=>{started=resolve;});
+    await shop.route('**/api/state',async route=>{started();await barrier;await route.continue();},{times:1});
+    await shop.locator('.product-catalog-panel [data-refresh-table]').click();await captured;
+    await menu('业务概览').click();
+    const stale=shop.waitForResponse(r=>r.url().endsWith('/api/state'));
+    release();await stale;await shop.evaluate(()=>new Promise(resolve=>requestAnimationFrame(resolve)));
+    await shop.getByRole('heading',{name:'我的业务中心',exact:true}).waitFor();
+    // Another tab on this hostname has selected a different buyer account.
+    assert((await shop.request.post(origin+'/api/login',{data:{username:'ops.buyer',password}})).ok());
+    await menu('商品与价格').click();
+    await shop.locator('#toast').getByText('当前登录账号已切换，请重新登录。',{exact:true}).waitFor();
+    assert.equal(await shop.locator('#dist-product-results').count(),0);
   } finally {await browser.close();}
 }
 if(require.main===module) runLocalSite(run).then(()=>console.log('PASS operations account opening, admin category and supplier grants, distributor catalog and revocation'))

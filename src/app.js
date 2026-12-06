@@ -648,6 +648,9 @@ let currentRole = "distributor",
   distOrderFlow = "all",
   distOrderType = "all",
   distOrderSearch = "",
+  catalogRequest = 0,
+  catalogPending = 0,
+  catalogVisit = 0,
   distProductSearch = "",
   distProductClass = "",
   opsOrderFlow = "all",
@@ -784,6 +787,13 @@ async function hydrateState(acceptResult = () => true) {
     data = await res.json();
   if (!res.ok) throw Error(data.error || "读取数据库失败");
   if (!acceptResult()) return false;
+  if(sessionUser?.role==="distributor" && data.state){
+    const owner=data.state.customers?.[0],viewer=data.viewer;
+    const sameLogin=viewer ? viewer.role==="distributor" && viewer.username===sessionUser.username && viewer.distributorId===sessionUser.distributorId
+      : owner?.account?.trim().toLowerCase()===sessionUser.username.trim().toLowerCase();
+    if(data.state.customers?.length!==1 || owner?.id!==sessionUser.distributorId || !sameLogin)
+      throw Error("当前登录账号已切换，请重新登录。");
+  }
   serverVersion = data.version || 0;
   PFLocale.setUser(sessionUser?.username, data.state);
   if (data.state) {
@@ -819,6 +829,12 @@ async function hydrateState(acceptResult = () => true) {
         codApprovalReason: c.codApprovalReason || "",
       }),
     );
+    if(sessionUser?.role==='distributor'){
+      const allowed=new Set(db.skus.map(s=>s.sku));
+      const removed=Object.keys(profitTrial.items).filter(sku=>!allowed.has(sku));
+      for(const sku of removed)delete profitTrial.items[sku];
+      if(removed.length)toast("已从试算中移除当前不可采购的商品");
+    }
   } else if (sessionUser?.role === "admin") await persistState();
   else throw Error("数据库尚未初始化，请先使用管理员账号登录");
   return true;
@@ -2470,19 +2486,65 @@ function distributorHome() {
       .reduce((n, g) => n + Math.max(0, codCalc(g).refund), 0);
   return `${distributorHeader("我的业务中心", `${distributorProfile().company} · ${periodLabel()}`, `<button class="primary-button" data-page="2">＋ 导入新订单</button>`)}<div class="distributor-identity"><div><span>分销商编号</span><strong>${distributorProfile().id}</strong></div><div><span>可经营品类</span><strong>${(distributorProfile().visibleCategories || []).join(" / ")}</strong></div><div><span>未结算代收总额度</span><strong>${distributorProfile().allowCod ? money(distributorProfile().codOutstandingLimit) : "未开通"}</strong></div><div><span>账户状态</span>${status(distributorProfile().status, "green")}</div></div><div class="metric-grid distributor-financial-overview">${collectionTotalMetric(confirmedGroups, financial.codCollected)}${metric("商品与物流成本", money(distributorCost), `商品采购 ${money(financial.paidProducts)} · 操作费 ${money(financial.paidOperation)} · 物流 ${money(financial.paidLogisticsCharge)} · 手续费 ${money(financial.fees)}`, "−")}${metric("订单数量", groups.length, "当前筛选周期", "⇄")}${metric("待支付采购款", money(payable), "提交付款凭证后由运营审核", "$")}${metric("付款审核中", review, "等待运营确认", "…", review ? "warn" : "up")}${metric("待结算代收款", money(refund), "运营付款审核通过后计入", "↩", refund ? "warn" : "up")}</div><div class="metric-grid distributor-workflow-overview">${metric("待冲抵负余额", money(creditDebt), "后续代收待返款自动冲抵", "−", creditDebt ? "warn" : "up")}${metric("待履约订单", shipping, "已付款、待采购或待发货", "⇢")}${metric("已发货", groups.filter((g) => ["已发货", "已签收"].includes(g[0].fulfillmentStatus)).length, "可查看物流跟踪号", "✓", "up")}${metric("可购 SKU", db.skus.filter((s) => (distributorProfile().visibleCategories || []).includes(s.category)).length, "显示专属分销价格", "▤")}${metric("返款待确认", groups.filter((g) => g[0].settlementStatus === "运营已返款").length, "确认到账后交易完成", "!", "warn")}</div>${panel("近期订单", "订单、付款、履约与代收结算分别跟踪", distributorOrdersTable(sortedDistributorOrders().slice(0, 5)))}`;
 }
+// Refresh grants on catalog navigation and before starting an order, without replacing an open draft.
+async function withCurrentDistributorCatalog(action){
+  const failed=message=>{
+    const status=byId("catalog-load-status");
+    if(status)status.textContent=message;
+    toast(message);
+  };
+  if(syncing || pendingSync || syncTimer || saveConflict)return failed("请先完成当前数据同步");
+  const request=++catalogRequest,account=sessionUser,version=serverVersion;
+  catalogPending=request;
+  const current=()=>request===catalogRequest && account===sessionUser && serverVersion===version &&
+    !syncing && !pendingSync && !syncTimer && !saveConflict && !byId("action-drawer").classList.contains("show");
+  try{
+    while(current()){
+      const visit=catalogVisit;
+      if(await hydrateState(()=>current() && visit===catalogVisit)){action();break;}
+    }
+  }catch(error){if(current())failed(error.message);}
+  finally{if(catalogPending===request)catalogPending=0;}
+}
+function navigateWorkspacePage(page){
+  if(currentRole==='distributor' && page===1){
+    if(currentPage!==1)renderRole('distributor',1,{catalogLoading:true});
+    return withCurrentDistributorCatalog(()=>renderRole('distributor',1));
+  }
+  renderRole(currentRole,page);
+}
+document.addEventListener("visibilitychange",()=>{
+  if(document.visibilityState!=="visible" || currentRole!=="distributor" || currentPage!==1 || !sessionUser ||
+    syncing || pendingSync || syncTimer || saveConflict || byId("action-drawer").classList.contains("show"))return;
+  catalogVisit++;
+  if(catalogPending)return;
+  const snapshot=()=>JSON.stringify([db.skus,distributorProfile(),db.categoryFees]);
+  const previous=snapshot();
+  withCurrentDistributorCatalog(()=>{
+    if(previous===snapshot())return;
+    const active=document.activeElement;
+    const selector=active?.id?"#"+CSS.escape(active.id):active?.dataset.profitQty?'[data-profit-qty="'+CSS.escape(active.dataset.profitQty)+'"]':null;
+    const wasEditing=byId("workspace-content").contains(active) && active instanceof HTMLInputElement;
+    const selection=wasEditing?active.selectionStart:null;
+    renderRole("distributor",1);
+    const restored=wasEditing && selector && document.querySelector(selector);
+    if(restored){
+      restored.value=active.value;
+      restored.focus({preventScroll:true});
+      if(selection!==null)restored.setSelectionRange(selection,active.selectionEnd);
+    }
+  });
+});
 function distributorProductClassifications() {
   if(currentDistCategory==='ALL')return [];
-  const visible=distributorProfile().visibleCategories;
-  return [...new Set(db.skus.filter(s=>visible.includes(s.category)&&s.category===currentDistCategory).flatMap(s=>s.classifications||[]).filter(x=>typeof x==='string'&&x.trim()))].sort((a,b)=>a.localeCompare(b,'zh-CN'));
+  return [...new Set(distributorSkuCatalog().filter(s=>s.category===currentDistCategory).flatMap(s=>s.classifications||[]).filter(x=>typeof x==='string'&&x.trim()))].sort((a,b)=>a.localeCompare(b,'zh-CN'));
 }
 function filteredDistributorProducts() {
   if(!distributorProductClassifications().includes(distProductClass))distProductClass='';
-  const p = distributorProfile(),
-    query = distProductSearch.trim().toLocaleLowerCase();
-  return db.skus
+  const query = distProductSearch.trim().toLocaleLowerCase();
+  return distributorSkuCatalog()
     .filter(
       (s) =>
-        (p.visibleCategories || []).includes(s.category) &&
         (currentDistCategory === "ALL" || s.category === currentDistCategory) &&
         (!distProductClass || (s.classifications || []).includes(distProductClass)) &&
         (!query ||
@@ -2519,7 +2581,14 @@ function distributorProductResults() {
         `<button class="action-button trial-add-button" title="将 ${esc(s.sku)} 加入利润试算" data-profit-add="${esc(s.sku)}">试算</button>`,
       ];
     });
-  return `<div class="product-profit-layout"><section class="panel product-catalog-panel"><div class="panel-head"><div><span class="eyebrow">PRODUCT CATALOG</span><h3>可采购商品</h3><p>显示 ${rows.length} 个 SKU · 按 SKU 编码升序</p></div></div>${table(["SKU", "产品名称", "品类", "我的分销价", "供货状态", "操作"], rows.map((r) => [r[0], r[1], r[2], r[4], r[5], r[6]]), "product-catalog-scroll distributor-action-scroll")}</section>${distributorProfitCalculator()}</div>`;
+  let empty="";
+  if(!rows.length){
+    const hasProducts=distributorSkuCatalog().some(s=>currentDistCategory==="ALL" || s.category===currentDistCategory);
+    if(hasProducts)empty=emptyState("没有匹配的商品","请调整 SKU 搜索或商品分类。");
+    else if(!p.visibleCategories.length)empty=emptyState("可采购品类为 0","请联系管理员配置采购授权。");
+    else empty=emptyState("授权范围内可采购 SKU 为 0","请联系管理员核对该品类的供货范围和商品。");
+  }
+  return `<div class="product-profit-layout"><section class="panel product-catalog-panel"><div class="panel-head"><div><span class="eyebrow">PRODUCT CATALOG</span><h3>可采购商品</h3><p>显示 ${rows.length} 个 SKU · 按 SKU 编码升序</p></div><div class="panel-actions">${tableRefreshButton}</div></div>${table(["SKU", "产品名称", "品类", "我的分销价", "供货状态", "操作"], rows.map((r) => [r[0], r[1], r[2], r[4], r[5], r[6]]), "product-catalog-scroll distributor-action-scroll",empty)}</section>${distributorProfitCalculator()}</div>`;
 }
 function profitTrialNumbers() {
   const p = distributorProfile(),
@@ -2550,11 +2619,13 @@ function distributorProfitCalculator() {
   return `<section class="panel profit-trial-panel"><div class="panel-head"><div><span class="eyebrow">PROFIT CALCULATOR</span><h3>订单利润试算</h3><div class="history-quick-actions"><button class="action-button secondary" data-save-trial-history="1">保存试算</button><button class="action-button secondary" data-history-open="1">历史试算与报价</button></div><p>收入、操作费和收款手续费以 USD 计算；商品单价按 SKU 币种显示</p></div></div><div class="profit-trial-body">${fxCompactBar()}<div class="profit-editor"><div class="profit-lines">${lines || '<div class="profit-empty">在商品列表中点击“试算”添加 SKU</div>'}</div><div class="profit-input-grid"><label>向客户收取货款（USD）<input id="profit-goods-income" type="number" min="0" step="0.01" value="${Number(profitTrial.goodsIncome || 0)}"></label><label>向客户收取运费（USD）<input id="profit-shipping-income" type="number" min="0" step="0.01" value="${Number(profitTrial.shippingIncome || 0)}"></label><label>操作费用（含物流）<input id="profit-operation-fee" type="number" min="0" step="0.01" value="${n.operation.toFixed(2)}"><small>默认带入当前分销商操作费</small></label><label>收款手续费率（%）<input id="profit-fee-rate" type="number" min="0" max="100" step="0.01" value="${Number(profitTrial.feeRate || 0)}"><small>输入对应代收方式的手续费比例</small></label></div></div><div class="profit-summary"><div><span>订单总收入</span><strong id="profit-total-income">${money(n.income)}</strong></div><div><span>商品采购成本</span><strong id="profit-product-cost">${n.needsFx ? "等待有效汇率" : money(n.productCost)}</strong></div><div><span>操作费用</span><strong id="profit-operation-display">${money(n.operation)}</strong></div><div><span>收款手续费</span><strong id="profit-fee-display">${money(n.fee)}</strong></div><div class="profit-result"><span>预计订单利润</span><strong id="profit-result">${n.needsFx ? "等待有效汇率" : money(n.profit)}</strong><small id="profit-margin">${n.needsFx ? "人民币商品须获取有效汇率后计算" : `利润率 ${n.margin.toFixed(1)}%`}</small></div></div><div class="profit-output-actions"><button class="primary-button secondary-primary" data-customer-quote="1" ${Object.keys(profitTrial.items).length ? "" : "disabled"}>生成英文报价单</button><button class="primary-button profit-create-order" data-create-from-trial="1" ${Object.keys(profitTrial.items).length ? "" : "disabled"}>按试算商品创建订单</button></div><p class="profit-formula">预计利润 = 订单总收入 − 商品采购成本 − 操作费用 − 收款手续费</p></div></section>`;
 }
 function distributorProducts() {
-  const p = distributorProfile(),
-    categories = ["ALL", ...p.visibleCategories],
-    labels = distributorProductClassifications();
+  const categories = ["ALL", ...distributorProfile().visibleCategories];
+  if(!categories.includes(currentDistCategory))currentDistCategory="ALL";
+  const counts=new Map(),catalog=distributorSkuCatalog();
+  for(const s of catalog)counts.set(s.category,(counts.get(s.category)||0)+1);
+  const labels=distributorProductClassifications();
   if(!labels.includes(distProductClass))distProductClass='';
-  const actions = `<label class="sku-price-filter">筛选 SKU<input id="dist-product-search" type="search" value="${esc(distProductSearch)}" placeholder="输入 SKU 或产品名称"></label><label class="category-price-filter">商品品类<select id="dist-category-filter">${categories.map((c) => `<option value="${esc(c)}" ${c === currentDistCategory ? "selected" : ""}>${c === "ALL" ? "全部授权品类" : esc(c)}</option>`).join("")}</select></label><label class="classification-price-filter">商品分类<select id="dist-class-filter" ${labels.length?'':'disabled'}><option value="">${labels.length?'全部分类':''}</option>${labels.map(c=>`<option value="${esc(c)}" ${c===distProductClass?'selected':''}>${esc(c)}</option>`).join('')}</select></label><button class="action-button secondary" data-clear-product-filters="1" ${distProductSearch||distProductClass||currentDistCategory!=='ALL'?'':'disabled'}>重置</button><button class="action-button secondary" data-export-price-list="1">⇩ 下载筛选结果</button>`;
+  const actions = `<label class="sku-price-filter">筛选 SKU<input id="dist-product-search" type="search" value="${esc(distProductSearch)}" placeholder="输入 SKU 或产品名称"></label><label class="category-price-filter">商品品类<select id="dist-category-filter">${categories.map((c) => `<option value="${esc(c)}" ${c === currentDistCategory ? "selected" : ""}>${c === "ALL" ? "全部授权品类" : esc(c)} · ${c==="ALL"?catalog.length:counts.get(c)||0} SKU</option>`).join("")}</select></label><label class="classification-price-filter">商品分类<select id="dist-class-filter" ${labels.length?'':'disabled'}><option value="">${labels.length?'全部分类':''}</option>${labels.map(c=>`<option value="${esc(c)}" ${c===distProductClass?'selected':''}>${esc(c)}</option>`).join('')}</select></label><button class="action-button secondary" data-clear-product-filters="1" ${distProductSearch||distProductClass||currentDistCategory!=='ALL'?'':'disabled'}>重置</button><button class="action-button secondary" data-export-price-list="1">⇩ 下载筛选结果</button>`;
   return `${distributorHeader("商品与专属价格", "按 SKU、品类或分类筛选，点击“试算”计算利润。", actions, false)}<div id="dist-product-results">${distributorProductResults()}</div>`;
 }
 function exportDistributorPriceList() {
@@ -4538,6 +4609,7 @@ function simpleView(role) {
   return `<section class="welcome-strip"><div><span class="eyebrow">${roles[role].eyebrow}</span><h2>${roles[role].title}</h2><p>本轮优化聚焦运营与分销商返款确认流程。</p></div></section>`;
 }
 function renderRole(role, page = 0, channelContext = {}) {
+  if(role!==currentRole || page!==currentPage)catalogRequest++;
 
   if (!sessionUser || sessionUser.role !== role)
     return logout("当前账号无权访问该角色");
@@ -4622,7 +4694,7 @@ function renderRole(role, page = 0, channelContext = {}) {
     role === "supplier" ? ([4,5].includes(page) ? supplierInventoryPage(page) : supplierPortalPage(page)) : role === "operations"
       ? opViews[page]()
       : role === "distributor"
-        ? distViews[page]()
+        ? (channelContext.catalogLoading ? panel("商品与专属价格","",'<p role="status" id="catalog-load-status">正在读取可采购商品…</p>',tableRefreshButton) : distViews[page]())
         : role === "finance"
           ? financeViews[page]()
           : adminViews[page]();
@@ -6355,6 +6427,9 @@ async function withFeedback(button, fn, opts = {}) {
   }
 }
 async function logout(message = "") {
+  catalogRequest++;
+  currentDistCategory="ALL";distProductSearch="";distProductClass="";
+  Object.assign(profitTrial,{items:{},goodsIncome:0,shippingIncome:0,operationFee:null,feeRate:3.49});
   skuCatalog=null;skuSupplierFilter="";
   closeDrawer();resetSettlementCache();resetSupplierResources();supplierCache={accounts:[],tasks:[]};supplierProducts=[];supplierSkuBindingRows=[];supplierFinanceRecords=[];
   customerQuoteDraft = null;
@@ -6434,7 +6509,7 @@ document.addEventListener("click", (e) => {
 byId("role-nav").addEventListener("click", (e) => {
   const b = e.target.closest("[data-nav]");
   if (!b) return;
-  renderRole(currentRole, +b.dataset.nav);
+  navigateWorkspacePage(+b.dataset.nav);
   if (window.matchMedia("(max-width:720px)").matches) setNavOpen(false);
 });
 byId("top-open-tabs").addEventListener("click", (e) => {
@@ -6443,12 +6518,12 @@ byId("top-open-tabs").addEventListener("click", (e) => {
     e.stopPropagation();
     const n = +close.dataset.closeTab;
     openTabs = openTabs.filter((x) => x !== n);
-    if (n === currentPage) renderRole(currentRole, openTabs.length ? openTabs[openTabs.length - 1] : 0);
+    if (n === currentPage) navigateWorkspacePage(openTabs.length ? openTabs[openTabs.length - 1] : 0);
     else renderOpenTabs(currentRole, currentPage);
     return;
   }
   const b = e.target.closest("[data-nav]");
-  if (b) renderRole(currentRole, +b.dataset.nav);
+  if (b) navigateWorkspacePage(+b.dataset.nav);
 });
 document.querySelector(".command-toggle").addEventListener("click",()=>byId("top-search-input").focus());
 byId("top-search-input").addEventListener("keydown", (e) => {
@@ -6460,7 +6535,7 @@ byId("top-search-input").addEventListener("keydown", (e) => {
     [item.label,PFLocale.translate(item.label)].some(label=>label.toLowerCase().includes(q)));
   if (!match) return toast('未找到可访问的模块');
   e.target.value = "";
-  renderRole(currentRole, match.page);
+  navigateWorkspacePage(match.page);
 });
 byId("workspace-content").addEventListener("change", (e) => {
   if (e.target.id === "category-filter") {
@@ -6506,10 +6581,10 @@ byId("workspace-content").addEventListener("click", (e) => {
   if (currentRole === "operations" && b.hasAttribute("data-view-collection-rates"))
     return openCollectionRates();
   if (b.dataset.page !== undefined)
-    return renderRole(currentRole, +b.dataset.page);
+    return navigateWorkspacePage(+b.dataset.page);
   if (b.dataset.viewPaymentProofs) return openOrderPaymentProofs(b.dataset.viewPaymentProofs);
   if (b.dataset.skuImage) return openSkuImage(b.dataset.skuImage);
-  if (b.dataset.singleOrder) return openSingleOrder();
+  if (b.dataset.singleOrder) return withCurrentDistributorCatalog(()=>openSingleOrder());
   if (b.dataset.review) return openPaymentDrawer(b.dataset.review);
   if (b.dataset.guaranteeShipping)
     return openGuaranteeShipping(b.dataset.guaranteeShipping);
@@ -6629,6 +6704,7 @@ byId("close-drawer").addEventListener("click", closeDrawer);
 byId("drawer-backdrop").addEventListener("click", closeDrawer);
 byId("workspace-content").addEventListener("click", (e) => {
   const button = e.target.closest("[data-refresh-table]");
+  if (button && currentRole==="distributor" && currentPage===1)return navigateWorkspacePage(1);
   if (button) refreshCurrentTable(button);
 });
 byId("action-drawer").addEventListener("focusin", (e) => {
@@ -7653,7 +7729,13 @@ document.addEventListener('change',updateSingleCategoryFees);
 document.addEventListener("click",e=>{if(e.target.closest("[data-refresh-fx]"))loadLatestFx(true);});
 
 document.addEventListener("click", e => {
-  if (e.target.closest("[data-create-from-trial]")) openSingleOrder(true);
+  if (e.target.closest("[data-create-from-trial]")){
+    const selected=Object.keys(profitTrial.items);
+    withCurrentDistributorCatalog(()=>{
+      renderRole("distributor",1);
+      if(selected.every(sku=>Object.hasOwn(profitTrial.items,sku)))openSingleOrder(true);
+    });
+  }
   if (e.target.closest("[data-continue-trial]")) closeDrawer();
   const view = e.target.closest("[data-view-trial-order]");
   if (view) showSubmittedDistributorOrder(view.dataset.viewTrialOrder);

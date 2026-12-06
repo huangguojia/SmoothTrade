@@ -6,7 +6,8 @@ const {seedCases} = require('./statement-reversal-journey.test.cjs');
 
 async function run(origin,password,root) {
   const admin=await signIn(origin,'admin',password), ops=await signIn(origin,'operations',password);
-  const initial=(await admin('state')).state, categories=['配件','工具'];
+  const {state:initial,viewer:adminViewer}=await admin('state'), categories=['配件','工具'];
+  assert.deepEqual(adminViewer,{role:'admin',username:'admin',distributorId:null});
   const oldBuyer=initial.customers[0];
   await setupCategoryAccess(admin,initial,categories,oldBuyer);
   const a=(await admin('suppliers',{name:'自营',username:'sup.one',password,categories,supplierType:'self_operated'})).id;
@@ -30,7 +31,10 @@ async function run(origin,password,root) {
   await create('buyer.first',[{category:'工具',supplierIds:[b]}],422);
   const first=(await admin('state')).state.customers.find(c=>c.account==='buyer.first');
   await admin('customers/'+first.id+'/purchase-scope',{visibleCategories:['配件'],supplierScope:selection([b]),expected:{visibleCategories:[],supplierScope:[]}});
-  const firstLogin=await signIn(origin,'buyer.first',password);
+  const firstLogin=await signIn(origin,'BUYER.FIRST',password);
+  const {state:firstCatalog,viewer:buyerViewer}=await firstLogin('state');
+  assert.deepEqual(buyerViewer,{role:'distributor',username:first.account,distributorId:first.id});
+  assert.deepEqual(firstCatalog.customers.map(c=>c.id),[buyerViewer.distributorId]);
   const firstOrder=(await firstLogin('orders/actions/create',{order:{...order,items:[{sku:'CABLE',qty:1}]}})).orderNos[0];
   await create('buyer.bad',selection(['unknown']),422);
   await create('buyer.dup',selection([a,a]),422);

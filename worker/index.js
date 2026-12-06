@@ -5180,6 +5180,7 @@ async function api(req, env, url, ctx) {
     return json(
       row
         ? {
+            viewer: {role:u.role,username:u.username,distributorId:u.distributorId ?? null},
             state: u.role === 'supplier' ? await supplierStockState(env,state,u) : await buyerCatalogState(env,state,u),
             version: row.version,
             updatedAt: row.updatedAt,

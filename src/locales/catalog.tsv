@@ -2082,3 +2082,14 @@ B 净支付	B net payment	Pago neto de B
 我的采购单价	My purchase price per unit	Mi precio de compra por unidad
 我卖给下级的单价	My unit price to B	Mi precio de venta a B por unidad
 按下单时锁定的单价与数量计算。两端同额的订单费用不产生收益。	Calculated using the unit prices and quantities locked when the order was placed. Identical order fees on both sides contribute no earnings.	Se calcula con los precios unitarios y las cantidades fijados al crear el pedido. Los gastos idénticos en ambos lados no generan ganancias.
+全部授权品类	All authorized categories	Todas las categorías autorizadas
+可采购品类为 0	0 authorized categories	0 categorías autorizadas
+请联系管理员配置采购授权。	Ask your administrator to grant purchasing access.	Pide al administrador que habilite el acceso de compra.
+授权范围内可采购 SKU 为 0	0 purchasable SKUs in this scope	0 SKU disponibles para comprar en este ámbito
+请联系管理员核对该品类的供货范围和商品。	Ask your administrator to check the suppliers and products available for this category.	Pide al administrador que revise los proveedores y productos disponibles en esta categoría.
+没有匹配的商品	No matching products	No hay productos que coincidan
+请调整 SKU 搜索或商品分类。	Change the SKU search or product classification.	Cambia la búsqueda de SKU o la clasificación del producto.
+已从试算中移除当前不可采购的商品	Items no longer available for purchase were removed from the estimate.	Se retiraron del cálculo los productos que ya no se pueden comprar.
+请先完成当前数据同步	Wait for the current changes to finish syncing.	Espera a que finalice la sincronización en curso.
+当前登录账号已切换，请重新登录。	The active account has changed. Please sign in again.	La cuenta activa ha cambiado. Vuelve a iniciar sesión.
+正在读取可采购商品…	Loading products available for purchase…	Cargando los productos disponibles para comprar…
