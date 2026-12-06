@@ -1447,6 +1447,7 @@ body.supplier-portal-mode .supplier-overview-metric strong .supplier-metric-amou
 .earnings-card {display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:9px;text-align:start;color:var(--ink);font:inherit;cursor:pointer}
 .earnings-card>span,.earnings-todos>span,.earnings-report-tools {color:var(--muted);font-size:var(--fs-1)}
 .earnings-card strong {font-size:var(--fs-xl);margin:0;line-height:1.25}
+.earnings-card>small {color:var(--muted);font-size:var(--fs-1);font-weight:400;line-height:1.4}
 .earnings-card[data-earnings-card=net] {border-color:var(--brand-ring);background:var(--brand-tint)}
 .earnings-card[data-earnings-card=net] strong {color:var(--brand-strong)}
 .earnings-card:hover,.earnings-card[aria-pressed=true] {box-shadow:inset 0 0 0 1px var(--brand-strong)}

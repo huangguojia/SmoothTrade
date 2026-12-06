@@ -13,11 +13,12 @@ async function readParentStatement(page,no){
   const status=await row.locator('.portal-cell-value').last().locator('span').first().innerText();
   await row.locator('[data-channel-parent-order]').click();
   const drawer=page.getByRole('dialog',{name:no,exact:true});
-  await drawer.getByRole('heading',{name:'本单差价',exact:true}).waitFor();
+  await drawer.getByRole('heading',{name:'本单收益',exact:true}).waitFor();
   const values=await drawer.locator('.portal-money-summary > span').evaluateAll(spans=>Object.fromEntries(
     spans.map(span=>[span.firstChild.textContent.trim(),span.querySelector('b').textContent])));
   await page.locator('#close-drawer').click();
-  return {...values,'状态':status};
+  // Use the finance column names for comparisons across both workspaces.
+  return {...values,'原差价':values['订单新增收益'],'已冲回差价':values['退款扣回的收益'],'一级净差价':values['本单净收益'],'状态':status};
 }
 async function readParentWallet(page){
   await go(page,'渠道收益');

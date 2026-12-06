@@ -99,7 +99,7 @@ function earningsOrderHistory(order,data,prepaid){
       esc(r.status),portalNumber(r.amount),legs.map(link).join('<br>')||'—'];
   });
   const section=(title,body)=>'<section class="portal-original-section"><h4>'+title+'</h4>'+body+'</section>';
-  return section('本单差价',portalAmounts([['原差价',prepaid.gross],['已冲回差价',prepaid.reversal],['一级净差价',prepaid.net]]))+
+  return section('本单收益',portalAmounts([[earningsKinds.confirmed,prepaid.gross],[earningsKinds.reversed,prepaid.reversal],['本单净收益',prepaid.net]]))+
     section('原单全部收退款',portalAmounts([['二级应付',prepaid.due],['一级已收',prepaid.received],['已退二级',prepaid.refunded],
       ['待退二级',prepaid.outstanding],['净支付',prepaid.received-prepaid.refunded]])+journal(['receipt','repay']))+
     section('本单一级预存款',portalAmounts([['一级采购货款',prepaid.cost-prepaid.fees],['订单费用',prepaid.fees],

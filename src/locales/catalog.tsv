@@ -2020,9 +2020,15 @@ B 净支付	B net payment	Pago neto de B
 返回上一级	Back to previous view	Volver a la vista anterior
 重置筛选	Reset filters	Restablecer filtros
 返回渠道收益	Back to channel earnings	Volver a ganancias del canal
-本期净差价	Net margin this period	Margen neto del período
-本期已确认差价	Margin recognized this period	Margen reconocido en el período
-本期已冲回差价	Margin reversed this period	Margen revertido en el período
+本期渠道净收益	Net channel earnings this period	Ganancias netas del canal en el período
+订单新增收益	Earnings from orders	Ganancias por pedidos
+退款扣回的收益	Earnings reversed by refunds	Ganancias descontadas por reembolsos
+渠道净收益	Net channel earnings	Ganancias netas del canal
+本单净收益	Net earnings on this order	Ganancias netas de este pedido
+本单收益	Earnings on this order	Ganancias de este pedido
+订单新增收益 − 退款扣回的收益	Order earnings minus earnings reversed by refunds	Ganancias por pedidos menos ganancias descontadas por reembolsos
+订单审核扣款时计入买卖差价	The markup counts when an approved order is charged	El margen se registra al aprobar y cobrar el pedido
+平台退回采购款时扣回对应差价	The markup is reversed when the platform credits your account	El margen se descuenta cuando la plataforma devuelve el importe de compra
 当前待办 · 全部日期	Open items · All dates	Pendientes · Todas las fechas
 待确认收款	Receipts to confirm	Cobros por confirmar
 待退给 B	Refunds due to B	Reembolsos pendientes a B

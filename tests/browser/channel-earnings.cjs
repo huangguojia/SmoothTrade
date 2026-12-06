@@ -28,7 +28,21 @@ async function checkThreeOrderEarnings(page,{batch,first,second,replacement,jia,
     const values=await row.locator('.portal-cell-value').allTextContents();
     assert.deepEqual(values.slice(2,5),amounts.map(dollar),no+' 下级净支付、平台净扣、净差价');
   }
-  await card(page,'reversed').click();
+  const earned='订单新增收益',deducted='退款扣回的收益';
+  const changes=[[first,earned,'+$3.00'],[second,earned,'+$5.00'],[replacement,earned,'+$3.60'],[first,deducted,'−$3.00']];
+  for(const [label,kind,expected] of [['本期渠道净收益','net',changes],[earned,'confirmed',changes.slice(0,3)],[deducted,'reversed',changes.slice(3)]]){
+    await page.locator('[data-earnings-cards]').getByRole('button',{name:new RegExp('^'+label)}).click();
+    const current=page.locator('[name=kind] option:checked');
+    assert.equal(await current.getAttribute('value'),kind);
+    if(kind!=='net')assert.equal(await current.innerText(),label);
+    const rows=await results(page).locator('tbody tr').all();
+    const movements=[];
+    for(const row of rows){
+      const cells=await row.locator('.portal-cell-value').allTextContents();
+      movements.push([cells[1],cells[3],cells[4]]);
+    }
+    assert.deepEqual(movements.sort(),[...expected].sort(),label);
+  }
   assert.equal(await results(page).locator('tbody tr').count(),1);
   const credit=data.walletEntries.find(e=>e.orderNo===first && e.kind==='credit');
   const repay=data.walletEntries.find(e=>e.orderNo===first && e.kind==='repay');
@@ -36,6 +50,8 @@ async function checkThreeOrderEarnings(page,{batch,first,second,replacement,jia,
   await orderLink(page,first).click();
   const detail=page.locator('#portal-original');
   await detail.waitFor();
+  const income=detail.locator('section').filter({has:page.getByRole('heading',{name:'本单收益',exact:true})});
+  assert.deepEqual(await income.locator('.portal-money-summary > span').allTextContents(),[earned+' $3.00',deducted+' $3.00','本单净收益 $0.00']);
   const detailText=await detail.innerText();
   for(const value of ['CH-B','$10.00','$13.00','$16.00',credit.id,credit.sourceId,repay.reference,receipt.reference])
     assert(detailText.includes(value),'原单应包含 '+value);
@@ -51,9 +67,10 @@ async function checkThreeOrderEarnings(page,{batch,first,second,replacement,jia,
   await tab(page,'children').click();
   const childRow=id=>results(page).locator('tbody tr').filter({has:page.locator('[data-earnings-child="'+id+'"]')});
   assert.equal(await results(page).locator('tbody tr').count(),2);
+  assert.deepEqual((await results(page).getByRole('columnheader').allTextContents()).slice(1,4),[earned,deducted,'渠道净收益']);
   for(const [link,values] of [[jia,[6.6,3,3.6]],[yi,[5,0,5]]]){
-    const text=await childRow(link.childId).innerText();
-    for(const n of values)assert(text.includes(dollar(n)),link.account+' '+text);
+    const cells=await childRow(link.childId).locator('.portal-cell-value').allTextContents();
+    assert.deepEqual(cells.slice(1,4),values.map(dollar),link.account);
   }
   await childRow(jia.childId).locator('[data-earnings-child]').click();
   await totals(page,6.60,3,3.60);
