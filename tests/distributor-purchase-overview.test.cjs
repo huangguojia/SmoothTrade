@@ -4,7 +4,6 @@ const vm = require('node:vm');
 const app = fs.readFileSync('src/app.js', 'utf8');
 const metrics = new Map();
 const ui = vm.createContext({
-  metric: (label, value) => { metrics.set(label, value); return ''; },
   money: n => n,
   distOrderSearch:'', distOrderType:'normal', db:{skus:[]},
 });
@@ -31,6 +30,14 @@ function check(lines, expected) {
   metrics.clear();
   const groups = ui.orderGroups(lines);
   const html = ui.distributorPurchaseMetrics(groups);
+  const report = ui.distributorPurchaseAmounts(groups);
+  for (const [kind,label] of Object.entries({confirmed:'已确认订单金额',outstanding:'待结清采购款'})) {
+    const card = html.match(new RegExp('data-purchase-amount="'+kind+'"[^>]*>([\\s\\S]*?)</button>'));
+    assert(card && card[1].includes(label), label);
+    const value = Number(card[1].match(/<strong>([\d.]+)<\/strong>/)[1]);
+    assert.equal(Math.round(value * 100),report.rows.reduce((n,row)=>n + row[kind],0));
+    metrics.set(label,value);
+  }
   const filters = {all:'采购订单数',review:'待审核订单',fulfillment:'待发货订单',shipped:'运输中',delivered:'已签收'};
   const otherType = [line('COD',{cod:true})];
   for (const [flow,label] of Object.entries(filters)) {
@@ -69,4 +76,13 @@ check([
   line('REJECTED',{orderReviewStatus:'审核驳回',paymentStatus:'待付款'}),
   line('FX',{orderReviewStatus:'待运营审核',paymentStatus:'待付款',fxPending:true}),
 ], {采购订单数:8, 已确认订单金额:75, 待结清采购款:13, 待审核订单:1, 待发货订单:1, 运输中:1, 已签收:1});
-console.log('PASS purchase overview amounts, split shipments, pending receipts and canceled orders');
+const mixed = ui.distributorPurchaseAmounts(ui.orderGroups([
+  line('PAID',{...channel,parentReceived:68.23}),
+  line('PART',{...channel,parentReceived:10.10}),
+  line('APPROVED',{...channel,orderReviewStatus:'已确认',parentReceived:68.23}),
+  line('VOID',{...channel,fulfillmentStatus:'已取消'}),line('COD',{cod:true}),
+]));
+const byNo = Object.fromEntries(mixed.rows.map(r=>[r.order.orderNo,[r.confirmed,r.outstanding,r.outstandingReason]]));
+assert.deepEqual(byNo,{PAID:[0,0,'已结清'],PART:[0,5813,'待一级确认收款'],
+  APPROVED:[6823,0,'已结清'],VOID:[0,0,'已取消']});
+console.log('PASS purchase overview contributions, split shipments, pending receipts and canceled orders');

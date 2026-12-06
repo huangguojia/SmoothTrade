@@ -69,6 +69,14 @@ Sites 后端与 Cloudflare D1 持久化；关键业务变更由服务端校验�
 采购订单数	Purchase orders	Pedidos de compra
 含已取消订单	Includes canceled orders	Incluye pedidos cancelados
 已确认订单金额	Confirmed order value	Importe de pedidos confirmados
+逐单金额明细	Amounts by order	Importes por pedido
+每笔订单计入金额	Contribution from each order	Importe incluido por pedido
+返回金额明细	Back to amounts by order	Volver a los importes por pedido
+所选日期内没有采购订单。	No purchase orders in this date range.	No hay pedidos de compra en estas fechas.
+暂无订单	No orders	Sin pedidos
+汇率待核算	Exchange rate pending	Tipo de cambio pendiente
+取消待审核	Cancellation under review	Cancelación en revisión
+已结清	Settled	Liquidado
 含商品、操作费和物流费，按未取消原单统计	Original value of uncanceled orders, including goods, handling and shipping	Importe original de los pedidos sin cancelar, incluidos productos, gestión y envío
 待结清采购款	Outstanding order payments	Pagos de compra pendientes
 按订单尚未确认收款的金额汇总	Amounts still awaiting receipt confirmation	Importes pendientes de confirmación de cobro

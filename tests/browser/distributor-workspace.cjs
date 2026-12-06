@@ -319,6 +319,24 @@ async function run(origin, password) {
     await loc('#date-mode').selectOption('range');
     await loc('#date-start').fill(start);
     await loc('#date-end').fill(site.date);
+    for (const kind of ['confirmed','outstanding']) {
+      const card=loc('[data-purchase-amount="'+kind+'"]');
+      const amount=await card.locator('strong').innerText();
+      await card.press('Enter');
+      assert.equal(await loc('[data-purchase-total]').innerText(),amount);
+      const cents=value=>Math.round(Number(value.replace(/[^\d.-]/g,''))*100);
+      const rows=await loc('[data-purchase-contribution]').allTextContents();
+      assert.equal(rows.map(cents).reduce((sum,value)=>sum+value,0),cents(amount));
+      assert.equal(await loc('[data-purchase-original="'+cod+'"]').count(),0);
+      const open=loc('[data-purchase-original="'+pendingShip+'"]');
+      await open.click();
+      assert((await loc('#drawer-title').innerText()).includes(pendingShip));
+      await page.getByRole('button',{name:'返回金额明细'}).click();
+      assert.equal(await loc('[data-purchase-total]').innerText(),amount);
+      assert((await loc('#drawer-content').innerText()).includes(start+' 至 '+site.date));
+      await close();
+      assert.deepEqual(await Promise.all(['mode','start','end'].map(k=>loc('#date-'+k).inputValue())),['range',start,site.date]);
+    }
     for (const [flow,knownOrder] of [['all',unpaid],['review',persisted.orderNo],['fulfillment',pendingShip],['shipped',inTransit],['delivered',no]]) {
       const card=loc('[data-purchase-flow="'+flow+'"]');
       const expectedCount=Number(await card.locator('strong').innerText());
@@ -337,6 +355,11 @@ async function run(origin, password) {
     await loc('#date-start').fill('2000-01-01');
     await loc('#date-start').dispatchEvent('change');
     await page.waitForFunction(()=>document.querySelector('.distributor-financial-overview strong')?.textContent==='0');
+    await loc('[data-purchase-amount="outstanding"]').click();
+    assert.equal(await loc('[data-purchase-total]').innerText(),'$0.00');
+    assert.equal(await loc('[data-purchase-original]').count(),0);
+    assert((await loc('#drawer-content').innerText()).includes('2000-01-01'));
+    await close();
     await loc('[data-purchase-flow="all"]').click();
     await loc('.order-filter-empty').waitFor();
     assert.equal(await loc('#date-start').inputValue(),'2000-01-01');

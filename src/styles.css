@@ -363,6 +363,9 @@ html:not([lang="zh-CN"]):not([lang="zh-TW"]) .drawer label{line-height:1.5}
 .purchase-order-card {font:inherit;color:inherit;text-align:start;cursor:pointer;}
 .purchase-order-card:hover,.purchase-order-card:focus-visible {border-color:var(--green);}
 .purchase-order-card:focus-visible {outline:2px solid var(--green);outline-offset:2px;}
+.purchase-amount-row {align-items:center;gap:12px;}
+.purchase-amount-row small {display:block;margin-top:4px;color:var(--muted);}
+.purchase-amount-row>strong {white-space:nowrap;font-variant-numeric:tabular-nums;}
 
 .refund-note-preview{display:block;white-space:normal;overflow-wrap:anywhere;line-height:1.5;margin-top:4px}.refund-note-full{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;padding:12px;background:#f5f8fc;border-radius:var(--radius)}
 

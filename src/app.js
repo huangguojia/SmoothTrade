@@ -2473,33 +2473,73 @@ function distributorPurchaseStage(lines) {
   if (isPartiallyShipped(lines) || ["待采购", "待锁库", "已锁库", "待发货"].includes(state)) return "fulfillment";
   return state === "已发货" ? "shipped" : "";
 }
-function purchaseOrderCard(flow, label, count, hint = "") {
-  return `<button type="button" class="metric purchase-order-card" data-purchase-flow="${flow}" title="我的订单">
+function purchaseOrderCard(flow, label, count, hint = "", amount = false) {
+  return `<button type="button" class="metric purchase-order-card" data-purchase-${amount ? "amount" : "flow"}="${flow}" title="${amount ? "逐单金额明细" : "我的订单"}">
     <span class="metric-head"><span>${label}</span><span class="metric-icon" aria-hidden="true">→</span></span>
     <strong>${count}</strong>${hint ? `<small>${hint}</small>` : ""}</button>`;
 }
-function distributorPurchaseMetrics(groups) {
-  const counts = {review:0, fulfillment:0, shipped:0, delivered:0};
-  const payableStates = ["待付款", "付款异常", "审核中"];
-  let confirmedCents = 0, outstandingCents = 0;
+function distributorPurchaseAmounts(groups) {
+  const rows = [], totals = {confirmed:0, outstanding:0};
   for (const lines of groups) {
     const o = lines[0], review = orderReviewState(o);
+    if (o.cod) continue;
+    const excluded = isVoidedOrder(o) ? "已取消" : o.fxPending ? "汇率待核算" : review === "审核驳回" ? review : "";
+    let confirmed = 0, outstanding = 0;
+    let confirmedReason = excluded || review, outstandingReason = confirmedReason;
+    if (!excluded) {
+      const total = o.channelRetailTotal ?? orderCharges(lines).total;
+      if (review === "已确认") confirmed = Math.round(roundMoney(total) * 100);
+      if (o.cancellationStatus === "待运营审核") {
+        outstandingReason = "取消待审核";
+      } else if (o.channelModel === "prepaid") {
+        outstanding = Math.round(roundMoney(Math.max(0, total - (o.parentReceived || 0))) * 100);
+        outstandingReason = outstanding ? "待一级确认收款" : "已结清";
+      } else if (review === "已确认") {
+        if (["待付款", "付款异常", "审核中"].includes(o.paymentStatus))
+          outstanding = Math.round(roundMoney(FinancialReporting.directRemaining(o, total)) * 100);
+        outstandingReason = o.paymentStatus;
+      }
+    }
+    totals.confirmed += confirmed;
+    totals.outstanding += outstanding;
+    rows.push({order:o, confirmed, outstanding, confirmedReason, outstandingReason});
+  }
+  return {rows, totals};
+}
+function openPurchaseAmountDetail(kind) {
+  const labels = {confirmed:"已确认订单金额", outstanding:"待结清采购款"};
+  if (!Object.hasOwn(labels, kind) || distributorProfile().allowCod) return;
+  const {rows, totals} = distributorPurchaseAmounts(sortedDistributorOrders());
+  const period = dateMode === "all" || dateStart === dateEnd ? periodLabel() : `${dateStart} 至 ${dateEnd}`;
+  showDrawer("逐单金额明细", labels[kind],
+    `<div class="cod-card"><div class="formula-row"><span>订单日期</span><strong>${esc(period)}</strong></div>
+    <div class="formula-total"><span>明细合计</span><strong data-purchase-total>${money(totals[kind] / 100)}</strong></div></div>
+    <div class="drawer-section"><h4>每笔订单计入金额</h4>${rows.map(row => `<div class="detail-row purchase-amount-row">
+      <div><button class="action-button secondary" data-purchase-original="${esc(row.order.orderNo)}">${esc(row.order.orderNo)}</button>
+      <small>${esc(row.order.date || "—")} · <span>${esc(row[kind + "Reason"] || "—")}</span></small></div>
+      <strong data-purchase-contribution>${money(row[kind] / 100)}</strong></div>`).join("") || emptyState("暂无订单", "所选日期内没有采购订单。")}</div>`);
+  byId("drawer-content").querySelectorAll("[data-purchase-original]").forEach(button => {
+    button.onclick = () => {
+      openOrderDetail(button.dataset.purchaseOriginal);
+      const back = document.createElement("button");
+      back.className = "action-button secondary";
+      back.textContent = "返回金额明细";
+      back.onclick = () => openPurchaseAmountDetail(kind);
+      byId("drawer-content").prepend(back);
+    };
+  });
+}
+function distributorPurchaseMetrics(groups) {
+  const counts = {review:0, fulfillment:0, shipped:0, delivered:0};
+  const {totals} = distributorPurchaseAmounts(groups);
+  for (const lines of groups) {
     const stage = distributorPurchaseStage(lines);
     if (stage) counts[stage]++;
-    if (isVoidedOrder(o) || o.fxPending || review === "审核驳回") continue;
-    const total = o.channelRetailTotal ?? orderCharges(lines).total;
-    if (review === "已确认") confirmedCents += Math.round(roundMoney(total) * 100);
-    if (o.cancellationStatus === "待运营审核") continue;
-    if (o.channelModel === "prepaid") {
-      outstandingCents += Math.round(roundMoney(Math.max(0, total - (o.parentReceived || 0))) * 100);
-    } else if (review === "已确认" && payableStates.includes(o.paymentStatus)) {
-      outstandingCents += Math.round(roundMoney(FinancialReporting.directRemaining(o, total)) * 100);
-    }
   }
   return `<div class="metric-grid distributor-financial-overview">
     ${purchaseOrderCard("all", "采购订单数", groups.length, "含已取消订单")}
-    ${metric("已确认订单金额", money(confirmedCents / 100), "含商品、操作费和物流费，按未取消原单统计", "$")}
-    ${metric("待结清采购款", money(outstandingCents / 100), "按订单尚未确认收款的金额汇总", "$")}
+    ${purchaseOrderCard("confirmed", "已确认订单金额", money(totals.confirmed / 100), "含商品、操作费和物流费，按未取消原单统计", true)}
+    ${purchaseOrderCard("outstanding", "待结清采购款", money(totals.outstanding / 100), "按订单尚未确认收款的金额汇总", true)}
   </div><div class="metric-grid distributor-workflow-overview purchase-workflow">
     ${purchaseOrderCard("review", "待审核订单", counts.review)}
     ${purchaseOrderCard("fulfillment", "待发货订单", counts.fulfillment, "含部分发货订单")}
@@ -6684,6 +6724,8 @@ byId("workspace-content").addEventListener("click", (e) => {
     return openCollectionRates();
   if (currentRole === "distributor" && b.hasAttribute("data-history-cod-orders"))
     return openDistributorOrderSearch("", "cod");
+  if (currentRole === "distributor" && b.dataset.purchaseAmount)
+    return openPurchaseAmountDetail(b.dataset.purchaseAmount);
   if (currentRole === "distributor" && b.dataset.purchaseFlow) {
     distOrderFlow = b.dataset.purchaseFlow;
     distOrderType = "normal";
