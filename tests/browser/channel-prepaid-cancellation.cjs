@@ -1,5 +1,6 @@
 const assert=require('node:assert/strict');
 const {go,write,readRow}=require('./workspace-helpers.cjs');
+const {readParentStatement}=require('./parent-earnings-helpers.cjs');
 
 async function cancelSecondOrder({a,b,finance,ops,s1,s2,panel,submit,purchase,review,checkFunds},first,count=2) {
   const expected=(...amounts)=>amounts.map(n=>'$'+n.toFixed(2));
@@ -8,7 +9,8 @@ async function cancelSecondOrder({a,b,finance,ops,s1,s2,panel,submit,purchase,re
     const sales=panel(p,'二级收退款与订单对账');
     const keys=['一级已收','已退二级','待退二级'];
     if(p!==b)keys.push('平台已扣','平台已退','原差价','已冲回差价','一级净差价');
-    const row1=await readRow(sales,first),row2=await readRow(sales,second);
+    const saleRow=no=>p===a?readParentStatement(a,no):readRow(sales,no);
+    const row1=await saleRow(first),row2=await saleRow(second);
     const one=[39,12,0,33,10,6,2,4],two=[39,posted?39:0,posted?0:39,33,33,6,6,0];
     for(const [row,amounts] of [[row1,one],[row2,two]])
       assert.deepEqual(keys.map(k=>row[k]),expected(...amounts.slice(0,keys.length)));
@@ -21,6 +23,19 @@ async function cancelSecondOrder({a,b,finance,ops,s1,s2,panel,submit,purchase,re
       assert.match(await entry(first,'一级退给二级').innerText(),/UI-RET-12/);
       assert.equal(await entry(second,'一级退给二级').count(),posted?1:0);
       if(posted)assert.match(await entry(second,'一级退给二级').innerText(),/UI-RET2-39/);
+    }else if(p===a){
+      await p.locator('[data-earnings-tab=journal]').click();
+      const table=p.locator('[data-earnings-results]');
+      const row=(order,kind)=>table.locator('tbody tr').filter({has:p.locator('[data-channel-parent-order="'+order+'"]')})
+        .filter({has:p.getByText(kind,{exact:true})});
+      const hold=row(second,'冻结');
+      const sources=hold.locator('[data-funding-source]');
+      assert((await sources.allTextContents()).some(text=>text.includes(first) && text.includes('$10.00')));
+      assert((await sources.allTextContents()).some(text=>text.includes('UI-DEP-23') && text.includes('$23.00')));
+      const credit=row(first,'退回预存款').locator('[data-funding-use]');
+      assert((await credit.allTextContents()).some(text=>text.includes(second) && text.includes('$10.00')));
+      const deposit=table.locator('tbody tr').filter({has:p.getByText('UI-DEP-23',{exact:true})}).filter({has:p.getByText('充值到账',{exact:true})});
+      assert((await deposit.locator('[data-funding-use]').allTextContents()).some(text=>text.includes(second) && text.includes('$23.00')));
     }else{
       const sources=await entry(second,'冻结').innerText();
       assert(sources.includes(first+' · 退回预存款 · $10.00'));

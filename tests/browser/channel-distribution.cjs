@@ -2,6 +2,7 @@ const assert=require('node:assert/strict');
 const {chromium}=require('playwright');
 const {runLocalSite}=require('../helpers/local-site.cjs');
 const {journey}=require('../channel-distribution-journey.test.cjs');
+const {openHistoricalEarnings}=require('./parent-earnings-helpers.cjs');
 
 async function check({origin,password,first,child}){
   const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
@@ -32,6 +33,7 @@ async function check({origin,password,first,child}){
     await price.locator('[name=unitPrice]').fill('14');
     await commit(a,price);
     await go(a,'渠道收益');
+    await openHistoricalEarnings(a);
     await a.locator('#channel-panel').getByText(first,{exact:true}).first().waitFor();
     assert(!(await a.locator('#workspace-content').innerText()).includes('Private Recipient'));
     await go(b,'商品与价格');

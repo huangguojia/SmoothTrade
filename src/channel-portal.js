@@ -65,21 +65,80 @@ function portalWalletLedger(data,wallet,originals,frozenOnly){
     portalTable(['北京时间','业务','金额 (USD)','系统订单号','变动后可用','变动后冻结','流水号'],rows,'预存款流水 0 笔');
 }
 let portalOrderTrigger=null;
-function portalOriginal(order,button,prepaid){
-  const skus=order.items.map(i=>[esc(i.sku),i.qty,money(i.price,i.currency)]);
+function earningsOrderHistory(order,data,prepaid){
+  const accountEntries=data.walletEntries.filter(e=>e.parentId===order.parentId);
+  const ledger=new Map(accountEntries.map(e=>[e.id,e]));
+  const entries=accountEntries.filter(e=>e.orderNo===order.orderNo);
+  const byId=new Map(entries.map(e=>[e.id,e]));
+  const link=e=>'<button type="button" class="channel-order-link" data-earnings-related="'+esc(e.id)+'">'+esc(e.reference||e.id)+'</button>';
+  function journal(kinds){
+    const rows=entries.filter(e=>kinds.includes(e.kind)).slice().reverse().map(e=>{
+      const source=byId.get(e.sourceId);
+      const related=source?[link(source)]:e.sourceId?['待核对']:[];
+      for(const other of entries){
+        const sameRefund=e.refundId && other.refundId===e.refundId && other.id!==e.id;
+        if(other.sourceId===e.id || sameRefund)related.push(link(other));
+      }
+      for(const [label,parts] of [['取自',e.fundingSources],['用于',e.fundingUses]]){
+        for(const part of parts||[]){
+          const leg=ledger.get(part.id);
+          const origin=leg?.orderNo?channelJournalOrder(leg.orderNo,true):esc(leg?.reference||part.id);
+          related.push(label+' · '+origin+' · '+esc(channelEntryNames[leg?.kind]||'待核对')+' · '+channelMoney(part.amount));
+        }
+      }
+      const ref='<span data-i18n-raw tabindex="-1" data-earnings-ledger-id="'+esc(e.id)+'">'+esc(e.reference||e.id)+'</span>';
+      return [esc(channelBusinessDay(e.at)?portalWalletTime.format(new Date(e.at)):'日期待核对'),channelEntryLabel(e),
+        portalNumber(e.amount),ref,related.join('<br>')||'—','<span data-i18n-raw>'+esc(e.refundId||'—')+'</span>'];
+    });
+    return portalTable(['北京时间','业务','金额 (USD)','流水号','关联流水','售后单号'],rows,'本单资金流水 0 笔',false);
+  }
+  const refunds=data.refunds.filter(r=>r.orderNo===order.orderNo);
+  const refundRows=refunds.map(r=>{
+    const legs=entries.filter(e=>e.refundId===r.id);
+    return [esc(r.id),r.kind==='goods'?esc(r.sku)+' × '+esc(r.qty):r.kind==='fee'?'费用退款':'取消 / 驳回退款',
+      esc(r.status),portalNumber(r.amount),legs.map(link).join('<br>')||'—'];
+  });
+  const section=(title,body)=>'<section class="portal-original-section"><h4>'+title+'</h4>'+body+'</section>';
+  return section('本单差价',portalAmounts([['原差价',prepaid.gross],['已冲回差价',prepaid.reversal],['一级净差价',prepaid.net]]))+
+    section('原单全部收退款',portalAmounts([['二级应付',prepaid.due],['一级已收',prepaid.received],['已退二级',prepaid.refunded],
+      ['待退二级',prepaid.outstanding],['净支付',prepaid.received-prepaid.refunded]])+journal(['receipt','repay']))+
+    section('本单一级预存款',portalAmounts([['一级采购货款',prepaid.cost-prepaid.fees],['订单费用',prepaid.fees],
+      ['本单冻结',prepaid.reserved],['平台已扣',prepaid.charged],['平台已退',prepaid.credits]])+journal(['hold','release','charge','credit']))+
+    (refundRows.length?section('售后退款记录',portalTable(['售后单号','退款项目','状态','退款金额','关联流水'],refundRows,'',false)):'');
+}
+function portalOriginal(order,button,prepaid,earnings=null){
+  const statement=earnings && prepaid;
+  const skus=order.items.map(i=>[esc(i.sku),i.qty,...(statement?[money(i.base,i.currency)]:[]),money(i.price,i.currency)]);
   const totals=portalRetailTotals(order.events);
   const fields=[['二级分销商',order.child],['下单日期',order.day],['订单状态',order.orderStatus||order.status],['履约状态',order.fulfillmentStatus]];
-  showDrawer('My Portal',order.orderNo,'<div id="portal-original" tabindex="0"><dl class="portal-order-meta">'+fields.map(([k,v])=>
+  if(statement)fields.push(['分销商订单号',prepaid.referenceNo],['付款方式',prepaid.retailMethod==='balance'?'余额支付':'逐单付款']);
+  showDrawer(statement?'渠道收益':'My Portal',order.orderNo,'<div id="portal-original" tabindex="0"><dl class="portal-order-meta">'+fields.map(([k,v])=>
     '<div><dt>'+k+'</dt><dd>'+esc(v||'—')+'</dd></div>').join('')+'</dl><section class="portal-original-section"><h4>订单商品</h4>'+
-    portalTable(['SKU','数量','二级成交单价'],skus,'订单商品 0 件')+'</section>'+
-    (prepaid?'<section class="portal-original-section"><h4>本单一级预存款</h4>'+
+    portalTable(['SKU','数量',...(statement?['一级采购单价']:[]),'二级成交单价'],skus,'订单商品 0 件')+'</section>'+
+    (statement?earningsOrderHistory(order,earnings,prepaid):(prepaid?'<section class="portal-original-section"><h4>本单一级预存款</h4>'+
       portalAmounts([['一级采购货款',prepaid.cost-prepaid.fees],['订单费用',prepaid.fees],['本单冻结',prepaid.reserved],['平台已扣',prepaid.charged],['平台已退',prepaid.credits]])+'</section>':'')+
-    '<section class="portal-original-section"><h4>原单全部收退款</h4>'+portalMoneySummary(totals.paid,totals.refunded)+portalLedger(order.events)+'</section></div>');
+    '<section class="portal-original-section"><h4>原单全部收退款</h4>'+portalMoneySummary(totals.paid,totals.refunded)+portalLedger(order.events)+'</section>')+'</div>');
   if(!byId('portal-original'))return;
-  portalOrderTrigger=button;
+  if(!portalOrderTrigger?.isConnected || !button.closest('#portal-original'))portalOrderTrigger=button;
   const drawer=byId('action-drawer'),close=byId('close-drawer');
   drawer.setAttribute('role','dialog');drawer.setAttribute('aria-modal','true');drawer.setAttribute('aria-labelledby','drawer-title');
   close.setAttribute('aria-label','关闭订单详情');drawer.scrollTop=0;close.focus();
+  if(statement){
+    const original=byId('portal-original');
+    const refs=new Map([...original.querySelectorAll('[data-earnings-ledger-id]')].map(el=>[el.dataset.earningsLedgerId,el]));
+    const reveal=id=>{
+      const target=refs.get(id);
+      if(!target)return;
+      original.querySelector('.earnings-traced-row')?.classList.remove('earnings-traced-row');
+      target.closest('tr').classList.add('earnings-traced-row');
+      target.focus({preventScroll:true});target.scrollIntoView({block:'nearest'});
+    };
+    original.onclick=event=>{
+      const related=event.target.closest('[data-earnings-related]');
+      if(related)reveal(related.dataset.earningsRelated);
+    };
+    reveal(button?.dataset.earningsEntry);
+  }
 }
 function restorePortalOrderFocus(){
   if(!portalOrderTrigger)return;
@@ -93,8 +152,10 @@ document.addEventListener('keydown',e=>{
   if(!portalOrderTrigger || !byId('portal-original') || !byId('action-drawer').classList.contains('show'))return;
   if(e.key==='Escape'){e.preventDefault();closeDrawer();}
   if(e.key==='Tab'){
-    e.preventDefault();
-    (document.activeElement===byId('close-drawer')?byId('portal-original'):byId('close-drawer')).focus();
+    const targets=[byId('close-drawer'),byId('portal-original'),...byId('portal-original').querySelectorAll('button')];
+    if(!targets.includes(document.activeElement) || (e.shiftKey?document.activeElement===targets[0]:document.activeElement===targets.at(-1))){
+      e.preventDefault();(e.shiftKey?targets.at(-1):targets[0]).focus();
+    }
   }
 });
 function portalAmounts(fields){

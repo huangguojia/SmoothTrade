@@ -1971,3 +1971,88 @@ SKU 单独定价优先。	SKU pricing takes precedence.	El precio específico de
 请选择一种定价方式	Select one pricing method	Selecciona un método de precios
 加价比例须为非负百分数，最多两位小数	Enter a non-negative percentage with up to two decimal places	Introduce un porcentaje no negativo con hasta dos decimales
 报价金额超出范围	The quoted price is out of range	El precio cotizado está fuera de rango
+订单对账	Order reconciliation	Conciliación de pedidos
+按下级汇总	By direct distributor	Por distribuidor directo
+全部收益变动	All margin movements	Todos los movimientos de margen
+差价确认	Margin recognized	Margen reconocido
+差价冲回	Margin reversal	Reversión de margen
+下级付款	Buyer payment	Pago del distribuidor
+退给下级	Refund to buyer	Reembolso al distribuidor
+退回预存款	Credit to prepaid balance	Abono al saldo prepago
+驳回解冻	Release on rejection	Liberación por rechazo
+一级充值到账	Parent deposit received	Depósito recibido de nivel A
+下级充值到账	Buyer deposit received	Depósito recibido del distribuidor
+自定义	Custom	Personalizado
+B 净支付	B net payment	Pago neto de B
+平台净扣 A	Net platform charge to A	Cargo neto de la plataforma a A
+待一级确认收款	Awaiting parent receipt confirmation	Pendiente de confirmación de cobro por A
+确认收款	Confirm receipt	Confirmar cobro
+登记退款	Record refund	Registrar reembolso
+符合条件的订单 0 笔	0 matching orders	0 pedidos coincidentes
+已确认差价	Recognized margin	Margen reconocido
+已冲回差价	Reversed margin	Margen revertido
+当前待退给 B	Currently due back to B	Reembolso pendiente a B
+业务	Transaction	Operación
+差价变动	Margin movement	Movimiento de margen
+金额 (USD)	Amount (USD)	Importe (USD)
+流水号	Transaction ID	ID de transacción
+关联流水 / 退款单	Related transaction / refund ID	Transacción vinculada / ID de reembolso
+符合条件的收益变动 0 笔	0 matching margin movements	0 movimientos de margen coincidentes
+符合条件的资金流水 0 笔	0 matching transactions	0 movimientos coincidentes
+实际金额 (USD)	Actual amount (USD)	Importe real (USD)
+凭证编号	Voucher number	Número de comprobante
+确认收到二级货款	Confirm buyer payment received	Confirmar cobro del distribuidor
+取消 / 驳回退款	Cancellation / rejection refund	Reembolso por cancelación o rechazo
+费用退款	Fee refund	Reembolso de gastos
+登记退给二级	Record refund to buyer	Registrar reembolso al distribuidor
+订单状态已更新	Order status has changed	El estado del pedido ha cambiado
+历史差价结算	Historical margin settlements	Liquidaciones históricas de margen
+单号或流水号	Order or transaction ID	Número de pedido o de transacción
+系统单号、分销商订单号或流水号	System order, buyer order or transaction ID	Pedido del sistema, pedido del distribuidor o ID de transacción
+更多筛选	More filters	Más filtros
+全部方式	All methods	Todos los métodos
+订单状态	Order status	Estado del pedido
+全部状态	All statuses	Todos los estados
+对账视图	Reconciliation views	Vistas de conciliación
+订单日期口径	Order date filter	Criterio de fecha del pedido
+期间有业务发生	Active in period	Con actividad en el período
+全部资金流水	All account transactions	Todos los movimientos de cuenta
+返回上一级	Back to previous view	Volver a la vista anterior
+重置筛选	Reset filters	Restablecer filtros
+返回渠道收益	Back to channel earnings	Volver a ganancias del canal
+本期净差价	Net margin this period	Margen neto del período
+本期已确认差价	Margin recognized this period	Margen reconocido en el período
+本期已冲回差价	Margin reversed this period	Margen revertido en el período
+当前待办 · 全部日期	Open items · All dates	Pendientes · Todas las fechas
+待确认收款	Receipts to confirm	Cobros por confirmar
+待退给 B	Refunds due to B	Reembolsos pendientes a B
+历史结算订单 0 笔	0 historical settlement orders	0 pedidos históricos de liquidación
+全部日期	All dates	Todas las fechas
+收益变动	Margin movements	Movimientos de margen
+本单差价	Order margin	Margen del pedido
+原差价	Original margin	Margen original
+二级应付	Buyer amount due	Total a pagar por B
+一级已收	Received by A	Cobrado por A
+已退二级	Refunded to B	Reembolsado a B
+待退二级	Refund due to B	Pendiente de reembolso a B
+净支付	Net payment	Pago neto
+平台已扣	Charged by platform	Cobrado por la plataforma
+平台已退	Credited by platform	Devuelto por la plataforma
+一级采购单价	Parent purchase unit price	Precio unitario de compra de A
+售后退款记录	After-sales refunds	Reembolsos posventa
+售后单号	After-sales case ID	ID de posventa
+退款项目	Refund item	Concepto de reembolso
+本单资金流水 0 笔	0 transactions for this order	0 transacciones para este pedido
+逐单付款	Pay per order	Pago por pedido
+本单冻结	Held for this order	Reservado para este pedido
+待一级退款	Awaiting parent refund	Reembolso de A pendiente
+取自	From	Origen
+用于	Used for	Usado para
+上月	Last month	Mes anterior
+二级分销商	Level B distributor	Distribuidor de nivel B
+净差价	Net margin	Margen neto
+已扣款	Charged	Cobrado
+待审核扣款	Awaiting approval and charge	Pendiente de aprobación y cargo
+银行流水号	Bank transaction ID	ID de la transacción bancaria
+金额为原单截至当前累计	Amounts are order totals to date	Los importes son los totales acumulados del pedido
+个下级	direct distributors	distribuidores directos

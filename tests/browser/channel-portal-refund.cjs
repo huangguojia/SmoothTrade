@@ -3,6 +3,7 @@ const {randomUUID}=require('node:crypto');
 const {chromium}=require('playwright');
 const {signIn}=require('../helpers/local-site.cjs');
 const {go,write,readRow,dollar}=require('./workspace-helpers.cjs');
+const {readParentStatement,readParentWallet}=require('./parent-earnings-helpers.cjs');
 
 const panel=(page,name)=>page.locator('section.panel').filter({has:page.getByRole('heading',{name,exact:true})});
 const stageNames=['已扣款','取消待审核','待一级退款','已取消'];
@@ -10,15 +11,15 @@ const stageNames=['已扣款','取消待审核','待一级退款','已取消'];
 async function checkPages({a,b,finance},no,initial,stage){
   const approved=stage>=2,settled=stage===3,available=initial+(approved?13:0);
   for(const [p,menu] of [[a,'渠道收益'],[b,'订单售后'],[finance,'渠道收益结算']]){
-    await go(p,menu);
-    const sale=await readRow(panel(p,'二级收退款与订单对账'),no);
+    if(p!==a)await go(p,menu);
+    const sale=p===a?await readParentStatement(p,no):await readRow(panel(p,'二级收退款与订单对账'),no);
     assert.equal(sale['状态'],stageNames[stage]);
     assert.deepEqual(['二级应付','一级已收','已退二级','待退二级'].map(k=>sale[k]),
       [15,15,settled?15:0,stage===2?15:0].map(dollar));
     if(p===b)continue;
     assert.deepEqual(['本单冻结','平台已扣','平台已退','原差价','已冲回差价','一级净差价'].map(k=>sale[k]),
       [0,13,approved?13:0,2,approved?2:0,approved?0:2].map(dollar));
-    const funds=await readRow(panel(p,'一级预存款'),'Demo Distributor');
+    const funds=p===a?await readParentWallet(p):await readRow(panel(p,'一级预存款'),'Demo Distributor');
     assert.deepEqual(['可用','冻结','账面余额'].map(k=>funds[k]),[available,0,available].map(dollar));
   }
 }
@@ -111,9 +112,13 @@ async function acceptCancellation(origin,password,childPassword,no,initial){
     assert.deepEqual((await read('channels')).walletEntries,approved.walletEntries);
     await checkPages(pages,no,initial,2);
 
+    await go(a,'渠道收益');
+    await a.locator('[data-earnings-card=refund]').click();
+    await a.locator('[data-earnings-work-order="'+no+'"]').click();
     const form=a.locator('form[data-channel-action=parent_refund]').filter({has:a.locator('input[name=id][value="'+credit.refundId+'"]')});
     const reference='UAT-'+no+'-B-REFUND',voucher='TEST-RET-'+no;
-    for(const [k,v] of Object.entries({amount:'15',reference,voucher}))await form.locator('[name='+k+']').fill(v);
+    assert.equal(await form.locator('[name=amount]').inputValue(),'15.00');
+    for(const [k,v] of Object.entries({reference,voucher}))await form.locator('[name='+k+']').fill(v);
     const submission=a.waitForRequest(r=>r.method()==='POST' && new URL(r.url()).pathname==='/api/channels');
     await write(a,form.getByRole('button'),'/channels');
     const body=(await submission).postDataJSON(),posted=await read('channels'),repay=posted.walletEntries.at(-1);

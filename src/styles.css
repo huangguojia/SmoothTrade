@@ -1436,3 +1436,47 @@ body.supplier-portal-mode .supplier-overview-metric strong .supplier-metric-amou
  .supplier-portal-content:has(.supplier-overview-metrics) {overflow-y:auto}
  .supplier-portal-content:has(.supplier-overview-metrics)>.supplier-table-scroll {flex:none}
 }
+
+.earnings-workspace,.earnings-workspace [data-earnings-main],.earnings-workspace [data-earnings-history] {display:grid;grid-template-columns:minmax(0,1fr);gap:14px;min-width:0}
+.earnings-workspace [hidden] {display:none!important}
+.earnings-workspace .earnings-filters {display:grid;gap:12px;padding:14px 16px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface)}
+.earnings-filter-primary,#earnings-more-filters,.earnings-date-range {display:grid;grid-template-columns:minmax(120px,.8fr) minmax(140px,1fr) minmax(180px,1.4fr) auto;align-items:end;gap:10px}
+.earnings-date-range,#earnings-more-filters {grid-template-columns:repeat(2,minmax(120px,220px)) max-content}
+.earnings-filters :is(label,input,select),.earnings-view-controls label {min-width:0;width:100%;box-sizing:border-box}
+.earnings-workspace [data-earnings-cards] {grid-template-columns:repeat(3,minmax(0,1fr)) minmax(180px,1.2fr);margin:0;gap:10px}
+.earnings-card {display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:9px;text-align:start;color:var(--ink);font:inherit;cursor:pointer}
+.earnings-card>span,.earnings-todos>span,.earnings-report-tools {color:var(--muted);font-size:var(--fs-1)}
+.earnings-card strong {font-size:var(--fs-xl);margin:0;line-height:1.25}
+.earnings-card[data-earnings-card=net] {border-color:var(--brand-ring);background:var(--brand-tint)}
+.earnings-card[data-earnings-card=net] strong {color:var(--brand-strong)}
+.earnings-card:hover,.earnings-card[aria-pressed=true] {box-shadow:inset 0 0 0 1px var(--brand-strong)}
+.earnings-todos {display:grid;align-content:center;gap:4px;padding:10px 14px}
+.earnings-todos button {display:flex;align-items:center;justify-content:space-between;gap:6px;border:0;border-radius:4px;background:transparent;color:var(--ink);padding:5px 0;font:inherit;font-size:var(--fs-1);text-align:start}
+.earnings-todos button:hover,.earnings-todos button[aria-pressed=true] {color:var(--brand-strong);background:var(--brand-tint)}
+.earnings-todos b {font-variant-numeric:tabular-nums;white-space:nowrap}
+.earnings-report-head,.earnings-report-tools,.earnings-view-controls {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.earnings-report-head,.earnings-report-tools {padding:10px 15px;border-bottom:1px solid var(--line-soft)}
+.earnings-report-head .portal-switch {margin:0}
+.earnings-view-controls label {width:auto;display:flex;align-items:center;gap:7px}
+.earnings-view-controls label>span {white-space:nowrap}
+.earnings-view-controls select {max-width:100%;height:32px}
+.earnings-report td .channel-order-link[data-earnings-work-order] {display:block}
+.earnings-funding {margin-top:3px;color:var(--muted);font-size:var(--fs-1)}
+#portal-original .earnings-traced-row td {background:var(--brand-tint);color:var(--ink)}
+#portal-original .earnings-traced-row td:first-child {box-shadow:inset 3px 0 0 var(--brand-strong)}
+.earnings-workspace [data-earnings-history] .scroll {max-width:100%;overflow:auto}
+[data-earnings-action-drawer] .channel-form {display:grid;gap:12px;margin:12px 0}
+[data-earnings-action-drawer] :is(input,label) {width:100%;box-sizing:border-box}
+@media(max-width:1050px) {
+  .earnings-workspace [data-earnings-cards] {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .earnings-filter-primary {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:600px) {
+  .earnings-workspace .earnings-filters {padding:12px}
+  .earnings-filter-primary,.earnings-date-range,#earnings-more-filters {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .earnings-card {padding:13px}
+  .earnings-todos {padding:9px;gap:1px}
+  .earnings-todos button {flex-wrap:wrap}
+  .earnings-report-head,.earnings-report-tools {padding:9px 11px}
+  .earnings-report-head .portal-switch button {padding:6px 8px}
+}

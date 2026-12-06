@@ -3,6 +3,7 @@ const {randomUUID}=require('node:crypto');
 const {chromium}=require('playwright');
 const {signIn}=require('../helpers/local-site.cjs');
 const {go,write,readRow,dollar}=require('./workspace-helpers.cjs');
+const {readParentStatement,checkParentRefundJournal}=require('./parent-earnings-helpers.cjs');
 
 const panel=(p,name)=>p.locator('section.panel').filter({has:p.getByRole('heading',{name,exact:true})});
 const forOrder=(rows,no)=>rows.filter(r=>r.orderNo===no);
@@ -51,6 +52,20 @@ async function submitForm(p,form){
 async function checkTraces(pages,no,oldNo,current,previous){
   const {a,b,finance}=pages;
   for(const [p,menu] of [[a,'渠道收益'],[b,'订单售后'],[finance,'渠道收益结算']]){
+    if(p===a){
+      for(const [number,flows,retail,platform,margin] of [[no,current,12,10,4],[oldNo,previous,39,33,0]]){
+        const sale=await readParentStatement(p,number);
+        assert.deepEqual(['一级已收','已退二级','待退二级','平台已扣','平台已退','一级净差价'].map(k=>sale[k]),[39,retail,0,33,platform,margin].map(dollar));
+        const refund={id:flows.credit.refundId,creditId:flows.credit.id,credit:flows.credit.amount,amount:flows.repay.amount,
+          reference:flows.repay.reference,kind:number===no?'goods':'cancel',sku:'CH-A',qty:1};
+        const drawer=await checkParentRefundJournal(p,number,[refund],flows.receipt,flows.charge);
+        const text=await drawer.innerText();
+        assert(text.includes(number===no?'已签收':'已取消'));
+        assert(!text.includes((number===no?previous:current).repay.reference));
+        await p.locator('#close-drawer').click();
+      }
+      continue;
+    }
     await go(p,menu);
     const journal=panel(p,'预存款与收退款流水'),sales=panel(p,'二级收退款与订单对账'),refunds=panel(p,'售后退款记录');
     for(const [number,flows,retail,platform,margin] of [[no,current,12,10,4],[oldNo,previous,39,33,0]]){

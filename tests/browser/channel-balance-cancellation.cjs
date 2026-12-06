@@ -3,6 +3,7 @@ const {randomUUID}=require('node:crypto');
 const {chromium}=require('playwright');
 const {signIn}=require('../helpers/local-site.cjs');
 const {go,write,readRow,readWalletTotals,dollar}=require('./workspace-helpers.cjs');
+const {readParentStatement,readParentWallet,openParentJournal,parentEntryRow}=require('./parent-earnings-helpers.cjs');
 
 const panel=(page,name)=>page.locator('section.panel').filter({has:page.getByRole('heading',{name,exact:true})});
 const amountFields=(row,keys)=>keys.map(k=>row[k]);
@@ -10,14 +11,14 @@ const amountFields=(row,keys)=>keys.map(k=>row[k]);
 async function checkSalePages({a,b,finance},no,initial,status){
   const cancelled=status==='已取消';
   for(const [p,menu] of [[a,'渠道收益'],[finance,'渠道收益结算'],[b,'订单售后']]){
-    await go(p,menu);
-    const sale=await readRow(panel(p,'二级收退款与订单对账'),no);
+    if(p!==a)await go(p,menu);
+    const sale=p===a?await readParentStatement(p,no):await readRow(panel(p,'二级收退款与订单对账'),no);
     assert.equal(sale['状态'],status);
     assert.deepEqual(amountFields(sale,['二级应付','一级已收','已退二级','待退二级']),[39,39,cancelled?39:0,0].map(dollar));
     if(p===b)continue;
     assert.deepEqual(amountFields(sale,['本单冻结','平台已扣','平台已退','原差价','已冲回差价','一级净差价']),
       [0,33,cancelled?33:0,6,cancelled?6:0,cancelled?0:6].map(dollar));
-    const wallet=await readRow(panel(p,'一级预存款'),'Demo Distributor');
+    const wallet=p===a?await readParentWallet(p):await readRow(panel(p,'一级预存款'),'Demo Distributor');
     const available=initial+(cancelled?33:0);
     assert.deepEqual(amountFields(wallet,['可用','冻结','账面余额']),[available,0,available].map(dollar));
   }
@@ -38,16 +39,17 @@ async function openWalletPages({a,b,finance},childId,returned){
   return books;
 }
 
-async function checkOriginal(p,pages,line,no,repay,receipt){
-  await line.getByRole('button',{name:no,exact:true}).click();
+async function checkOriginal(p,pages,line,no,repay,receipt,earnings=false){
+  const trigger=earnings?line.locator('td:nth-child(2) [data-channel-parent-order]'):line.getByRole('button',{name:no,exact:true});
+  await trigger.click();
   if(p===pages.a){
     const dialog=p.getByRole('dialog',{name:no,exact:true});
     await dialog.getByText('已取消',{exact:true}).first().waitFor();
     const section=name=>dialog.locator('section').filter({has:p.getByRole('heading',{name,exact:true})});
     assert.deepEqual(await section('本单一级预存款').locator('b').allTextContents(),[30,3,0,33,33].map(dollar));
     const retail=section('原单全部收退款');
-    assert.deepEqual(await retail.locator('b').allTextContents(),[39,39,0].map(dollar));
-    const refund=retail.locator('tbody tr').filter({has:p.getByText(repay.reference,{exact:true})});
+    assert.deepEqual(await retail.locator('.portal-money-summary b').allTextContents(),(earnings?[39,39,39,0,0]:[39,39,0]).map(dollar));
+    const refund=retail.locator('tbody tr').filter({has:earnings?p.locator('[data-earnings-ledger-id="'+repay.id+'"]'):p.getByText(repay.reference,{exact:true})});
     assert((await refund.innerText()).includes(receipt.reference));
   }else{
     await p.locator('#drawer-content').getByText('二级丙',{exact:true}).first().waitFor();
@@ -144,6 +146,14 @@ async function acceptBalanceCancellation(origin,password,childPassword,no,initia
     }
     await checkSalePages(pages,no,initial,'已取消');
     for(const p of [a,finance]){
+      if(p===a){
+        await openParentJournal(p);
+        const creditRow=parentEntryRow(p,credit.id),repayRow=parentEntryRow(p,repay.id);
+        assert((await creditRow.innerText()).includes(charge.id));
+        await checkOriginal(p,pages,creditRow,no,repay,receipt,true);
+        assert((await repayRow.innerText()).includes(receipt.reference));
+        continue;
+      }
       const journal=panel(p,'预存款与收退款流水'),row=journal.locator('tr')
         .filter({has:p.getByRole('cell',{name:credit.id,exact:true})});
       assert((await row.innerText()).includes(charge.id));

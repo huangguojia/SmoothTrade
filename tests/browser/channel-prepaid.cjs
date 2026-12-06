@@ -7,6 +7,7 @@ const {acceptChildFunds,acceptChildImport}=require('./child-wallet.cjs');
 const {verifyPortalSample}=require('./channel-portal-report.cjs');
 const {exercisePortal,testPortalRecovery}=require('./channel-portal-interactions.cjs');
 const {cancelSecondOrder}=require('./channel-prepaid-cancellation.cjs');
+const {readParentStatement,readParentWallet}=require('./parent-earnings-helpers.cjs');
 
 async function shipAndApproveRefund({s1,s2,b,ops,submit},no){
     for(const [i,p] of [s1,s2].entries()){
@@ -36,8 +37,17 @@ async function accept(origin,password,{child,vendors},{childPassword=password,ch
   }
   const panel=(p,name)=>p.locator('section.panel').filter({has:p.getByRole('heading',{name,exact:true})});
   async function submit(p,action,fields={}){
+    if(['parent_receipt','parent_refund'].includes(action)){
+      await go(p,'渠道收益');
+      await p.locator('[data-earnings-card="'+(action==='parent_receipt'?'collect':'refund')+'"]').click();
+      await p.locator('[data-earnings-work-order]').click();
+    }
     const f=p.locator('[data-channel-action="'+action+'"]');
-    for(const [k,v] of Object.entries(fields))await f.locator('[name="'+k+'"]').fill(String(v));
+    for(const [k,v] of Object.entries(fields)){
+      const input=f.locator('[name="'+k+'"]');
+      if(await input.isEditable())await input.fill(String(v));
+      else assert.equal(Number(await input.inputValue()),v);
+    }
     await write(p,f.getByRole('button'),'/channels');
   }
   try {
@@ -64,7 +74,9 @@ async function accept(origin,password,{child,vendors},{childPassword=password,ch
       assert(r.ok(),JSON.stringify(json));return json.orderNos[0];
     }
     async function checkFunds(p,menu,expected){
-      await go(p,menu);const row=await readRow(panel(p,'一级预存款'),/./);
+      let row;
+      if(p===a)row=await readParentWallet(a);
+      else{await go(p,menu);row=await readRow(panel(p,'一级预存款'),/./);}
       assert.deepEqual([row['可用'],row['冻结'],row['账面余额']],expected);
     }
     async function review(no,approve){
@@ -96,11 +108,12 @@ async function accept(origin,password,{child,vendors},{childPassword=password,ch
     await checkFunds(finance,'渠道收益结算',['$0.00','$0.00','$0.00']);
     await shipAndApproveRefund(context,no);
     await checkFunds(a,'渠道收益',['$10.00','$0.00','$10.00']);
-    let r=await readRow(panel(a,'二级收退款与订单对账'),no);
+    let r=await readParentStatement(a,no);
     assert.deepEqual([r['平台已退'],r['待退二级'],r['已退二级'],r['一级净差价']],['$10.00','$12.00','$0.00','$4.00']);
     await submit(a,'parent_refund',{amount:12,reference:'UI-RET-12',voucher:'RET'});
     for(const [p,menu] of [[a,'渠道收益'],[finance,'渠道收益结算'],[b,'订单售后']]){
-      await go(p,menu);r=await readRow(panel(p,'二级收退款与订单对账'),no);
+      if(p===a)r=await readParentStatement(a,no);
+      else{await go(p,menu);r=await readRow(panel(p,'二级收退款与订单对账'),no);}
       assert.deepEqual([r['二级应付'],r['一级已收'],r['已退二级'],r['待退二级']],['$39.00','$39.00','$12.00','$0.00']);
       if(p===b)assert.equal(r['平台已扣'],undefined);
       else assert.deepEqual([r['平台已扣'],r['平台已退'],r['一级净差价']],['$33.00','$10.00','$4.00']);

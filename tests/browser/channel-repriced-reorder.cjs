@@ -4,6 +4,7 @@ const {chromium}=require('playwright');
 const {runLocalSite,signIn}=require('../helpers/local-site.cjs');
 const {go,write,readRow,readWalletTotals,dollar}=require('./workspace-helpers.cjs');
 const {seedManagedPriceAccounts}=require('./managed-child-prices.cjs');
+const {checkThreeOrderEarnings}=require('./channel-earnings.cjs');
 
 const sku='CH-B',category='外部货盘';
 const panel=(page,title)=>page.locator('section.panel').filter({has:page.getByRole('heading',{name:title,exact:true})});
@@ -69,9 +70,10 @@ async function acceptRepricedReorder(origin,password,logins={}){
   try{
     const [a,b1,b2,admin,ops,finance]=await Promise.all(['distributor',jia.account,yi.account,'admin','operations','finance'].map(open));
     await funds('期初',0,0,0,0);
-    const first=await purchase(b1,'甲调价前',13);
+    const batch='CHB-'+randomUUID().slice(0,8);
+    const first=await purchase(b1,batch+'-甲调价前',13);
     await funds('甲原单冻结',-1300,1300,-1600,0);
-    const second=await purchase(b2,'乙固定加价',15);
+    const second=await purchase(b2,batch+'-乙固定加价',15);
     await funds('乙原单冻结',-2600,2600,-1600,-1800);
     await approveOrder(ops,first);
     await funds('甲审核扣款',-2600,1300,-1600,-1800);
@@ -108,7 +110,7 @@ async function acceptRepricedReorder(origin,password,logins={}){
     await write(ops,ops.locator('[data-cancel-decision=approve]'),'/decide_cancel');
     await operator('orders/'+first+'/actions/decide_cancel',{approved:true},409);
     await funds('甲原单退款',-1300,0,0,-1800);
-    const replacement=await purchase(b1,'甲调价后重下',15.60);
+    const replacement=await purchase(b1,batch+'-甲调价后重下',15.60);
     assert.equal(new Set([first,second,replacement]).size,3);
     await funds('甲新单冻结',-2800,1500,-1860,-1800);
     await approveOrder(ops,replacement);
@@ -119,18 +121,19 @@ async function acceptRepricedReorder(origin,password,logins={}){
       {no:second,child:b2,unit:15,base:10,due:18,cost:13,refund:0,credit:0,gross:5,net:5,status:'已扣款'},
       {no:replacement,child:b1,unit:15.6,base:12,due:18.6,cost:15,refund:0,credit:0,gross:3.6,net:3.6,status:'已扣款'}
     ];
-    for(const [page,menu] of [[a,'渠道收益'],[finance,'渠道收益结算'],[b1,'订单售后'],[b2,'订单售后']]){
+    await checkThreeOrderEarnings(a,{batch,first,second,replacement,jia,yi},await accountant('channels'));
+    for(const [page,menu] of [[finance,'渠道收益结算'],[b1,'订单售后'],[b2,'订单售后']]){
       await go(page,menu);
       const table=panel(page,'二级收退款与订单对账');
       for(const order of results){
-        if(page!==a && page!==finance && page!==order.child){
+        if(page!==finance && page!==order.child){
           assert.equal(await table.getByText(order.no,{exact:true}).count(),0);
           continue;
         }
         const row=await readRow(table,order.no);
         assert.equal(row['状态'],order.status);
         assert.deepEqual(['二级应付','一级已收','已退二级','待退二级'].map(k=>row[k]),[order.due,order.due,order.refund,0].map(dollar));
-        if(page===a || page===finance)assert.deepEqual(['本单冻结','平台已扣','平台已退','原差价','已冲回差价','一级净差价'].map(k=>row[k]),
+        if(page===finance)assert.deepEqual(['本单冻结','平台已扣','平台已退','原差价','已冲回差价','一级净差价'].map(k=>row[k]),
           [0,order.cost,order.credit,order.gross,order.refund?order.gross:0,order.net].map(dollar));
       }
     }

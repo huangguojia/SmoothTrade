@@ -291,7 +291,8 @@ async function openParentJournalOrder(button){
     const sale=data.sales.find(s=>s.orderNo===no && s.parentId===data.wallets[0]?.parentId && (!childId || s.childId===childId));
     const order=sale && channelPortalOriginals(data,[sale]).get(no);
     if(!order)return toast('未找到该下级订单');
-    portalOriginal(order,button,data.walletSales.find(s=>s.orderNo===no));
+    const inEarnings=currentRole==='distributor' && currentPage===10;
+    portalOriginal(order,button,data.walletSales.find(s=>s.orderNo===no),inEarnings?data:null);
   }catch(error){if(button.isConnected)toast(error.message||'读取原单失败');}
 }
 async function loadChannelPanel(selected='',managed={}){
@@ -302,6 +303,7 @@ async function loadChannelPanel(selected='',managed={}){
     if(!node.isConnected || node.channelLoad!==token) return;
     if(role==='distributor' && page===12){mountChannelPortal(node,d);return;}
     if(role==='distributor' && page===9){mountChildPriceOverview(node,d,managed);return;}
+    if(role==='distributor' && page===10 && d.tier===1){mountChannelEarnings(node,d,managed);return;}
     let html;
     if(role==='distributor' && page===13)html='<div data-child-funds></div>';
     else if(role==='distributor' && page===14){
@@ -379,6 +381,13 @@ document.addEventListener('submit',async e=>{
     const data=await r.json();if(!r.ok)throw Error(data.error||'保存失败');
     if(b.action==='create_child'){
       if(form.isConnected)showChildCredentials(form,b.account.trim().toLowerCase(),data.password);
+      return;
+    }
+    if(form.closest('[data-earnings-action-drawer]') && form.isConnected && currentRole==='distributor' && currentPage===10){
+      const view=byId('channel-panel').earningsView;
+      closeDrawer();
+      await loadChannelPanel('',view);
+      toast('渠道记录已更新');
       return;
     }
     if(currentRole==='distributor' && currentPage===14){

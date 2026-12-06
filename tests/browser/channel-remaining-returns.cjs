@@ -4,6 +4,7 @@ const {chromium}=require('playwright');
 const {signIn}=require('../helpers/local-site.cjs');
 const {go,readRow,dollar}=require('./workspace-helpers.cjs');
 const {returnForm,submitForm}=require('./channel-balance-reorder.cjs');
+const {readParentStatement,readParentWallet,checkParentRefundJournal}=require('./parent-earnings-helpers.cjs');
 
 const panel=(p,name)=>p.locator('section.panel').filter({has:p.getByRole('heading',{name,exact:true})});
 const own=(rows,no)=>rows.filter(row=>row.orderNo===no);
@@ -18,6 +19,17 @@ async function openOriginal(p,no,reference){
 async function checkPages({a,b,f},no,refunds,opening,staged){
   const n=refunds.length;
   for(const [p,menu] of [[a,'渠道收益'],[b,'订单售后'],[f,'渠道收益结算']]){
+    if(p===a){
+      const sale=await readParentStatement(p,no),wallet=await readParentWallet(p);
+      assert.deepEqual(['一级已收','已退二级','待退二级','平台已扣','平台已退','原差价','已冲回差价','一级净差价'].map(k=>sale[k]),
+        [39,12*n,0,33,10*n,6,2*n,6-2*n].map(dollar));
+      assert.deepEqual([wallet['可用'],wallet['冻结']],[dollar(opening+(n-1)*10),'$0.00']);
+      const drawer=await checkParentRefundJournal(p,no,refunds,staged.receipt,staged.charge);
+      const summary=drawer.locator('section').filter({has:p.getByRole('heading',{name:'原单全部收退款',exact:true})});
+      assert.deepEqual(await summary.locator('.portal-money-summary b').allTextContents(),[39,39,12*n,0,39-12*n].map(dollar));
+      await p.locator('#close-drawer').click();
+      continue;
+    }
     await go(p,menu);
     const sales=await readRow(panel(p,'二级收退款与订单对账'),no);
     assert.deepEqual(['一级已收','已退二级','待退二级'].map(k=>sales[k]),[39,12*n,0].map(dollar));
@@ -49,10 +61,6 @@ async function checkPages({a,b,f},no,refunds,opening,staged){
     }else{
       const text=await drawer.innerText();
       for(const r of refunds)assert(text.includes(r.reference),r.reference);
-      if(p===a){
-        const section=drawer.locator('section').filter({has:a.getByRole('heading',{name:'原单全部收退款',exact:true})});
-        assert.deepEqual(await section.locator('b').allTextContents(),[39,12*n,39-12*n].map(dollar));
-      }
     }
     await p.locator('#close-drawer').click();
   }

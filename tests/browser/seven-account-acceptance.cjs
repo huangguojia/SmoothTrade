@@ -6,6 +6,7 @@ const {channelSite,setChannelCutover}=require('../helpers/channel-site.cjs');
 const {go,write,readRow,check,dollar}=require('./workspace-helpers.cjs');
 const {acceptSupplierSettlements}=require('./supplier-settlement-round.cjs');
 const {acceptMergedSettlement}=require('./supplier-merged-settlement.cjs');
+const {openHistoricalEarnings}=require('./parent-earnings-helpers.cjs');
 
 function panel(page,title){return page.locator('section.panel').filter({has:page.getByRole('heading',{name:title,exact:true})});}
 function form(page,action){return page.locator('[data-channel-action="'+action+'"]');}
@@ -17,6 +18,7 @@ async function channelSubmit(page,f,values={}){
 }
 async function earnings(page,role,no,stage,expected,payable=expected[6]){
   await go(page,role==='一级'?'渠道收益':'渠道收益结算');
+  if(role==='一级')await openHistoricalEarnings(page);
   const row=await readRow(panel(page,'下级订单与差价'),no);
   const cols=['商品金额','原差价','退款冲回','净收益','已付分摊','可结算'];
   const actual=cols.map(k=>row[k].replace('$-','-$').replace('-$0.00','$0.00'));

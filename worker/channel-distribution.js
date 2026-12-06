@@ -106,7 +106,8 @@ function channelSales(state) {
       const margin=f.chargeId ? f.due-f.cost : 0;
       const reversal=ref.filter(r=>r.creditId && r.receiptId===f.receiptId).reduce((n,r)=>n+r.reversal,0);
       const cancel=ref.find(r=>r.kind==='cancel' && r.creditId && r.receiptId===f.receiptId);
-      Object.assign(result,{model:sale.model,stage:f.stage,holdId:f.holdId,due:f.due,received,charged,credits,refunded,outstanding,
+      Object.assign(result,{model:sale.model,referenceNo:h.referenceNo||'',retailMethod:sale.retailMethod||h.channelRetailMethod||'direct',
+        stage:f.stage,holdId:f.holdId,due:f.due,received,charged,credits,refunded,outstanding,
         cancelRefunded:cancel?.status==='已退款'?cancel.amount:0,
         reserved:f.stage==='held'?f.cost:0,cost:f.cost,fees:f.fees,refundAmount:refunded,gross:margin,reversal,net:margin-reversal,available:0,
         status:outstanding?'待一级退款':voided?'已取消':h.cancellationStatus==='待运营审核'?'取消待审核':f.stage==='released'?'已解冻':f.stage==='held'?(f.receiptId||!f.due?'待审核扣款':'待一级确认收款'):held?'退款审核中':posted.some(r=>r.kind!=='cancel')?'退款已登记':'已扣款'});
@@ -172,7 +173,9 @@ async function channelView(state,u) {
     const sale=sales.find(s=>s.orderNo===r.orderNo);
     if(!buyer) return r;
     const summary={id:r.id,orderNo:r.orderNo,sku:r.sku,kind:r.kind,qty:r.qty,status:r.status,date:r.date};
-    return sale.childId===id?{...summary,amount:r.amount,reason:r.reason,decision:r.decision,reference:r.reference}:sale.model==='prepaid'?{...summary,amount:r.amount,credit:r.credit,reference:r.reference,reason:r.reason}:{...summary,reversal:r.reversal};
+    return sale.childId===id?{...summary,amount:r.amount,reason:r.reason,decision:r.decision,reference:r.reference}:sale.model==='prepaid'?
+      {...summary,amount:r.amount,credit:r.credit,reversal:r.reversal,receiptId:r.receiptId,creditId:r.creditId,reference:r.reference,reason:r.reason}:
+      {...summary,reversal:r.reversal};
   });
   const links=book.links.filter(l=>staff||l.parentId===id).map(l=>{
     const child=channelCustomer(state,l.childId);
