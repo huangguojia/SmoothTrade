@@ -15,32 +15,32 @@ async function verifyJiaEarnings(page,byOrder,orderCount){
   for(const [key,amount] of [['confirmed','$18.00'],['reversed','$10.00'],['net','$8.00']]){
     assert.equal(await page.locator('[data-earnings-card="'+key+'"] strong').innerText(),amount);
   }
-  await checkReconciliationSummary(totals,[117,63,54,46,8],[117,63,99,53,18,10]);
+  await checkReconciliationSummary(totals,[117,63,54,99,53,46,8],[117,63,99,53,18,10]);
   for(const [no,v] of byOrder){
     const cancelled=v['退款'].amount==='$39.00';
-    const amounts=cancelled?[39,39,0,0,0]:[39,12,27,23,4];
+    const amounts=cancelled?[39,39,0,33,33,0,0]:[39,12,27,33,10,23,4];
     const breakdowns=cancelled?[39,39,33,33,6,6]:[39,12,33,10,6,2];
     await query.fill(no);
     assert.equal(await orderLinks.count(),1);
     await checkListedOrder(page,no,amounts,breakdowns,{goodsBasis:'下级商品成交额 $36.00 − 我的平台采购额 $30.00 = 商品差价 $6.00',
-      prices:{goods:36,operationFee:3,logisticsFee:0,due:39}});
+      prices:{goods:36,operationFee:3,logisticsFee:0,due:39},settledRefund:true});
     await checkReconciliationSummary(totals,amounts,breakdowns);
   }
   await query.fill('不存在的订单号');
   assert.equal(await orderLinks.count(),0);
-  await checkReconciliationSummary(totals,[0,0,0,0,0]);
+  await checkReconciliationSummary(totals,[0,0,0,0,0,0,0]);
   await query.fill('');
-  await checkReconciliationSummary(totals,[117,63,54,46,8]);
+  await checkReconciliationSummary(totals,[117,63,54,99,53,46,8]);
   const viewport=page.viewportSize();
   await page.setViewportSize({width:390,height:844});
   try{
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'订单对账应适配手机宽度');
     const [partial]=[...byOrder].find(([,entries])=>entries['退款'].amount==='$12.00');
     const row=page.locator('[data-earnings-results] tbody tr').filter({has:page.locator('[data-channel-parent-order="'+partial+'"]')});
-    for(const name of ['下单实付','已退金额','退款后实付']){
+    for(const name of ['下单实付','已退金额','退款后实付','平台原扣金额','平台已退金额','退款后实际扣款','本单净收益']){
       assert(await row.locator('.portal-cell-label').and(page.getByText(name,{exact:true})).isVisible(),name);
     }
-    await checkListedOrder(page,partial,[39,12,27,23,4],undefined,{prices:{goods:36,operationFee:3,logisticsFee:0,due:39}});
+    await checkListedOrder(page,partial,[39,12,27,33,10,23,4],undefined,{prices:{goods:36,operationFee:3,logisticsFee:0,due:39}});
   }finally{await page.setViewportSize(viewport);}
 }
 
@@ -102,6 +102,10 @@ async function verifyPortalSample({a,b,finance},{orderCount,start,end}){
     for(const [no,v] of byOrder){
       const row=await readRow(sales,no);
       assert.deepEqual([row['一级已收'],row['已退二级']],[v['支付'].amount,v['退款'].amount]);
+      if(p===finance){
+        const cancelled=v['退款'].amount==='$39.00';
+        assert.deepEqual([row['平台已扣'],row['平台已退'],row['一级净差价']],['$33.00',cancelled?'$33.00':'$10.00',cancelled?'$0.00':'$4.00']);
+      }
       paid+=Number(row['一级已收'].slice(1));refund+=Number(row['已退二级'].slice(1));
       for(const e of [v['支付'],v['退款']]){
         const tr=journal.locator('tbody tr').filter({has:p.locator('td:nth-child('+refColumn+')').and(p.getByRole('cell',{name:e.ref,exact:true}))});

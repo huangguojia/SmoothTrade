@@ -2,7 +2,7 @@ const assert=require('node:assert/strict');
 const {go,dollar}=require('./workspace-helpers.cjs');
 
 const reconciliationLabels=[['received','下单实付'],['refunded','已退金额'],['retailNet','退款后实付'],
-  ['platformNet','平台实际扣款'],['net','本单净收益']];
+  ['charged','平台原扣金额'],['credits','平台已退金额'],['platformNet','退款后实际扣款'],['net','本单净收益']];
 
 async function checkReconciliationSummary(summary,amounts,breakdowns){
   await summary.waitFor();
@@ -14,12 +14,12 @@ async function checkReconciliationSummary(summary,amounts,breakdowns){
     const formulas=await summary.locator('small:has([data-earnings-part])').allTextContents();
     assert.deepEqual(formulas,[
       '下单实付 '+dollar(breakdowns[0])+' − 已退金额 '+dollar(breakdowns[1]),
-      '平台已扣 '+dollar(breakdowns[2])+' − 平台已退 '+dollar(breakdowns[3]),
+      '平台原扣金额 '+dollar(breakdowns[2])+' − 平台已退金额 '+dollar(breakdowns[3]),
       '订单新增收益 '+dollar(breakdowns[4])+' − 退款扣回的收益 '+dollar(breakdowns[5])
     ]);
   }
 }
-async function checkListedOrder(page,no,amounts,breakdowns,{goodsBasis,prices,timing}={}){
+async function checkListedOrder(page,no,amounts,breakdowns,{goodsBasis,prices,timing,settledRefund=false}={}){
   const table=page.locator('[data-earnings-results] table');
   const link=table.locator('[data-channel-parent-order="'+no+'"]');
   const row=table.locator('tbody tr').filter({has:page.locator('[data-channel-parent-order="'+no+'"]')});
@@ -41,6 +41,20 @@ async function checkListedOrder(page,no,amounts,breakdowns,{goodsBasis,prices,ti
     }
   }
   if(timing)assert.match(await detail.locator('[data-earnings-timing]').innerText(),timing);
+  if(settledRefund){
+    const wallet=detail.locator('section').filter({has:page.getByRole('heading',{name:'本单一级预存款',exact:true})});
+    const entry=kind=>wallet.locator('tbody tr').filter({has:page.locator('td:nth-child(2) .portal-cell-value').and(page.getByText(kind,{exact:true}))});
+    const charge=entry('审核扣款'),credit=entry('退回预存款');
+    const chargeId=await charge.locator('[data-earnings-ledger-id]').getAttribute('data-earnings-ledger-id');
+    const creditId=await credit.locator('[data-earnings-ledger-id]').getAttribute('data-earnings-ledger-id');
+    const visibleAmount=label=>cells[headers.indexOf(label)];
+    assert.equal(await charge.locator('td:nth-child(3) .portal-cell-value').innerText(),visibleAmount('平台原扣金额'));
+    assert.equal(await credit.locator('td:nth-child(3) .portal-cell-value').innerText(),visibleAmount('平台已退金额'));
+    assert.equal(await credit.locator('[data-earnings-related="'+chargeId+'"]').count(),1);
+    assert.equal(await charge.locator('[data-earnings-related="'+creditId+'"]').count(),1);
+    const cents=label=>Math.round(Number(visibleAmount(label).replace(/[$,]/g,''))*100);
+    assert.equal(cents('退款后实付')-cents('退款后实际扣款'),cents('本单净收益'),no+' 已结清的净收支差额');
+  }
   await page.locator('#close-drawer').click();
 }
 

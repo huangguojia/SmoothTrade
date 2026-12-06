@@ -2065,7 +2065,9 @@ B 净支付	B net payment	Pago neto de B
 下单实付	Amount paid for the order	Importe pagado por el pedido
 已退金额	Amount already refunded	Importe ya reembolsado
 退款后实付	Paid after refunds	Pago tras reembolsos
-平台实际扣款	Actual platform charge	Cargo efectivo de la plataforma
+平台原扣金额	Original platform charge	Cargo original de la plataforma
+平台已退金额	Refunded by the platform	Importe reembolsado por la plataforma
+退款后实际扣款	Platform charge after refunds	Cargo de la plataforma tras los reembolsos
 本单对账	Reconciliation for this order	Conciliación del pedido
 所列订单合计	Totals for listed orders	Totales de los pedidos mostrados
 下级商品成交额减我的平台采购额，审核扣款时计入。	Sales to B minus my purchase cost, recognized when the platform approves and charges the order.	Ventas a B menos mi coste de compra, reconocido al aprobar y cobrar el pedido.

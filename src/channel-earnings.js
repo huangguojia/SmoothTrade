@@ -15,7 +15,8 @@ function earningsOrderLink(no,entry){
   return no?'<button type="button" class="channel-order-link" data-channel-parent-order="'+esc(no)+'"'+
     (entry?' data-earnings-entry="'+esc(entry)+'"':'')+'>'+esc(no)+'</button>':'—';
 }
-const earningsOrderLabels={received:'下单实付',refunded:'已退金额',retailNet:'退款后实付',platformNet:'平台实际扣款',net:'本单净收益'};
+const earningsOrderLabels={received:'下单实付',refunded:'已退金额',retailNet:'退款后实付',
+  charged:'平台原扣金额',credits:'平台已退金额',platformNet:'退款后实际扣款',net:'本单净收益'};
 function earningsOrderSummary(orders,detail=false){
   const totals=channelOrderReconciliation(orders);
   const amount=key=>'<span data-earnings-part="'+key+'">'+earningsMoney(totals[key])+'</span>';
@@ -26,7 +27,8 @@ function earningsOrderSummary(orders,detail=false){
     (detail?'本单对账':'所列订单合计')+'</h4><dl>'+
     row('received')+row('refunded')+
     row('retailNet',difference(earningsOrderLabels.received,'received',earningsOrderLabels.refunded,'refunded'))+
-    row('platformNet',difference('平台已扣','charged','平台已退','credits'))+
+    row('charged')+row('credits')+
+    row('platformNet',difference(earningsOrderLabels.charged,'charged',earningsOrderLabels.credits,'credits'))+
     row('net',difference(earningsKinds.confirmed,'gross',earningsKinds.reversed,'reversal'))+'</dl></section>';
 }
 function earningsOrderTable(orders){
@@ -35,7 +37,8 @@ function earningsOrderTable(orders){
     const button=work?'<button type="button" class="channel-order-link" data-earnings-work-order="'+esc(order.orderNo)+'">'+work+'</button>':'';
     return [earningsOrderLink(order.orderNo)+'<small class="portal-wallet-note">'+esc(order.day||'—')+'</small>',earningsChild(order),
       earningsMoney(order.received),earningsMoney(order.refunded),'<strong>'+earningsMoney(order.retailNet)+'</strong>',
-      earningsMoney(order.platformNet),'<strong>'+earningsMoney(order.net)+'</strong>',
+      earningsMoney(order.charged),earningsMoney(order.credits),'<strong>'+earningsMoney(order.platformNet)+'</strong>',
+      '<strong>'+earningsMoney(order.net)+'</strong>',
       '<span>'+esc(order.status)+'</span>'+button];
   }),'符合条件的订单 0 笔',false);
 }

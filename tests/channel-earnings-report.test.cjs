@@ -94,14 +94,14 @@ assert.deepEqual(reconcile(jiaOrders),{
   received:11700,refunded:6300,charged:9900,credits:5300,gross:1800,reversal:1000,retailNet:5400,platformNet:4600,net:800
 });
 const reconciliationAmounts=sales=>{
-  const {received,refunded,retailNet,platformNet,net}=reconcile(sales);
-  return [received,refunded,retailNet,platformNet,net];
+  const {received,refunded,retailNet,charged,credits,platformNet,net}=reconcile(sales);
+  return [received,refunded,retailNet,charged,credits,platformNet,net];
 };
 assert.deepEqual(jiaOrders.map(order=>reconciliationAmounts([order])),[
-  [3900,1200,2700,2300,400],[3900,3900,0,0,0],[3900,1200,2700,2300,400]
+  [3900,1200,2700,3300,1000,2300,400],[3900,3900,0,3300,3300,0,0],[3900,1200,2700,3300,1000,2300,400]
 ]);
-assert.deepEqual(reconciliationAmounts([]),[0,0,0,0,0]);
+assert.deepEqual(reconciliationAmounts([]),[0,0,0,0,0,0,0]);
 // Collection before approval and cancellation before the retail refund both leave money on hand and zero earned.
-assert.deepEqual(reconciliationAmounts([{received:1600,hold:1300}]),[1600,0,1600,0,0]);
-assert.deepEqual(reconciliationAmounts([{received:1600,charged:1300,credits:1300,gross:300,reversal:300}]),[1600,0,1600,0,0]);
+assert.deepEqual(reconciliationAmounts([{received:1600,hold:1300}]),[1600,0,1600,0,0,0,0]);
+assert.deepEqual(reconciliationAmounts([{received:1600,charged:1300,credits:1300,gross:300,reversal:300}]),[1600,0,1600,1300,1300,0,0]);
 console.log('PASS order-linked earned margins, Shanghai periods, child and reference filters, wallet scopes and all-date pending actions');

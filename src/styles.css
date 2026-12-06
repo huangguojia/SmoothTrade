@@ -1465,11 +1465,16 @@ body.supplier-portal-mode .supplier-overview-metric strong .supplier-metric-amou
 .earnings-funding {margin-top:3px;color:var(--muted);font-size:var(--fs-1)}
 .earnings-order-summary {container:order-summary / inline-size;padding:12px 15px;border-bottom:1px solid var(--line-soft)}
 .earnings-order-summary h4 {margin:0 0 8px}
-.earnings-order-summary dl {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin:0;overflow-wrap:anywhere}
-@container order-summary (max-width:740px) {
-  .earnings-order-summary dl {grid-template-columns:repeat(6,minmax(0,1fr))}
-  .earnings-order-summary dl>div {grid-column:span 2}
-  .earnings-order-summary dl>div:nth-child(n+4) {grid-column:span 3;padding-top:8px;border-top:1px solid var(--line-soft)}
+.earnings-order-summary dl {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:12px;margin:0;overflow-wrap:anywhere}
+@container order-summary (max-width:940px) {
+  .earnings-order-summary dl {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .earnings-order-summary dl>div:nth-child(n+4) {padding-top:8px;border-top:1px solid var(--line-soft)}
+  .earnings-order-summary dl>div:last-child {grid-column:1/-1}
+}
+@media(max-width:720px) {
+  [data-earnings-order-totals]+.portal-table-wrap tbody tr {grid-template-columns:repeat(3,minmax(0,1fr))}
+  [data-earnings-order-totals]+.portal-table-wrap .portal-table td:first-child {grid-column:span 2}
+  [data-earnings-order-totals]+.portal-table-wrap td:nth-child(9) {grid-column:span 2}
 }
 .earnings-order-summary dt,.earnings-order-summary small,.earnings-goods-basis,.earnings-order-note {color:var(--muted);font-size:var(--fs-1)}
 .earnings-order-summary dd {display:grid;gap:3px;margin:3px 0 0}

@@ -101,7 +101,7 @@ function earningsOrderHistory(order,data,prepaid){
   const section=(title,body)=>'<section class="portal-original-section"><h4>'+title+'</h4>'+body+'</section>';
   return section('原单全部收退款',portalAmounts([['二级应付',prepaid.due],['待退二级',prepaid.outstanding]])+journal(['receipt','repay']))+
     section('本单一级预存款',portalAmounts([['一级采购货款',prepaid.cost-prepaid.fees],['订单费用',prepaid.fees],
-      ['本单冻结',prepaid.reserved],['平台已扣',prepaid.charged],['平台已退',prepaid.credits]])+journal(['hold','release','charge','credit']))+
+      ['本单冻结',prepaid.reserved],[earningsOrderLabels.charged,prepaid.charged],[earningsOrderLabels.credits,prepaid.credits]])+journal(['hold','release','charge','credit']))+
     (refundRows.length?section('售后退款记录',portalTable(['售后单号','退款项目','状态','退款金额','关联流水'],refundRows,'',false)):'');
 }
 function portalOriginal(order,button,prepaid,earnings=null){

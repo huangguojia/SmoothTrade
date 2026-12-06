@@ -24,7 +24,7 @@ async function checkThreeOrderEarnings(page,{batch,first,second,replacement,jia,
   const query=filters(page).locator('[name=query]'),child=filters(page).locator('[name=child]');
   await query.fill(batch);
   await totals(page,11.60,3,8.60);
-  for(const [no,amounts] of [[first,[16,16,0,0,0]],[second,[18,0,18,13,5]],[replacement,[18.6,0,18.6,15,3.6]]]){
+  for(const [no,amounts] of [[first,[16,16,0,13,13,0,0]],[second,[18,0,18,13,0,13,5]],[replacement,[18.6,0,18.6,15,0,15,3.6]]]){
     await checkListedOrder(page,no,amounts);
   }
   const earned='订单新增收益',deducted='退款扣回的收益';
@@ -49,7 +49,7 @@ async function checkThreeOrderEarnings(page,{batch,first,second,replacement,jia,
   await orderLink(page,first).click();
   const detail=page.locator('#portal-original');
   await detail.waitFor();
-  await checkReconciliationSummary(detail.locator('[data-earnings-order-detail]'),[16,16,0,0,0],[16,16,13,13,3,3]);
+  await checkReconciliationSummary(detail.locator('[data-earnings-order-detail]'),[16,16,0,13,13,0,0],[16,16,13,13,3,3]);
   const detailText=await detail.innerText();
   for(const value of ['CH-B','$10.00','$13.00','$16.00',credit.id,credit.sourceId,repay.reference,receipt.reference])
     assert(detailText.includes(value),'原单应包含 '+value);
@@ -180,15 +180,15 @@ async function checkCrossMonthAndPending(origin,password,root){
     }
     const work=p.locator('[data-earnings-work-order="'+no+'"]');
     await go(p,'渠道收益');await card(p,'collect').click();
-    await checkListedOrder(p,no,[0,0,0,0,0],undefined,{prices:{goods:13,operationFee:3,logisticsFee:0,due:16}});
+    await checkListedOrder(p,no,[0,0,0,0,0,0,0],undefined,{prices:{goods:13,operationFee:3,logisticsFee:0,due:16}});
     await work.click();
     await record('parent_receipt','CROSS-PAY-16');
     await go(p,'渠道收益');await tab(p,'orders').click();
     await filters(p).locator('[name=period]').selectOption('all');
-    await checkListedOrder(p,no,[16,0,16,0,0],[16,0,0,0,0,0],{timing:/冻结.*审核扣款/});
+    await checkListedOrder(p,no,[16,0,16,0,0,0,0],[16,0,0,0,0,0],{timing:/冻结.*审核扣款/});
     await ops('orders/'+no+'/actions/review_order',{...review,assignments:review.assignments.filter(line=>line.sku==='CH-B')});
     await go(p,'渠道收益');await tab(p,'orders').click();
-    await checkListedOrder(p,no,[16,0,16,13,3]);
+    await checkListedOrder(p,no,[16,0,16,13,0,13,3]);
     previousMonthFunding(root,no,monthStart);
     await b('orders/'+no+'/actions/request_cancel',{reason:'跨月发货前取消'});
     await ops('orders/'+no+'/actions/decide_cancel',{approved:true,note:'已核实尚未发货'});
@@ -201,11 +201,11 @@ async function checkCrossMonthAndPending(origin,password,root){
     await dateBasis.selectOption('activity');
     assert.equal(await orderLink(p,no).count(),1);
     assert((await p.locator('[data-earnings-scope]').innerText()).includes('金额为原单截至当前累计'));
-    await checkListedOrder(p,no,[16,0,16,0,0],[16,0,13,13,3,3],{timing:/待退给下级\s*\$16\.00/});
-    await checkReconciliationSummary(p.locator('[data-earnings-order-totals]'),[16,0,16,0,0]);
+    await checkListedOrder(p,no,[16,0,16,13,13,0,0],[16,0,13,13,3,3],{timing:/待退给下级\s*\$16\.00/});
+    await checkReconciliationSummary(p.locator('[data-earnings-order-totals]'),[16,0,16,13,13,0,0]);
     await dateBasis.selectOption('created');
     assert.equal(await orderLink(p,no).count(),0);
-    await checkReconciliationSummary(p.locator('[data-earnings-order-totals]'),[0,0,0,0,0]);
+    await checkReconciliationSummary(p.locator('[data-earnings-order-totals]'),[0,0,0,0,0,0,0]);
     await card(p,'reversed').click();
     assert.equal(await orderLink(p,no).count(),1);
     const statuses=async()=>{
@@ -224,7 +224,7 @@ async function checkCrossMonthAndPending(origin,password,root){
     await go(p,'渠道收益');
     await period.selectOption('month');await totals(p,0,3,-3);
     await tab(p,'orders').click();await dateBasis.selectOption('activity');
-    await checkListedOrder(p,no,[16,16,0,0,0]);
+    await checkListedOrder(p,no,[16,16,0,13,13,0,0]);
     assert((await card(p,'refund').innerText()).includes('$0.00'));
     await tab(p,'journal').click();
     await filters(p).locator('[name=query]').fill('CROSS-REFUND-16');
