@@ -17,11 +17,12 @@ const ui = vm.createContext({
   table:(headers,rows)=>rows[0][headers.indexOf('费用与抵扣')],
   showDrawer:(_type,_title,html)=>{drawer=html;}, byId:()=>null,
   orderRecipientSection:()=>'', orderSkuPreview:()=>'', orderFxDetail:()=>'',
-  orderPaymentProofs:()=>'', refundRecordDetail:()=>'', cancellationRefundDetail:()=>'',
+  refundRecordDetail:()=>'', cancellationRefundDetail:()=>'',
   distributorStatementDetail:()=>'', paymentProofPicker:()=>'', codFundingDetail:()=>'',
 });
 vm.runInContext([
   fs.readFileSync('shared/finance.js','utf8'),
+  section('const proofActions =', 'function openOrderPaymentProofs('),
   section('function isVoidedOrder(', 'function orderGroups('),
   section('function orderCharges(', 'function availableOrderRefund('),
   section('function orderPaymentBadge(', 'function orderStatusLegend('),
@@ -94,4 +95,33 @@ for(const text of render({cancellationStatus:'已退款',fulfillmentStatus:'已�
 const cod=render({cod:true,collectionAmount:200,settlementStatus:'待付款审核'},true);
 for(const text of cod)assert.doesNotMatch(text,/已用历史待返余额|本单待付/);
 assert(cod[1].includes('代收结算明细'));assert(cod[2].includes('代收结算明细'));
+
+// Channel payments have ledger receipts, independent of file attachments.
+vm.runInContext([
+  section('function statementReference(', 'function statementGapProgress('),
+  section('function distributorStatementDetail(', 'function statementBalanceSummaries('),
+].join('\n'),ui);
+ui.statementBalanceSummaries=()=>'';
+ui.statementStatus=row=>row.state;
+const prepaid={channelModel:'prepaid', orderReviewStatus:'已确认', paymentStatus:'已付款', parentReceived:68.23};
+for(const [method,kind] of [['direct','一级收款'],['balance','二级余额支付']]){
+  db.distributorStatement=[
+    {orderNo,kind,amount:68.23,reference:'UAT-THIS-RECEIPT',voucher:'模拟凭证',state:'已到账'},
+    {orderNo:'OTHER',kind,amount:1,reference:'OTHER-RECEIPT',state:'已到账'},
+  ];
+  render({...prepaid,channelRetailMethod:method});
+  assert(drawer.includes(kind+'</span> $68.23'));
+  assert.match(drawer,/UAT-THIS-RECEIPT/);
+  assert.match(drawer,/模拟凭证/);
+  assert.doesNotMatch(drawer,/OTHER-RECEIPT|尚未提交付款凭证|待返余额抵扣，无单独付款凭证|<h4>付款凭证/);
+}
+db.distributorStatement=[];
+render({...prepaid,parentReceived:0,orderReviewStatus:'待运营审核',paymentStatus:'待付款'});
+assert.doesNotMatch(drawer,/尚未提交付款凭证|UAT-THIS-RECEIPT/);
+assert.match(ui.orderPaymentProofs(prepaid),/渠道流水/);
+assert.match(ui.orderPaymentProofs({}),/尚未提交付款凭证/);
+assert.match(ui.orderPaymentProofs({refundBalanceUsed:12}),/待返余额抵扣，无单独付款凭证/);
+render({...prepaid,paymentProofs:[{key:'primary',name:'receipt.pdf'}],supplementProofKey:'extra'});
+assert.match(drawer,/付款凭证<\/h4>.*receipt\.pdf.*\/api\/payment-proofs\/primary/);
+assert.match(drawer,/补差额凭证<\/h4>.*\/api\/payment-proofs\/extra/);
 console.log('PASS distributor order list, details and payment show consistent applied balance and outstanding amounts');

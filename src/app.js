@@ -877,10 +877,19 @@ const proofActions = (o) => {
   const files=o?.paymentProofs?.length?o.paymentProofs:o?.paymentProofKey?[{key:o.paymentProofKey,name:o.paymentProof}]:[];
   return files.length?files.map((p,i)=>`<div class="proof-actions"><small>${i+1}. ${esc(p.name||'凭证文件')}</small><a class="action-button" href="/api/payment-proofs/${encodeURIComponent(p.key)}" target="_blank" rel="noopener">在线查看</a><a class="action-button secondary" href="/api/payment-proofs/${encodeURIComponent(p.key)}?download=1">下载</a></div>`).join(''):o?.paymentProof?`<small>${esc(o.paymentProof)}（历史记录，无在线文件）</small>`:'—';
 };
-function orderPaymentProofs(o) {
-  const primary = o.paymentProofKey || o.paymentProof,
+function orderPaymentProofs(o, {orderDetail = false} = {}) {
+  const primary = o.paymentProofs?.length || o.paymentProofKey || o.paymentProof,
     supplement = o.supplementProofKey || o.supplementProof;
-  return `<div class="drawer-section"><h4>${o.cod ? "代收凭证" : "付款凭证"}</h4>${primary ? proofActions(o) : `<p>${Number(o.refundBalanceUsed || 0) > 0 ? "待返余额抵扣，无单独付款凭证" : "尚未提交付款凭证"}</p>`}</div>${supplement ? `<div class="drawer-section"><h4>补差额凭证</h4>${proofActions({paymentProofKey:o.supplementProofKey,paymentProof:o.supplementProof})}</div>` : ""}`;
+  let content = "";
+  if (primary) {
+    content = proofActions(o);
+  } else if (o.channelModel === "prepaid") {
+    if (!orderDetail) content = "<p>本单收付款记录保存在渠道流水中。</p>";
+  } else {
+    content = `<p>${Number(o.refundBalanceUsed || 0) > 0 ? "待返余额抵扣，无单独付款凭证" : "尚未提交付款凭证"}</p>`;
+  }
+  const section = content ? `<div class="drawer-section"><h4>${o.cod ? "代收凭证" : "付款凭证"}</h4>${content}</div>` : "";
+  return section + (supplement ? `<div class="drawer-section"><h4>补差额凭证</h4>${proofActions({paymentProofKey:o.supplementProofKey,paymentProof:o.supplementProof})}</div>` : "");
 }
 function openOrderPaymentProofs(orderNo) {
   const o=db.orders.find(x=>x.orderNo===orderNo);
@@ -7280,7 +7289,7 @@ function openOrderDetail(orderNo) {
       })
       .join(
         "",
-      )}<div class="purchase-detail-empty hidden" id="order-detail-empty">没有匹配的 SKU</div></div></div></div><div class="cod-card purchase-cost-summary"><div class="formula-row"><span>商品金额</span><strong>${o.fxPending?"待核算":money(products)}</strong></div><div class="formula-row"><span>操作费</span><strong>${money(charges.operation)}</strong></div><div class="formula-row"><span>物流费</span><strong>${money(charges.logistics)}</strong></div><div class="formula-total"><span>订单费用合计</span><strong>${o.fxPending?"待核算":money(charges.total)}</strong></div>${showDirectPayment ? distributorDirectPaymentSummary(o, charges, {statementEntries:entries}) : ""}</div>${o.cod && !o.fxPending ? codOrderDetail(lines) : ""}${orderFxDetail(lines)}${orderPaymentProofs(o)}${refundRecordDetail(o)}${cancellation}${distributorStatementDetail(orderNo, showDirectPayment)}<div class="drawer-section"><h4>流程状态</h4><div class="purchase-summary-grid"><div><span>发货来源</span><strong>${fulfillmentSourceLabel(o)}</strong><small data-i18n-raw>${esc(o.fulfillmentSourceReason || "")}</small></div><div><span>订单审核</span><strong>${esc(orderReviewState(o))}</strong></div><div><span>付款</span><strong>${esc(o.paymentStatus || "—")}</strong></div><div><span>履约</span><strong>${esc(fulfillmentDisplayStatus(o,lines) || "—")}</strong></div><div><span>物流单号</span>${orderTrackingMarkup(lines)}</div></div></div>`,
+      )}<div class="purchase-detail-empty hidden" id="order-detail-empty">没有匹配的 SKU</div></div></div></div><div class="cod-card purchase-cost-summary"><div class="formula-row"><span>商品金额</span><strong>${o.fxPending?"待核算":money(products)}</strong></div><div class="formula-row"><span>操作费</span><strong>${money(charges.operation)}</strong></div><div class="formula-row"><span>物流费</span><strong>${money(charges.logistics)}</strong></div><div class="formula-total"><span>订单费用合计</span><strong>${o.fxPending?"待核算":money(charges.total)}</strong></div>${showDirectPayment ? distributorDirectPaymentSummary(o, charges, {statementEntries:entries}) : ""}</div>${o.cod && !o.fxPending ? codOrderDetail(lines) : ""}${orderFxDetail(lines)}${orderPaymentProofs(o, {orderDetail:true})}${refundRecordDetail(o)}${cancellation}${distributorStatementDetail(orderNo, showDirectPayment)}<div class="drawer-section"><h4>流程状态</h4><div class="purchase-summary-grid"><div><span>发货来源</span><strong>${fulfillmentSourceLabel(o)}</strong><small data-i18n-raw>${esc(o.fulfillmentSourceReason || "")}</small></div><div><span>订单审核</span><strong>${esc(orderReviewState(o))}</strong></div><div><span>付款</span><strong>${esc(o.paymentStatus || "—")}</strong></div><div><span>履约</span><strong>${esc(fulfillmentDisplayStatus(o,lines) || "—")}</strong></div><div><span>物流单号</span>${orderTrackingMarkup(lines)}</div></div></div>`,
   );
   if(currentRole==='finance' && o.channelModel==='prepaid')appendFinanceOrderJournal(orderNo);
 }

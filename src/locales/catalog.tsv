@@ -1108,6 +1108,7 @@ SKU 的名称、品类、币种或价格不合法	Invalid SKU name, category, cu
 补差额凭证	Balance payment receipt	Comprobante de pago de la diferencia
 待返余额抵扣，无单独付款凭证	Paid using refund balance; no separate payment receipt	Pagado con saldo de reembolso; sin comprobante separado
 尚未提交付款凭证	No payment receipt submitted yet	Aún no se ha presentado un comprobante de pago
+本单收付款记录保存在渠道流水中。	Payments and refunds for this order are recorded in the channel ledger.	Los cobros y reembolsos de este pedido se registran en el libro de movimientos del canal.
 已返还分销商总金额	Total refunded to distributors	Total reembolsado a distribuidores
 按订单日期筛选	Filtered by order date	Filtrado por fecha del pedido
 单缺少实际返款金额	orders missing actual refund amounts	pedidos sin importe real de reembolso
