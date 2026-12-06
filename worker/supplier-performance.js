@@ -122,7 +122,7 @@ async function readSupplierTradingLines(env,state,supplierIds){
  const ids=Array.isArray(supplierIds)?supplierIds:[supplierIds];
  if(!ids.length)return [];
  const selected=JSON.stringify(ids);
- const [tasks,events]=await Promise.all([
+ const [tasks,events,returnOffsets]=await Promise.all([
   env.DB.prepare(`SELECT t.id,t.supplier_id,t.order_no,t.payload,t.shipped_inventory_mode,
    b.items AS bill_items,b.currency AS bill_currency,b.task_snapshot FROM supplier_tasks t
    LEFT JOIN supplier_bills b ON b.task_id=t.id AND b.supplier_id=t.supplier_id
@@ -130,7 +130,8 @@ async function readSupplierTradingLines(env,state,supplierIds){
   env.DB.prepare(`SELECT e.task_id,e.action,e.created_at,e.detail FROM supplier_bill_events e
    JOIN supplier_tasks t ON t.id=e.task_id WHERE t.supplier_id IN (SELECT value FROM json_each(?))
    AND t.status NOT IN ('已撤回','待放行') AND e.action IN ('auto_generate','approve')
-   ORDER BY e.created_at,e.rowid`).bind(selected).all()
+   ORDER BY e.created_at,e.rowid`).bind(selected).all(),
+  env.DB.prepare('SELECT * FROM supplier_return_offset_details WHERE supplier_id IN (SELECT value FROM json_each(?))').bind(selected).all()
  ]);
  const byOrder=new Map(),byTask=new Map(),issues=new Map();
  for(const line of state.orders||[]){
@@ -156,6 +157,12 @@ async function readSupplierTradingLines(env,state,supplierIds){
   rows.push({supplierId,taskId:receipt.taskId,orderNo:receipt.orderNo,sku:receipt.sku,date:receipt.date,
    qty:receipt.qty,kind:'stock_return',currency:sale.currency,costCurrency:receipt.currency,revenueCents:0,
    costCents:-receipt.costCents,profitCents:sale.currency===receipt.currency?receipt.costCents:null});
+ }
+ for(const o of returnOffsets.results||[]){
+  const source={supplierId:o.supplier_id,taskId:o.source_task_id,orderNo:o.source_order_no,sku:o.sku,
+   qty:0,currency:o.currency,costCurrency:o.currency,costCents:0};
+  rows.push({...source,date:supplierTradingDay(o.approved_at),kind:'refund',revenueCents:-o.amount_cents,profitCents:-o.amount_cents});
+  if(o.released_at)rows.push({...source,date:supplierTradingDay(o.released_at),kind:'adjustment',revenueCents:o.amount_cents,profitCents:o.amount_cents});
  }
  return rows.filter(r=>!r.date || r.date<=today);
 }

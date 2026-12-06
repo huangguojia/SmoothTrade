@@ -131,4 +131,4 @@ async function acceptSupplierSettlements({s1,s2,ops,finance},no,vendors){
   }
   return suppliers;
 }
-module.exports={acceptSupplierSettlements,settlementTab,acknowledgeBill,openBatch,checkBatches};
+module.exports={acceptSupplierSettlements,settlementTab,acknowledgeBill,createBatch,openBatch,checkBatches};
