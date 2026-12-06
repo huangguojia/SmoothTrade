@@ -69,6 +69,8 @@ Sites 后端与 Cloudflare D1 持久化；关键业务变更由服务端校验�
 采购订单数	Purchase orders	Pedidos de compra
 含已取消订单	Includes canceled orders	Incluye pedidos cancelados
 已确认订单金额	Confirmed order value	Importe de pedidos confirmados
+一级已收款	Payment received by the parent distributor	Cobro confirmado por el distribuidor superior
+订单费用已随预存款冻结	Order fees are included in the reserved deposit	Los cargos del pedido están incluidos en el saldo reservado
 逐单金额明细	Amounts by order	Importes por pedido
 每笔订单计入金额	Contribution from each order	Importe incluido por pedido
 返回金额明细	Back to amounts by order	Volver a los importes por pedido

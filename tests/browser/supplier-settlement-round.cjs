@@ -28,7 +28,7 @@ async function createBatch(v,no){
   check(v.name+' 申请预览',await v.page.locator('#drawer-content .supplier-unified-total strong').innerText(),dollar(v.amount));
   const {id}=await write(v.page,v.page.locator('[data-settlement-create]'),'/supplier-settlements/create');
   assert(id);v.id=id;
-  console.log('第四轮结算单',v.name,no,id);
+  console.log('供应商结算单',v.name,no,id);
 }
 
 const stages={

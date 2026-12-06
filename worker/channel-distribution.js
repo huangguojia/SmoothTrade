@@ -63,6 +63,17 @@ function channelGoodsBySku(items,lines) {
   }
   return amounts;
 }
+// A rejected order can be submitted again under the same order number with a new receipt.
+function currentPrepaidReceipt(funding,refunds) {
+  if(!funding.receiptId)return {parentReceived:0,parentRefunded:0,parentRefundDue:0};
+  let refunded=0,pending=0;
+  for(const r of refunds) {
+    if(r.receiptId!==funding.receiptId)continue;
+    if(r.status==='已退款')refunded+=r.amount;
+    if(r.status==='待一级退款')pending+=r.amount;
+  }
+  return {parentReceived:funding.due/100,parentRefunded:refunded/100,parentRefundDue:pending/100};
+}
 function channelSales(state) {
   const book=channelBook(state), groups=new Map();
   for(const line of state.orders) {
@@ -112,7 +123,7 @@ function channelSales(state) {
       const reversal=ref.filter(r=>r.creditId && r.receiptId===f.receiptId).reduce((n,r)=>n+r.reversal,0);
       const cancel=ref.find(r=>r.kind==='cancel' && r.creditId && r.receiptId===f.receiptId);
       Object.assign(result,{model:sale.model,referenceNo:h.referenceNo||'',retailMethod:sale.retailMethod||h.channelRetailMethod||'direct',
-        stage:f.stage,holdId:f.holdId,due:f.due,received,charged,credits,refunded,outstanding,
+        stage:f.stage,holdId:f.holdId,due:f.due,received,charged,credits,refunded,outstanding,currentReceipt:currentPrepaidReceipt(f,ref),
         cancelRefunded:cancel?.status==='已退款'?cancel.amount:0,
         reserved:f.stage==='held'?f.cost:0,cost:f.cost,fees:f.fees,refundAmount:refunded,gross:margin,reversal,net:margin-reversal,available:0,
         status:outstanding?'待一级退款':voided?'已取消':h.cancellationStatus==='待运营审核'?'取消待审核':f.stage==='released'?'已解冻':f.stage==='held'?(f.receiptId||!f.due?'待审核扣款':'待一级确认收款'):held?'退款审核中':posted.some(r=>r.kind!=='cancel')?'退款已登记':'已扣款'});
@@ -542,6 +553,6 @@ async function channelApi(req,env,u) {
 function channelAccounting(state) {
   const result={};
   for(const s of channelSales(state)) result[s.orderNo]=s.model==='prepaid'?{channelExpense:0,afterSaleRefund:s.credits/100,received:s.received,reserved:s.reserved,
-    due:s.due,charged:s.charged,credited:s.credits,cancelRefunded:s.cancelRefunded,outstanding:s.outstanding}:{channelExpense:s.voided?0:s.net/100,afterSaleRefund:s.refundAmount/100};
+    due:s.due,charged:s.charged,credited:s.credits,currentReceipt:s.currentReceipt,cancelRefunded:s.cancelRefunded,outstanding:s.outstanding}:{channelExpense:s.voided?0:s.net/100,afterSaleRefund:s.refundAmount/100};
   return result;
 }

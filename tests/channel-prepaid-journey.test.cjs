@@ -195,12 +195,16 @@ async function journey(origin,password,root){
   const cancellation=(await view(a)).refunds.at(-1);
   await post(a,'parent_refund',{id:cancellation.id,...bank('REJECT-REFUND',39)});
   await action(b,rejected,'update_rejected',draft);
+  const receiptState=async()=> (await ops('state')).state.channelAccounting[rejected].currentReceipt;
+  assert.deepEqual(await receiptState(),{parentReceived:0,parentRefunded:0,parentRefundDue:0});
   await post(a,'parent_receipt',{orderNo:rejected,holdId:await holdId(rejected),...bank('CANCEL-39',39)});
+  assert.deepEqual(await receiptState(),{parentReceived:39,parentRefunded:0,parentRefundDue:0});
   await action(ops,rejected,'review_order',review);
   await action(b,rejected,'request_cancel',{reason:'取消未发货订单'});
   await action(ops,rejected,'decide_cancel',{approved:true,note:'同意'});
   await funds(3300,0);
   await post(a,'parent_refund',{id:(await view(a)).refunds.at(-1).id,...bank('CANCEL-REFUND',39)});
+  assert.deepEqual(await receiptState(),{parentReceived:39,parentRefunded:39,parentRefundDue:0});
   await funds(3300,0);
   const cancelled=(await view(a)).walletSales.find(s=>s.orderNo===rejected);
   assert.deepEqual([cancelled.received,cancelled.refunded,cancelled.charged,cancelled.credits,cancelled.net],[7800,7800,3300,3300,0]);

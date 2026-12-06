@@ -15,6 +15,13 @@ const batch=id=>db.prepare('SELECT * FROM supplier_settlements WHERE id=?').get(
 async function action(id,act,u,extra={}){return call('/'+id+'/action',u,{action:act,version:batch(id).version,...extra});}
 async function create(ids,requestId=uuid()){return call('/create',supplier,{taskIds:ids,versions:Object.fromEntries(ids.map(id=>[id,1])),requestId});}
 (async()=>{
+assert.equal(c.settlementDay('2026-12-06T15:59:59Z'),'2026-12-06');
+assert.equal(c.settlementDay('2026-12-06T16:00:00Z'),'2026-12-07');
+assert.equal(c.settlementDay('2026-12-07'),'2026-12-07');
+assert.equal(c.settlementDay('2026-02-30T16:00:00Z'),null);
+const monthEnd=[{date:'2026-12-31',deliveredAt:'2026-12-31T16:00:00Z'}];
+assert.equal(c.settlementOrderSchedule(monthEnd,{settlement_days:1}).dueDate,'2027-01-02');
+assert.equal(c.settlementOrderSchedule(monthEnd,{settlement_mode:'monthly',settlement_payment_day:15}).dueDate,'2027-01-15');
 seed('O1');db.exec("UPDATE supplier_tasks SET status='已发货' WHERE id='O1'");seed('O2');seed('UNSIGNED',{signed:false});seed('OTHER',{owner:'X'});seed('USD',{currency:'USD'});seed('BADDATE',{date:'2026-02-30'});seed('OLD');db.prepare("INSERT INTO supplier_bill_payments VALUES('OLD',1,3000,'CNY','old-ref','原付款说明','2026-01-05','ops','old')").run();
 let r=await call('');assert.equal(r.status,200);assert.deepEqual(r.data.available.map(x=>x.taskId).sort(),['O1','O2','USD']);assert(r.data.excluded.some(x=>x.taskId==='BADDATE'));assert.equal(c.settlementDue('2026-01-31',30),'2026-03-02');assert.equal((await call('',{role:'distributor'})).status,403);
 seed('OLD-X',{owner:'X',orderNo:'OLD'});

@@ -3,7 +3,8 @@ let mounted=true,calls=0;const pending=[],list={scrollTop:88},host={innerHTML:''
 const empty=()=>({available:[],batches:[],payments:[],excluded:[],legacyPayments:[],today:'2026-11-09'});
 const timers=[],listeners={};
 const c={console,Date,Promise,setTimeout(fn){timers.push(fn)},sessionUser:{username:'sup.a',supplierId:'A'},currentRole:'supplier',currentPage:3,document:{visibilityState:'visible',addEventListener(name,fn){listeners[name]=fn},querySelector:()=>mounted?button:null,querySelectorAll:()=>[]},byId:id=>mounted?({'settlement-content':host,'settlement-metrics':metrics,'settlement-sync':sync,'settlement-status':select}[id]||null):null,esc:String,money:String,status:String,supplierRequest(){calls++;return new Promise((resolve,reject)=>pending.push({resolve,reject}));}};
-vm.createContext(c);vm.runInContext(fs.readFileSync('src/supplier-settlements.js','utf8'),c);const run=s=>vm.runInContext(s,c);
+vm.createContext(c);vm.runInContext(fs.readFileSync('shared/channel-portal.js','utf8'),c);
+vm.runInContext(fs.readFileSync('src/supplier-settlements.js','utf8'),c);const run=s=>vm.runInContext(s,c);
 (async()=>{
 let a=c.loadSettlementCenter(),b=c.loadSettlementCenter();assert.equal(calls,1);pending.shift().resolve(empty());await Promise.all([a,b]);assert.equal(button.disabled,false);
 let html=c.settlementPage();assert(!html.includes('首次加载结算记录'));assert(html.includes('0 笔可结算订单'));await c.prefetchSettlements();assert.equal(calls,1,'Repeated prefetch uses the cached data');assert.equal(list.scrollTop,88);

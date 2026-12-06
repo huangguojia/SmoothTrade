@@ -1,6 +1,6 @@
 const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
 const list={scrollTop:120},host={innerHTML:'',querySelector:()=>list},metrics={innerHTML:''},statusFilter={disabled:false},nodes={'settlement-content':host,'settlement-metrics':metrics,'settlement-status':statusFilter};
-const handlers={},messages=[];const c={console,toast:m=>messages.push(m),document:{addEventListener:(type,fn)=>(handlers[type]||=[]).push(fn),querySelectorAll:()=>[]},byId:id=>nodes[id],money:(v,c)=>`${c} ${v.toFixed(2)}`,esc:String,status:(s,t)=>`${s}:${t}`,setTimeout(){}};vm.createContext(c);vm.runInContext(fs.readFileSync('src/supplier-settlements.js','utf8'),c);c.currentRole='supplier';
+const handlers={},messages=[];const c={console,toast:m=>messages.push(m),document:{addEventListener:(type,fn)=>(handlers[type]||=[]).push(fn),querySelectorAll:()=>[]},byId:id=>nodes[id],money:(v,c)=>`${c} ${v.toFixed(2)}`,esc:String,status:(s,t)=>`${s}:${t}`,setTimeout(){}};vm.createContext(c);vm.runInContext(fs.readFileSync('shared/channel-portal.js','utf8'),c);vm.runInContext(fs.readFileSync('src/supplier-settlements.js','utf8'),c);c.currentRole='supplier';
 vm.runInContext("settlementData={today:'2026-11-08',available:[],batches:[],payments:[],legacyPayments:[],excluded:[]};renderSettlementCenter()",c);
 assert.match(host.innerHTML,/0 笔可结算订单/);
 assert.match(metrics.innerHTML,/USD 0\.00/);
@@ -26,6 +26,11 @@ vm.runInContext(`
 assert(host.innerHTML.includes('data-settlement-open="batch"'));
 vm.runInContext("settlementTab='payments';renderSettlementCenter()",c);
 assert(host.innerHTML.includes('BANK-ONE') && !host.innerHTML.includes('BANK-TWO'));
+vm.runInContext("settlementData.payments[0].paid_at='2026-12-06T16:00:00Z';renderSettlementCenter()",c);
+assert(host.innerHTML.includes('<td>2026-12-07</td>'));
+vm.runInContext("settlementData.batches[0].created_at='2026-12-31T16:00:00Z';settlementTab='batches';renderSettlementCenter()",c);
+assert(host.innerHTML.includes('batch<small>2027-01-01</small>'));
+vm.runInContext("settlementTab='payments'",c);
 vm.runInContext("settlementFilter.q='ORDER-B';renderSettlementCenter()",c);
 assert(!host.innerHTML.includes('BANK-ONE') && host.innerHTML.includes('BANK-TWO'));
 vm.runInContext("settlementFilter.q='合并结算';renderSettlementCenter()",c);

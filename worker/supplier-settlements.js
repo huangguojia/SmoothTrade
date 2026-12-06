@@ -1,5 +1,11 @@
 // Dedicated supplier settlement ledger; never browser app_state replacement.
-function settlementDay(value){const date=String(value||'').slice(0,10);return /^\d{4}-\d{2}-\d{2}$/.test(date)&&!Number.isNaN(Date.parse(date+'T00:00:00Z'))&&new Date(date+'T00:00:00Z').toISOString().slice(0,10)===date?date:null;}
+function settlementDay(value){
+ const text=String(value||''),date=text.slice(0,10);
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date+'T00:00:00Z'))||new Date(date+'T00:00:00Z').toISOString().slice(0,10)!==date)return null;
+ if(!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(text))return date;
+ const stamp=new Date(text);
+ return Number.isFinite(stamp.getTime())?stamp.toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'}):null;
+}
 function settlementToday(){return new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'});}
 function settlementDue(date,days){return new Date(Date.parse(date+'T00:00:00Z')+days*86400000).toISOString().slice(0,10);}
 function settlementSchedule(date,bill){
@@ -189,7 +195,7 @@ async function supplierSettlementsApi(req,env,u,url){
   }
   if(new Set(chosen.map(x=>x.bill.currency)).size!==1)return json({error:'不同币种请分别生成结算单'},422);
   const notDue=chosen.find(x=>x.due>settlementToday());if(notDue)return json({error:notDue.t.order_no+' 尚未到付款日（'+notDue.due+'），请移除后提交'},409);
-  const id='ST-'+stamp.slice(0,10).replaceAll('-','')+'-'+crypto.randomUUID(),token=crypto.randomUUID(),total=chosen.reduce((n,x)=>n+x.bill.total_cents,0);if(!Number.isSafeInteger(total)||total>1000000000)return json({error:'本批金额超出限制，请拆分批次'},422);
+  const id='ST-'+settlementDay(stamp).replaceAll('-','')+'-'+crypto.randomUUID(),token=crypto.randomUUID(),total=chosen.reduce((n,x)=>n+x.bill.total_cents,0);if(!Number.isSafeInteger(total)||total>1000000000)return json({error:'本批金额超出限制，请拆分批次'},422);
   const guard="EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=?) AND NOT EXISTS(SELECT 1 FROM json_each(?) j WHERE NOT EXISTS(SELECT 1 FROM supplier_bills b JOIN supplier_tasks t ON b.task_id=t.id WHERE b.task_id=json_extract(j.value,'$.id') AND b.version=json_extract(j.value,'$.billVersion') AND t.version=json_extract(j.value,'$.taskVersion')))",args=[row.version,JSON.stringify(chosen.map(({t,bill})=>({id:t.id,billVersion:bill.version,taskVersion:t.version})))];
   const writes=[env.DB.prepare("INSERT INTO supplier_settlements(id,supplier_id,request_id,currency,due_date,total_cents,status,note,created_at,created_by,updated_at,mutation_id) SELECT ?,?,?,?,?,?,'待审核',?,?,?,?,? WHERE "+guard).bind(id,u.supplierId,b.requestId,chosen[0].bill.currency,chosen.map(x=>x.due).sort()[0],total,String(b.note||'').slice(0,1000),stamp,u.username,stamp,token,...args)];
   const saved='EXISTS(SELECT 1 FROM supplier_settlements WHERE id=? AND mutation_id=?)',savedArgs=[id,token];

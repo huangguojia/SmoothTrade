@@ -1184,14 +1184,15 @@ function paymentBadge(v) {
   );
 }
 function orderPaymentBadge(o) {
-  if(o.channelModel==='prepaid' && o.parentReceived!==undefined){
-    if(o.parentRefundDue)return status("待一级退款","amber");
-    if(o.parentRefunded){
-      const partial=o.parentRefunded<o.parentReceived;
+  if(o.channelModel==='prepaid'){
+    const receipt=db.channelAccounting?.[o.orderNo]?.currentReceipt ?? o;
+    if(receipt.parentRefundDue)return status("待一级退款","amber");
+    if(receipt.parentRefunded){
+      const partial=receipt.parentRefunded<receipt.parentReceived;
       if(o.channelRetailMethod==='balance')return status(partial?'余额已部分退回':'余额已退回','green');
       return status(partial?'一级已部分退款':'一级已退款','green');
     }
-    if(o.parentReceived)return status("一级已收款","green");
+    if(receipt.parentReceived)return status("一级已收款","green");
   }
   return o.guaranteeStatus === "已担保" && o.paymentStatus === "已付款"
     ? status("待核实代收","amber") : paymentBadge(o.paymentStatus);
@@ -1888,7 +1889,7 @@ function openOrderReview(orderNo) {
     const accounting=db.channelAccounting?.[orderNo];
     const rows=byId('order-review-note').closest('.drawer-section').querySelectorAll('.detail-row');
     rows[0].textContent='订单费用已随预存款冻结';
-    rows[1].textContent=`一级已收 ${money(accounting?.received/100)} · 本单冻结 ${money(accounting?.reserved/100)}`;
+    rows[1].textContent=`一级已收 ${money(accounting?.currentReceipt?.parentReceived ?? 0)} · 本单冻结 ${money(accounting?.reserved/100)}`;
   }
   if(o.paymentProofKey){
     byId('order-review-note').closest('.drawer-section').insertAdjacentHTML('beforeend',`<div class="drawer-section"><h4>随订单提交的收款资料</h4>${proofActions(o)}<p>${esc(o.paymentMethod||'')} · ${esc(o.paymentNote||'')}</p><div class="payment-amounts"><label>核实到账金额（USD）<input id="combined-paid" type="number" min="0.01" step="0.01" value="${Number(o.paidAmount||0)}"></label><label>交易流水号<input id="combined-reference" value="${esc(o.paymentReference||'')}"></label></div><label>本次审核<select id="combined-decision"><option value="confirm">确认订单与收款</option><option value="pending">订单通过，付款待核实</option></select></label>${o.cod?'<label>待返余额抵扣后仍有差额时<select id="combined-mode"><option value="topup">等待补付剩余差额后放行</option><option value="credit">剩余差额使用授信（需填写审核原因）</option></select></label>':''}<p class="field-hint">按本次审核锁定后的费用核销。金额不符保留凭证并标记付款异常，不会自动放行或重复抵扣待返余额。</p></div>`);
@@ -2296,7 +2297,9 @@ function operationsOrdersTable(groups) {
         fees = o.fxPending ? "汇率待更新 · 美元金额待核算" :
           review === "已确认"
             ? `${money(charges.total)}<small>商品 ${money(charges.products)} · 操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</small>`
-            : `<strong>默认操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong><small>待运营审核，可按单修改</small>`,
+            : o.channelModel==='prepaid'
+              ? `<strong>操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong>${review === "待运营审核" && !isVoidedOrder(o) ? "<small>订单费用已随预存款冻结</small>" : ""}`
+              : `<strong>默认操作 ${money(charges.operation)} · 物流 ${money(charges.logistics)}</strong><small>待运营审核，可按单修改</small>`,
         refund = o.fxPending && cod ? "代收结算待核算" : cod
           ? `<strong>代收 ${money(cod.collected)}</strong><small>手续费 ${money(cod.fee)} · ${codSettlementText(o,cod)}</small><small>${esc(o.settlementStatus || "待订单审核")}</small>`
           : "非代收",
@@ -7398,7 +7401,7 @@ function openOrderDetail(orderNo) {
       })
       .join(
         "",
-      )}<div class="purchase-detail-empty hidden" id="order-detail-empty">没有匹配的 SKU</div></div></div></div><div class="cod-card purchase-cost-summary"><div class="formula-row"><span>商品金额</span><strong>${o.fxPending?"待核算":money(products)}</strong></div><div class="formula-row"><span>操作费</span><strong>${money(charges.operation)}</strong></div><div class="formula-row"><span>物流费</span><strong>${money(charges.logistics)}</strong></div><div class="formula-total"><span>订单费用合计</span><strong>${o.fxPending?"待核算":money(charges.total)}</strong></div>${showDirectPayment ? distributorDirectPaymentSummary(o, charges, {statementEntries:entries}) : ""}</div>${o.cod && !o.fxPending ? codOrderDetail(lines) : ""}${orderFxDetail(lines)}${orderPaymentProofs(o, {orderDetail:true})}${refundRecordDetail(o)}${cancellation}${distributorStatementDetail(orderNo, showDirectPayment)}<div class="drawer-section"><h4>流程状态</h4><div class="purchase-summary-grid"><div><span>发货来源</span><strong>${fulfillmentSourceLabel(o)}</strong><small data-i18n-raw>${esc(o.fulfillmentSourceReason || "")}</small></div><div><span>订单审核</span><strong>${esc(orderReviewState(o))}</strong></div><div><span>付款</span><strong>${esc(o.paymentStatus || "—")}</strong></div><div><span>履约</span><strong>${esc(fulfillmentDisplayStatus(o,lines) || "—")}</strong></div><div><span>物流单号</span>${orderTrackingMarkup(lines)}</div></div></div>`,
+      )}<div class="purchase-detail-empty hidden" id="order-detail-empty">没有匹配的 SKU</div></div></div></div><div class="cod-card purchase-cost-summary"><div class="formula-row"><span>商品金额</span><strong>${o.fxPending?"待核算":money(products)}</strong></div><div class="formula-row"><span>操作费</span><strong>${money(charges.operation)}</strong></div><div class="formula-row"><span>物流费</span><strong>${money(charges.logistics)}</strong></div><div class="formula-total"><span>订单费用合计</span><strong>${o.fxPending?"待核算":money(charges.total)}</strong></div>${showDirectPayment ? distributorDirectPaymentSummary(o, charges, {statementEntries:entries}) : ""}</div>${o.cod && !o.fxPending ? codOrderDetail(lines) : ""}${orderFxDetail(lines)}${orderPaymentProofs(o, {orderDetail:true})}${refundRecordDetail(o)}${cancellation}${distributorStatementDetail(orderNo, showDirectPayment)}<div class="drawer-section"><h4>流程状态</h4><div class="purchase-summary-grid"><div><span>发货来源</span><strong>${fulfillmentSourceLabel(o)}</strong><small data-i18n-raw>${esc(o.fulfillmentSourceReason || "")}</small></div><div><span>订单审核</span><strong>${esc(orderReviewState(o))}</strong></div><div><span>付款</span><strong>${o.channelModel==="prepaid" ? orderPaymentBadge(o) : esc(o.paymentStatus || "—")}</strong></div><div><span>履约</span><strong>${esc(fulfillmentDisplayStatus(o,lines) || "—")}</strong></div><div><span>物流单号</span>${orderTrackingMarkup(lines)}</div></div></div>`,
   );
   if(currentRole==='finance' && o.channelModel==='prepaid')appendFinanceOrderJournal(orderNo);
 }

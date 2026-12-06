@@ -1027,10 +1027,7 @@ function publicState(state, u) {
         const sale=prepaidSale(state,line.orderNo);
         line.channelPayee=channelCustomer(state,sale.parentId)?.name;
         line.channelRetailTotal=sale.funding.due/100;
-        line.parentReceived=sale.funding.receiptId?line.channelRetailTotal:0;
-        const returns=state.channelProgram.refunds.filter(r=>r.orderNo===line.orderNo && r.receiptId===sale.funding.receiptId);
-        line.parentRefunded=returns.filter(r=>r.status==='已退款').reduce((n,r)=>n+r.amount,0)/100;
-        line.parentRefundDue=returns.filter(r=>r.status==='待一级退款').reduce((n,r)=>n+r.amount,0)/100;
+        Object.assign(line,currentPrepaidReceipt(sale.funding,state.channelProgram.refunds.filter(r=>r.orderNo===line.orderNo)));
       }
       for (const key of internalOrderCosts) delete line[key];
       const visibleSource=a=>a && a.orderNo!==line.orderNo && sources.has(a.orderNo);
