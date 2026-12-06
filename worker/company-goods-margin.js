@@ -44,7 +44,7 @@ function companyGoodsMargin(state, suppliers, tradingLines, filters) {
       if (line.channelModel==='prepaid') salesCents=line.channelWholesaleCents;
     }
     const supply = usd(event.revenueCents, event.currency, line);
-    append(owner, line, event.date, sale ? '签收' : '供货核价调整', {
+    append(owner, line, event.date, sale ? '签收' : event.kind==='stock_return' ? '退货入库' : '供货核价调整', {
       salesCents, refundCents:0, internalCents:self ? supply : 0,
       externalCostCents:self ? 0 : supply, selfCostCents:self ? usd(event.costCents, event.costCurrency, line) : 0,
     });

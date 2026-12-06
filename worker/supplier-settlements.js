@@ -144,6 +144,7 @@ async function supplierSettlementsApi(req,env,u,url){
    date:snapshots[index].dueDate||b.due_date,amount:item.amount_cents-item.paid_cents,
   })).filter(row=>row.amount>0);
   return {...b,orderNos:[...new Set(items.map(i=>i.order_no))],remaining_cents:released?0:b.total_cents-b.paid_cents,unpaidSchedule,
+   stockReturnCount:settledStockReturns(state,b,items).length,
    mode:modes.length===1?modes[0]:'mixed',period:periods.length===1?periods[0]:'',periods,modes,
    mixedTerms:modes.length>1||periods.length>1||new Set(dates).size>1,
    periodStart:first.periodStart||'',periodEnd:first.periodEnd||'',basis:first.basis||'signed_date',
@@ -232,7 +233,7 @@ async function supplierSettlementsApi(req,env,u,url){
    WHERE p.batch_id=? ORDER BY r.rowid`);
   const items=batchItems(id),reverseOrder=settlementItemsInOrder(items,batch.due_date).reverse();
   const replacements=new Set(payments.filter(p=>p.replaces_payment_id).map(p=>p.id));
-  return json({batch:present(batch),items:items.map(i=>{
+  return json({batch:present(batch),stockReturns:settledStockReturns(state,batch,items),items:items.map(i=>{
    const rows=allocations.filter(a=>a.task_id===i.task_id);
    return {...i,snapshot:JSON.parse(i.snapshot),remaining_cents:i.active?i.amount_cents-i.paid_cents:0,
     returned_cents:rows.reduce((n,a)=>n+a.returned_cents,0),

@@ -968,6 +968,8 @@ function publicState(state, u) {
   const out = structuredClone(normalizeState(state));
   const warehouseIssues = out.supplierStockBooks?.[out.legacyWarehouseSupplierId]?.issues;
   if (warehouseIssues?.length && u.role !== 'distributor') out.warehouseIssues = warehouseIssues;
+  const returns = out.supplierStockBooks?.[out.legacyWarehouseSupplierId]?.returns;
+  if (returns?.length && u.role !== 'distributor') out.stockReturns = returns.map(({sku,qty,date,costCents})=>({sku,qty,date,costCents}));
   delete out.supplierStockBooks;
   delete out.legacyWarehouseSupplierId;
   if (state.channelProgram) {
@@ -1884,6 +1886,12 @@ function serverInventory(state) {
     }
   }
   const legacyIssues = state.supplierStockBooks?.[state.legacyWarehouseSupplierId]?.issues || [];
+  for (const receipt of state.stockReturns || state.supplierStockBooks?.[state.legacyWarehouseSupplierId]?.returns || []) {
+    const item=map[receipt.sku];
+    if (!item) continue;
+    item.inQty+=receipt.qty;
+    item.cost+=receipt.costCents/100;
+  }
   for (const o of [...(state.orders || []), ...legacyIssues]) {
     if (isVoidedOrder(o) || o.fulfillmentSource === "external" || ["supplier","external"].includes(o.fulfillmentMode)) continue;
     if (!map[o.sku])
@@ -5264,7 +5272,7 @@ async function api(req, env, url, ctx) {
         return json({error:'请使用渠道业务入口'},403);
       if(oldState?.channelProgram && body.changes?.some(c=>c.field==='orders' && !channelOrderPatchAllowed(oldState,c,u)))
         return json({error:'渠道订单请由二级账号创建，审核和履约请使用订单操作'},403);
-      if(body.changes?.some(c=>['warehouseIssues','supplierStockBooks','legacyWarehouseSupplierId'].includes(c.field)))
+      if(body.changes?.some(c=>['warehouseIssues','stockReturns','supplierStockBooks','legacyWarehouseSupplierId'].includes(c.field)))
         return json({error:'供货方台账只能通过供应商工作台更新'},403);
       if(u.role==='operations' && body.changes?.some(c=>c.field==='purchases'||c.field==='purchaseSequence'))
         return json({error:'请使用供应商账号登记采购入库'},403);

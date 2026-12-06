@@ -202,10 +202,14 @@ async function run(origin,password) {
       check(v.name+' 出库件数和成本（美分）',issues.map(r=>[r.sku,r.qty,r.costCents]),v===own?[[v.sku,2,1000]]:[]);
     }
     console.log('PASS 双供应商同一预存款订单从导入至结清',no,track1,track2);
-    if(process.argv.includes('--after-sale')){
+    if(process.argv.includes('--after-sale') || process.argv.includes('--receive-return')){
       const {acceptSettledReturn}=require('./prepaid-dual-supplier-return.cjs');
       const api={a:parentApi,b:childApi,ops:operator,finance:await signIn(origin,'finance',password)};
       await acceptSettledReturn(ctx,api,no,vendors,settled);
+      if(process.argv.includes('--receive-return')){
+        const {acceptPhysicalReturn}=require('./supplier-physical-return.cjs');
+        await acceptPhysicalReturn(origin,password,no);
+      }
     }
   }});
 }

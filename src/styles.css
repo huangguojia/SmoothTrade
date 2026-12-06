@@ -1424,6 +1424,8 @@ body.supplier-portal-mode .supplier-overview-metric strong .supplier-metric-amou
 .supplier-metric-detail>button {justify-self:start}
 #supplier-earnings {overflow-y:auto}
 #supplier-valued-inventory {display:flex;flex-direction:column;min-height:0}
+#workspace-content:has(#supplier-stock-returns){overflow-y:auto}
+#supplier-stock-returns small{display:block;overflow-wrap:anywhere}
 #supplier-valued-inventory>.panel {flex:1}
 .supplier-stock-history {padding:12px;border:1px solid var(--line);border-radius:var(--radius);background:#fff}
 .supplier-stock-history summary {cursor:pointer;color:var(--brand-strong);font-weight:600}

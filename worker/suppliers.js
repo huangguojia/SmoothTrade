@@ -13,7 +13,7 @@ function supplierStockView(state,id,catalog){
  for(const item of catalog)if(item.supplierId===id)codes.add(item.sku);
  const skus=(state.skus||[]).filter(s=>codes.has(s.sku)).map(({sku,name,category,currency,lowStock})=>({sku,name,category,currency,lowStock}));
  const categories=[...new Set(skus.map(s=>s.category))];
- return {skus,categories,assignedCategories:categories,orders:[...orders,...issues],purchases,
+ return {skus,categories,assignedCategories:categories,orders:[...orders,...issues],purchases,stockReturns:book.returns||[],
    purchaseSequence:(legacy?state.purchaseSequence:book.purchaseSequence)||0,customers:[],systemUsers:[],auditLogs:[],
    collectionMethodConfig:{},priceOverrides:{},categoryMarkups:{}};
 }
@@ -159,6 +159,7 @@ async function suppliersApi(req,env,u,url){
  const row=await env.DB.prepare('SELECT payload,version FROM business_state WHERE id=1').first(),state=row?JSON.parse(row.payload):{};
  if(!row)return json({error:'系统尚未初始化'},409);
  if(path==='/api/suppliers/performance')return supplierPerformanceApi(req,env,u,url,state);
+ if(path==='/api/suppliers/stock-returns')return await supplierStockReturnsApi(req,env,u,state,row.version);
  const orderLines=new Map();for(const x of state.orders||[]){if(!orderLines.has(x.orderNo))orderLines.set(x.orderNo,[]);orderLines.get(x.orderNo).push(x);}
  const linesFor=no=>orderLines.get(no)||[];
  if(/^\/api\/suppliers\/[^/]+\/legacy-stock$/.test(path)&&method==='POST'){

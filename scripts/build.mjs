@@ -18,7 +18,7 @@ const settlementWorker=await readFile(new URL('worker/supplier-settlements.js',r
 const settlementUi=await readFile(new URL('src/supplier-settlements.js',root),'utf8');
 const supplierPricesWorker=await readFile(new URL("worker/supplier-prices.js",root),"utf8");
 const supplierFinanceWorker=(await Promise.all(["worker/supplier-finance.js","worker/company-goods-margin.js"].map(file=>readFile(new URL(file,root),"utf8")))).join("\n");
-const supplierWorker=(await Promise.all(['worker/suppliers.js','worker/supplier-performance.js'].map(path=>readFile(new URL(path,root),'utf8')))).join('\n');
+const supplierWorker=(await Promise.all(['worker/suppliers.js','worker/supplier-performance.js','worker/supplier-stock-returns.js'].map(path=>readFile(new URL(path,root),'utf8')))).join('\n');
 const skuReviewsWorker=await readFile(new URL('worker/sku-reviews.js',root),'utf8');
 const skuReviewsUi=await readFile(new URL('src/sku-reviews.js',root),'utf8');
 const supplierUi=await readFile(new URL('src/suppliers.js',root),'utf8');

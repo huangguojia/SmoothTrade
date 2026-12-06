@@ -149,8 +149,15 @@ async function readSupplierTradingLines(env,state,supplierIds){
   issues.set(key,issues.has(key)?null:issue);
  }
  const today=settlementToday();
- return (tasks.results||[]).flatMap(t=>supplierTaskTradingRows(t,byOrder.get(t.order_no)||[],byTask.get(t.id)||[],issues))
-  .filter(r=>!r.date || r.date<=today);
+ const rows=(tasks.results||[]).flatMap(t=>supplierTaskTradingRows(t,byOrder.get(t.order_no)||[],byTask.get(t.id)||[],issues));
+ for(const supplierId of ids)for(const receipt of state.supplierStockBooks?.[supplierId]?.returns||[]){
+  const sale=rows.find(r=>r.kind==='sale' && r.taskId===receipt.taskId && r.sku===receipt.sku);
+  if(!sale)continue;
+  rows.push({supplierId,taskId:receipt.taskId,orderNo:receipt.orderNo,sku:receipt.sku,date:receipt.date,
+   qty:receipt.qty,kind:'stock_return',currency:sale.currency,costCurrency:receipt.currency,revenueCents:0,
+   costCents:-receipt.costCents,profitCents:sale.currency===receipt.currency?receipt.costCents:null});
+ }
+ return rows.filter(r=>!r.date || r.date<=today);
 }
 
 function supplierPerformanceStock(view,mode,tasks,orderLines){

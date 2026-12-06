@@ -311,6 +311,43 @@ function supplierMetricAmounts(rows,field,zero,missing=()=> '成本待补'){
    return `<span class="supplier-metric-amount">${value}</span>`;
  }).join('');
 }
+async function loadSupplierStockReturns(){
+ const host=byId('supplier-stock-returns');
+ if(!host || currentRole!=='supplier')return;
+ try{
+  const {rows}=await supplierRequest('suppliers/stock-returns');
+  if(host!==byId('supplier-stock-returns'))return;
+  host.innerHTML=panel('退货签收入库','核对实收商品与数量后，按原出库成本入账。',table(
+   ['原订单 / 售后单','SKU','退回数量','入库成本合计','状态','签收记录'],
+   rows.map(r=>[esc(r.orderNo)+'<small>'+esc(r.refundId)+'</small>',esc(r.sku),r.qty,
+    supplierMoney(r.costCents,r.currency),esc(r.status),r.status==='待签收入库'?
+      '<button class="action-button" data-receive-stock-return="'+esc(r.refundId)+'">签收并入库</button>':
+      r.id?esc(r.receivedBy)+' · '+esc(r.date)+'<small>'+esc(r.id)+'</small>':'—']),
+   '','0 笔退货记录'));
+ }catch(e){if(host===byId('supplier-stock-returns'))host.textContent=e.message;}
+}
+
+document.addEventListener('click',async e=>{
+ const button=e.target.closest('[data-receive-stock-return]');
+ if(!button || button.disabled || currentRole!=='supplier')return;
+ const host=byId('supplier-stock-returns');
+ if(!window.confirm('确认已收到该行所列的全部退货，并将商品入库？'))return;
+ button.disabled=true;
+ try{
+  await supplierRequest('suppliers/stock-returns',{refundId:button.dataset.receiveStockReturn});
+  if(host!==byId('supplier-stock-returns'))return;
+  await hydrateState(()=>host===byId('supplier-stock-returns'));
+  await Promise.all([loadSupplierStockPanel(),loadSupplierStockReturns()]);
+  if(host===byId('supplier-stock-returns'))toast('退货已签收入库');
+ }catch(err){
+  if(host===byId('supplier-stock-returns')){
+   toast(err.message);
+   if(err.status===409)await hydrateState(()=>host===byId('supplier-stock-returns')).catch(e=>toast(e.message));
+   await Promise.all([loadSupplierStockPanel(),loadSupplierStockReturns()]);
+  }
+ }finally{button.disabled=false;}
+});
+
 async function loadSupplierStockPanel(){
  const host=byId('supplier-valued-inventory');
  if(!host||currentRole!=='supplier')return;
@@ -420,7 +457,7 @@ function supplierTaskLink(id,label='订单明细'){
  return `<button class="action-button secondary" data-supplier-task="${esc(id)}">${label}</button>`;
 }
 function supplierEarningKind(kind){
- return kind==='sale'?'签收供货':kind==='refund'?'供货冲减':'供货调整';
+ return kind==='sale'?'签收供货':kind==='stock_return'?'退货入库':kind==='refund'?'供货冲减':'供货调整';
 }
 function supplierMissingMargin(row){
  if(row.revenueCents==null)return '货款待核定';

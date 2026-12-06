@@ -1373,6 +1373,13 @@ function inventory() {
       x.avg = x.inQty ? x.cost / x.inQty : 0;
     });
   });
+  for(const receipt of db.stockReturns || []){
+    const item=map[receipt.sku];
+    if(!item)continue;
+    item.inQty+=receipt.qty;
+    item.cost+=receipt.costCents/100;
+    if(inPeriod(receipt.date))item.periodIn+=receipt.qty;
+  }
   [...db.orders,...(db.warehouseIssues || [])].forEach((o) => {
     if (!map[o.sku]) return;
     if (isVoidedOrder(o) || o.fulfillmentSource === "external" || ["supplier","external"].includes(o.fulfillmentMode)) return;
@@ -1848,7 +1855,8 @@ function supplierInventoryPage(page) {
     const heading=opHeader('库存管理',externallyManaged?'当前库存由外部系统管理，平台尚未同步实物数量和库存货值。':'按 SKU 查看本供应商的库存、出库数量与货值。','',{hideCustomer:true});
     if(externallyManaged)return heading+'<details class="supplier-stock-history"><summary>历史平台台账</summary>'+inventoryPanel(null,null,true)+'</details>';
     setTimeout(loadSupplierStockPanel,0);
-    return heading+'<div id="supplier-valued-inventory" aria-live="polite">正在读取库存台账…</div>';
+    setTimeout(loadSupplierStockReturns,0);
+    return heading+'<div id="supplier-stock-returns" aria-live="polite">正在读取退货记录…</div><div id="supplier-valued-inventory" aria-live="polite">正在读取库存台账…</div>';
   }
   const actions = '<button class="action-button secondary" data-template="purchase">下载采购模板</button><button class="primary-button" data-purchase-import>⇧ 导入采购</button>';
   return opHeader("采购入库", externallyManaged ? "当前库存由外部系统管理，发货无需在此登记采购入库。" : "登记本供应商采购批次、成本、实收及破损数量。", actions, {hideCustomer:true}) + purchaseBatchPanel();
