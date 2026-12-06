@@ -134,7 +134,14 @@ async function journey(origin,password,root){
   await post(a,'parent_receipt',{orderNo:second,holdId:await holdId(second),...bank('BUY2-39',39)});
   await action(ops,second,'review_order',review);
   await funds(0,0);
-  await action(b,second,'request_cancel',{reason:'发货前取消第二单'});
+  const cancelRequest={reason:'发货前取消第二单'};
+  await action(b,second,'request_cancel',cancelRequest);
+  assert.match((await action(b,second,'request_cancel',cancelRequest,409)).error,/正在等待运营处理/);
+  await funds(0,0);
+  const secondStatement=async()=>(await b('state')).state.distributorStatement.filter(r=>r.orderNo===second)
+    .map(r=>[r.kind,r.reference,r.voucher,r.amount,r.state]);
+  const originalPayment=['一级收款','BUY2-39','V-BUY2-39',39,'已到账'];
+  assert.deepEqual(await secondStatement(),[originalPayment]);
   for(const v of vendors) {
     const task=(await v.api('supplier-tasks')).tasks.find(t=>t.order_no===second);
     assert(task.blocked);
@@ -143,7 +150,10 @@ async function journey(origin,password,root){
   await action(ops,second,'decide_cancel',{approved:true,note:'两家均未发货'});
   await action(ops,second,'decide_cancel',{approved:true},409);
   await funds(3300,0);
-  const cancel2=(await view(a)).refunds.find(r=>r.orderNo===second);
+  const cancelRequests=(await view(a)).refunds.filter(r=>r.orderNo===second);
+  assert.equal(cancelRequests.length,1);
+  const [cancel2]=cancelRequests;
+  assert.deepEqual(await secondStatement(),[originalPayment]);
   for(const api of [a,b,finance]){
     const s=(await view(api)).walletSales.find(s=>s.orderNo===second);
     assert.deepEqual([s.refunded,s.outstanding,s.status],[0,3900,'待一级退款']);
@@ -151,7 +161,10 @@ async function journey(origin,password,root){
   }
   const secondRepay={action:'parent_refund',id:cancel2.id,requestId:randomUUID(),...bank('RET2-39',39)};
   await Promise.all([a('channels',secondRepay),a('channels',secondRepay)]);
+  await post(a,'parent_refund',{id:cancel2.id,...bank('RET2-39',39)},409);
   await post(a,'parent_refund',{id:cancel2.id,...bank('REPEAT2',39)},409);
+  await action(b,second,'request_cancel',cancelRequest,409);
+  assert.deepEqual(await secondStatement(),[originalPayment,['一级取消退款','RET2-39','V-RET2-39',39,'已退款']]);
   for(const api of [a,b,finance]){
     const data=await view(api);
     const pair=[no,second].map(n=>data.walletSales.find(s=>s.orderNo===n));
