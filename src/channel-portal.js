@@ -99,8 +99,7 @@ function earningsOrderHistory(order,data,prepaid){
       esc(r.status),portalNumber(r.amount),legs.map(link).join('<br>')||'—'];
   });
   const section=(title,body)=>'<section class="portal-original-section"><h4>'+title+'</h4>'+body+'</section>';
-  return section('原单全部收退款',portalAmounts([['二级应付',prepaid.due],['一级已收',prepaid.received],['已退二级',prepaid.refunded],
-      ['待退二级',prepaid.outstanding]])+journal(['receipt','repay']))+
+  return section('原单全部收退款',portalAmounts([['二级应付',prepaid.due],['待退二级',prepaid.outstanding]])+journal(['receipt','repay']))+
     section('本单一级预存款',portalAmounts([['一级采购货款',prepaid.cost-prepaid.fees],['订单费用',prepaid.fees],
       ['本单冻结',prepaid.reserved],['平台已扣',prepaid.charged],['平台已退',prepaid.credits]])+journal(['hold','release','charge','credit']))+
     (refundRows.length?section('售后退款记录',portalTable(['售后单号','退款项目','状态','退款金额','关联流水'],refundRows,'',false)):'');
@@ -116,11 +115,16 @@ function portalOriginal(order,button,prepaid,earnings=null){
     reconciliation=earningsOrderSummary([prepaid],true);
     if(prepaid.stage==='held')reconciliation+='<p class="earnings-order-note" data-earnings-timing>预存款已冻结，运营审核扣款时才确认本单收益。</p>';
     if(prepaid.outstanding>0)reconciliation+='<p class="earnings-order-note" data-earnings-timing><span>待退给下级</span> <b>'+channelMoney(prepaid.outstanding)+
-      '</b> · <span>实际退款登记后，下级实际支付才会减少。</span></p>';
+      '</b> · <span>登记实际退款后，已退金额才会增加。</span></p>';
     const goodsPaid=prepaid.due-prepaid.fees,goodsCost=prepaid.cost-prepaid.fees;
-    goodsBasis='<div class="earnings-goods-basis" data-earnings-goods-basis><p><span>下级商品成交额</span> '+channelMoney(goodsPaid)+
+    const price=(key,label,value)=>'<span>'+label+'</span> <b data-earnings-price="'+key+'">'+channelMoney(value)+'</b>';
+    const fees=Number.isSafeInteger(prepaid.operationFee) && Number.isSafeInteger(prepaid.logisticsFee)
+      ?price('operationFee','操作费',prepaid.operationFee)+' + '+price('logisticsFee','物流费',prepaid.logisticsFee)
+      :price('fees','订单费用',prepaid.fees);
+    goodsBasis='<div class="earnings-goods-basis" data-earnings-goods-basis><p>'+price('goods','商品金额',goodsPaid)+' + '+fees+' = '+price('due','下单应付',prepaid.due)+'</p>'+
+      '<p><span>下级商品成交额</span> '+channelMoney(goodsPaid)+
       ' − <span>我的平台采购额</span> '+channelMoney(goodsCost)+' = <span>商品差价</span> <b>'+earningsMoney(goodsPaid-goodsCost)+'</b></p>'+
-      '<p><span>双方订单费用各</span> <b>'+channelMoney(prepaid.fees)+'</b> · <span>按下单时锁定的单价与数量计算。两端同额的订单费用不产生收益。</span></p></div>';
+      '<p>按下单时锁定的单价与数量计算。两端同额的订单费用不产生收益。</p></div>';
   }
   showDrawer(statement?'渠道收益':'My Portal',order.orderNo,'<div id="portal-original" tabindex="0"><dl class="portal-order-meta">'+fields.map(([k,v])=>
     '<div><dt>'+k+'</dt><dd>'+esc(v||'—')+'</dd></div>').join('')+'</dl>'+reconciliation+'<section class="portal-original-section"><h4>订单商品</h4>'+

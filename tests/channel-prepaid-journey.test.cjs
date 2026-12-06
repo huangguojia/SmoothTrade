@@ -21,7 +21,7 @@ async function setup(origin,password){
   return {admin,ops,a,finance,b,parentId,vendors,post,draft,review,child};
 }
 async function journey(origin,password,root){
-  const {ops,a,finance,b,parentId,vendors,post,draft,review}=await setup(origin,password);
+  const {admin,ops,a,finance,b,parentId,vendors,post,draft,review}=await setup(origin,password);
   const create=(ref)=>({order:{...draft,referenceNo:ref},requestId:randomUUID()});
   const intake=(cmd,status)=>b('orders/actions/create',cmd,status);
   const bank=(reference,amount)=>({reference,amount,voucher:'V-'+reference});
@@ -89,6 +89,7 @@ async function journey(origin,password,root){
   const get=async(api)=>(await view(api)).walletSales.find(s=>s.orderNo===no);
   for(const api of [finance,a]){
     const s=await get(api);assert.deepEqual([s.due,s.received,s.charged,s.net,s.reserved],[3900,3900,3300,600,0]);
+    assert.deepEqual([s.due-s.fees,s.operationFee,s.logisticsFee],[3600,300,0]);
   }
   await ship(no);
   await post(b,'refund',{orderNo:no,kind:'goods',sku:'CH-A',qty:1,reason:'退一件'});
@@ -197,6 +198,17 @@ async function journey(origin,password,root){
   await post(a,'parent_refund',{id:feeId,...bank('FEE-1',1)});
   await funds(3400,0);
   assert.deepEqual([(await get(a)).net,(await get(finance)).credits,(await get(b)).refunded],[400,1100,1300]);
+  // A new tariff changes only later orders, and a logistics charge is never labeled as an operation fee.
+  const firstItem=(await get(a)).items[0];
+  await admin('category-fees',{category:firstItem.category,expected:{operation:3,logistics:0,currency:'USD'},
+    settings:{operation:1.25,logistics:2.50},reason:'核对新旧订单费用明细'});
+  const mixedFeesOrder=create('分项费用');
+  mixedFeesOrder.order.items=[{sku:firstItem.sku,qty:1}];
+  const [mixedNo]=(await intake(mixedFeesOrder)).orderNos;
+  const mixed=(await view(a)).walletSales.find(s=>s.orderNo===mixedNo);
+  assert.deepEqual([mixed.due-mixed.fees,mixed.operationFee,mixed.logisticsFee,mixed.due,mixed.received],[1200,125,250,1575,0]);
+  const original=await get(a);
+  assert.deepEqual([original.operationFee,original.logisticsFee,original.due],[300,0,3900]);
   console.log('PASS $39 prepaid, $33 reserved/debited, $12 retail / $10 wholesale return, $4 net; legacy payout, insufficient funds, retries, rejection and cancellation');
 }
 module.exports={setup,journey};

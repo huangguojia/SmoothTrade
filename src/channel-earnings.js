@@ -15,24 +15,27 @@ function earningsOrderLink(no,entry){
   return no?'<button type="button" class="channel-order-link" data-channel-parent-order="'+esc(no)+'"'+
     (entry?' data-earnings-entry="'+esc(entry)+'"':'')+'>'+esc(no)+'</button>':'—';
 }
-const earningsOrderLabels={retailNet:'下级实际支付',platformNet:'平台实际扣款',net:'本单净收益'};
+const earningsOrderLabels={received:'下单实付',refunded:'已退金额',retailNet:'退款后实付',platformNet:'平台实际扣款',net:'本单净收益'};
 function earningsOrderSummary(orders,detail=false){
   const totals=channelOrderReconciliation(orders);
   const amount=key=>'<span data-earnings-part="'+key+'">'+earningsMoney(totals[key])+'</span>';
-  const row=(key,first,amountKey,second,deductionKey)=>'<div><dt>'+earningsOrderLabels[key]+'</dt><dd><strong data-earnings-value="'+key+'">'+
-    earningsMoney(totals[key])+'</strong><small><span>'+first+'</span> '+amount(amountKey)+' − <span>'+second+'</span> '+amount(deductionKey)+'</small></dd></div>';
+  const difference=(first,amountKey,second,deductionKey)=>'<small><span>'+first+'</span> '+amount(amountKey)+' − <span>'+second+'</span> '+amount(deductionKey)+'</small>';
+  const row=(key,formula='')=>'<div><dt>'+earningsOrderLabels[key]+'</dt><dd><strong data-earnings-value="'+key+'">'+
+    earningsMoney(totals[key])+'</strong>'+formula+'</dd></div>';
   return '<section class="earnings-order-summary" '+(detail?'data-earnings-order-detail':'data-earnings-order-totals')+'><h4>'+
     (detail?'本单对账':'所列订单合计')+'</h4><dl>'+
-    row('retailNet','下级已付','received','已退下级','refunded')+
-    row('platformNet','平台已扣','charged','平台已退','credits')+
-    row('net',earningsKinds.confirmed,'gross',earningsKinds.reversed,'reversal')+'</dl></section>';
+    row('received')+row('refunded')+
+    row('retailNet',difference(earningsOrderLabels.received,'received',earningsOrderLabels.refunded,'refunded'))+
+    row('platformNet',difference('平台已扣','charged','平台已退','credits'))+
+    row('net',difference(earningsKinds.confirmed,'gross',earningsKinds.reversed,'reversal'))+'</dl></section>';
 }
 function earningsOrderTable(orders){
-  return earningsOrderSummary(orders)+portalTable(['系统订单号','二级分销商',earningsOrderLabels.retailNet,earningsOrderLabels.platformNet,earningsOrderLabels.net,'状态'],orders.map(order=>{
+  return earningsOrderSummary(orders)+portalTable(['系统订单号','二级分销商',...Object.values(earningsOrderLabels),'状态'],orders.map(order=>{
     const work=order.status==='待一级确认收款'?'确认收款':order.outstanding>0?'登记退款':'';
     const button=work?'<button type="button" class="channel-order-link" data-earnings-work-order="'+esc(order.orderNo)+'">'+work+'</button>':'';
     return [earningsOrderLink(order.orderNo)+'<small class="portal-wallet-note">'+esc(order.day||'—')+'</small>',earningsChild(order),
-      earningsMoney(order.retailNet),earningsMoney(order.platformNet),'<strong>'+earningsMoney(order.net)+'</strong>',
+      earningsMoney(order.received),earningsMoney(order.refunded),'<strong>'+earningsMoney(order.retailNet)+'</strong>',
+      earningsMoney(order.platformNet),'<strong>'+earningsMoney(order.net)+'</strong>',
       '<span>'+esc(order.status)+'</span>'+button];
   }),'符合条件的订单 0 笔',false);
 }

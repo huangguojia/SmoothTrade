@@ -2062,21 +2062,21 @@ B 净支付	B net payment	Pago neto de B
 银行流水号	Bank transaction ID	ID de la transacción bancaria
 金额为原单截至当前累计	Amounts are order totals to date	Los importes son los totales acumulados del pedido
 个下级	direct distributors	distribuidores directos
-下级实际支付	Actual payment from B	Pago efectivo de B
+下单实付	Amount paid for the order	Importe pagado por el pedido
+已退金额	Amount already refunded	Importe ya reembolsado
+退款后实付	Paid after refunds	Pago tras reembolsos
 平台实际扣款	Actual platform charge	Cargo efectivo de la plataforma
 本单对账	Reconciliation for this order	Conciliación del pedido
 所列订单合计	Totals for listed orders	Totales de los pedidos mostrados
-下级已付	Paid by B	Pagado por B
-已退下级	Refunds paid to B	Reembolsos abonados a B
 下级商品成交额减我的平台采购额，审核扣款时计入。	Sales to B minus my purchase cost, recognized when the platform approves and charges the order.	Ventas a B menos mi coste de compra, reconocido al aprobar y cobrar el pedido.
 按应退下级金额减平台退回金额，在平台退款时扣回。	Amount due back to B minus the platform credit, reversed when the platform issues the credit.	Importe a devolver a B menos el abono de la plataforma, descontado al emitirse el abono.
 预存款已冻结，运营审核扣款时才确认本单收益。	Prepaid funds are on hold. Earnings are recognized when operations approves and the platform charges the order.	El saldo está reservado. La ganancia se reconoce cuando operaciones aprueba el pedido y la plataforma efectúa el cargo.
 待退给下级	Still due back to B	Pendiente de devolución a B
-实际退款登记后，下级实际支付才会减少。	Actual payment from B decreases when the refund is recorded as paid.	El pago efectivo de B disminuye cuando se registra la devolución efectuada.
+登记实际退款后，已退金额才会增加。	The refunded amount increases when the refund is recorded as paid.	El importe reembolsado aumenta cuando se registra la devolución efectuada.
 下级商品成交额	Goods sold to B	Venta de mercancía a B
 我的平台采购额	My purchase cost on the platform	Mi coste de compra en la plataforma
 商品差价	Margin on goods	Margen por diferencia de precios
-双方订单费用各	Order fee on each side	Gasto del pedido en cada lado
+下单应付	Original amount due	Importe del pedido al comprar
 我的采购单价	My purchase price per unit	Mi precio de compra por unidad
 我卖给下级的单价	My unit price to B	Mi precio de venta a B por unidad
 按下单时锁定的单价与数量计算。两端同额的订单费用不产生收益。	Calculated using the unit prices and quantities locked when the order was placed. Identical order fees on both sides contribute no earnings.	Se calcula con los precios unitarios y las cantidades fijados al crear el pedido. Los gastos idénticos en ambos lados no generan ganancias.

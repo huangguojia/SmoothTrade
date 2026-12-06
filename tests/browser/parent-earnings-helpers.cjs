@@ -1,7 +1,8 @@
 const assert=require('node:assert/strict');
 const {go,dollar}=require('./workspace-helpers.cjs');
 
-const reconciliationLabels=[['retailNet','下级实际支付'],['platformNet','平台实际扣款'],['net','本单净收益']];
+const reconciliationLabels=[['received','下单实付'],['refunded','已退金额'],['retailNet','退款后实付'],
+  ['platformNet','平台实际扣款'],['net','本单净收益']];
 
 async function checkReconciliationSummary(summary,amounts,breakdowns){
   await summary.waitFor();
@@ -10,14 +11,15 @@ async function checkReconciliationSummary(summary,amounts,breakdowns){
     assert.equal(await summary.locator('[data-earnings-value="'+key+'"]').innerText(),dollar(amounts[i]),label);
   }
   if(breakdowns){
-    assert.deepEqual(await summary.locator('dd small').allTextContents(),[
-      '下级已付 '+dollar(breakdowns[0])+' − 已退下级 '+dollar(breakdowns[1]),
+    const formulas=await summary.locator('small:has([data-earnings-part])').allTextContents();
+    assert.deepEqual(formulas,[
+      '下单实付 '+dollar(breakdowns[0])+' − 已退金额 '+dollar(breakdowns[1]),
       '平台已扣 '+dollar(breakdowns[2])+' − 平台已退 '+dollar(breakdowns[3]),
       '订单新增收益 '+dollar(breakdowns[4])+' − 退款扣回的收益 '+dollar(breakdowns[5])
     ]);
   }
 }
-async function checkListedOrder(page,no,amounts,breakdowns,{goodsBasis,timing}={}){
+async function checkListedOrder(page,no,amounts,breakdowns,{goodsBasis,prices,timing}={}){
   const table=page.locator('[data-earnings-results] table');
   const link=table.locator('[data-channel-parent-order="'+no+'"]');
   const row=table.locator('tbody tr').filter({has:page.locator('[data-channel-parent-order="'+no+'"]')});
@@ -32,7 +34,11 @@ async function checkListedOrder(page,no,amounts,breakdowns,{goodsBasis,timing}={
   if(goodsBasis){
     const text=await detail.locator('[data-earnings-goods-basis]').innerText();
     assert(text.includes(goodsBasis));
-    assert(text.includes('双方订单费用各 $3.00'));
+  }
+  if(prices){
+    for(const [key,amount] of Object.entries(prices)){
+      assert.equal(await detail.locator('[data-earnings-price="'+key+'"]').innerText(),dollar(amount),no+' '+key);
+    }
   }
   if(timing)assert.match(await detail.locator('[data-earnings-timing]').innerText(),timing);
   await page.locator('#close-drawer').click();

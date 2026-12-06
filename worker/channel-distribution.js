@@ -98,6 +98,11 @@ function channelSales(state) {
       gross,reversal,refundAmount,paid,net,available,status:voided?'已取消':held?'退款处理中':!eligible?'待满足结算条件':available<0?'待抵扣':available>0?'待结算':'已结清'};
     if (sale.model==='prepaid') {
       const f=sale.funding,posted=ref.filter(r=>r.status==='已退款');
+      // Older orders can lack an itemized snapshot. Only show a split that reconciles to the frozen fee.
+      const operationFee=channelCents(receipts.operation),logisticsFee=channelCents(receipts.logisticsCharge);
+      if(Number.isFinite(h.operationFeeSnapshot) && h.operationFeeSnapshot>=0 &&
+        Number.isFinite(h.logisticsFeeSnapshot) && h.logisticsFeeSnapshot>=0 && operationFee+logisticsFee===f.fees)
+        Object.assign(result,{operationFee,logisticsFee});
       const credits=ref.filter(r=>r.creditId).reduce((n,r)=>n+r.credit,0);
       const received=(book.walletEntries||[]).filter(e=>e.orderNo===sale.orderNo && e.kind==='receipt').reduce((n,e)=>n+e.amount,0);
       const refunded=posted.reduce((n,r)=>n+r.amount,0);

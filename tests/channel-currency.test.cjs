@@ -47,3 +47,13 @@ for(const qty of [1,19999]){
   r.status='已退款';
 }
 assert.equal(walletState.channelProgram.refunds.reduce((sum,r)=>sum+r.credit,0),prepaid.funding.cost);
+
+// Trust an explicitly locked zero, but never guess missing or inconsistent historical fee components.
+const feeSummary=line=>c.channelSales({...walletState,orders:[line]})[0];
+assert.deepEqual([feeSummary(large).operationFee,feeSummary(large).logisticsFee],[0,0]);
+for(const snapshot of [{logisticsFeeSnapshot:undefined},{operationFeeSnapshot:1}]){
+  const summary=feeSummary({...large,...snapshot});
+  assert.equal(summary.fees,0);
+  assert.equal(summary.operationFee,undefined);
+  assert.equal(summary.logisticsFee,undefined);
+}
