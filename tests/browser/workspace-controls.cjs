@@ -55,7 +55,14 @@ async function act(page, item) {
 
 async function inspect(page, label) {
   const checked = new Set(), unavailable = [], pending = [[]], scheduled = new Set();
+  const initialSession = await page.evaluate(()=>Object.entries(sessionStorage));
   async function enter() {
+    // A previous path may have opened historical earnings or saved a date filter.
+    // Replay each independent click path from the same view in this test tab.
+    await page.evaluate(entries=>{
+      sessionStorage.clear();
+      for (const [key,value] of entries) sessionStorage.setItem(key,value);
+    },initialSession);
     await page.reload({waitUntil:'domcontentloaded'});
     await page.locator('#role-nav').getByRole('button',{name:label,exact:true}).click();
     await checkContent(page);
