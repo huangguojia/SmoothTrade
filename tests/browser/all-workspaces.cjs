@@ -280,6 +280,6 @@ async function audit(origin,password,root){
   assert.deepEqual(issues,[]);
 }
 
-module.exports={menus,prepare,checkContent};
+module.exports={menus,prepare,checkContent,detailButtons};
 if(require.main===module) runLocalSite(audit).then(()=>console.log('PASS all role menus, workspaces and settlement tabs on desktop and mobile'))
   .catch(e=>{console.error(e);process.exitCode=1;});

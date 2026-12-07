@@ -136,7 +136,7 @@ function portalOriginal(order,button,prepaid,earnings=null){
   if(!portalOrderTrigger?.isConnected || !button.closest('#portal-original'))portalOrderTrigger=button;
   const drawer=byId('action-drawer'),close=byId('close-drawer');
   drawer.setAttribute('role','dialog');drawer.setAttribute('aria-modal','true');drawer.setAttribute('aria-labelledby','drawer-title');
-  close.setAttribute('aria-label','关闭订单详情');drawer.scrollTop=0;close.focus();
+  close.setAttribute('aria-label','关闭订单详情');close.focus();
   if(statement){
     const original=byId('portal-original');
     const refs=new Map([...original.querySelectorAll('[data-earnings-ledger-id]')].map(el=>[el.dataset.earningsLedgerId,el]));

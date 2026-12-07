@@ -191,4 +191,5 @@ async function run(origin,password,root) {
   assert.equal(failures.length,0,failures.join('\n'));
 }
 
-runLocalSite(run).catch(error=>{console.error(error);process.exitCode=1;});
+module.exports={prepareCatalogs,accounts};
+if(require.main===module) runLocalSite(run).catch(error=>{console.error(error);process.exitCode=1;});

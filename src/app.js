@@ -5579,6 +5579,7 @@ function showDrawer(eyebrow, title, html) {
   byId("drawer-eyebrow").textContent = eyebrow;
   byId("drawer-title").textContent = title;
   byId("drawer-content").innerHTML = html;
+  byId("drawer-content").scrollTop = 0;
   byId("action-drawer").classList.add("show");
   byId("drawer-backdrop").classList.add("show");
 }
