@@ -38,6 +38,57 @@ async function checkPinned(button) {
   assert(readings.every(r => r.inBounds && r.hit && r.overflow === 'auto'), JSON.stringify(readings));
 }
 
+async function checkOverviewGestures(page, touch = false) {
+  const overview = page.locator('#workspace-content');
+  const table = overview.locator('.distributor-order-scroll');
+  await table.waitFor();
+  assert(await table.evaluate(el => el.scrollHeight - el.clientHeight <= 1), '概览中的近期订单出现了第二个纵向滚动区');
+  const owner = await overview.evaluateHandle(content => {
+    return content.clientHeight < content.scrollHeight && getComputedStyle(content).overflowY === 'auto'
+      ? content : document.scrollingElement;
+  });
+  const end = await owner.evaluate(el => el.scrollHeight - el.clientHeight);
+  if (end < 2) {
+    assert(await table.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight + 1), '概览未提供滚动，末行却在屏外');
+    await owner.dispose();
+    return; // The whole overview already fits.
+  }
+  // Start near the bottom with the wide table under the pointer. Only gestures move it from here.
+  const start = await owner.evaluate((el, end) => (el.scrollTop = Math.max(end - 45, 0)), end);
+  const point = await overview.evaluate(content => {
+    const el = content.querySelector('.distributor-order-scroll');
+    const box = el.getBoundingClientRect(), area = content.getBoundingClientRect();
+    const top = Math.max(document.querySelector('.topbar').getBoundingClientRect().bottom, area.top, box.top, 0);
+    const bottom = Math.min(innerHeight, area.bottom, box.bottom);
+    const x = Math.floor((box.left + Math.min(box.right, innerWidth)) / 2);
+    const y = Math.floor((top + bottom) / 2);
+    return {x, y, hit:el.contains(document.elementFromPoint(x, y))};
+  });
+  assert(point.hit, '近期订单的手势起点应在可见表格内 '+JSON.stringify(point));
+  const cdp = touch ? await page.context().newCDPSession(page) : null;
+  await page.mouse.move(point.x, point.y);
+  async function gesture(direction) {
+    if (!touch) return page.mouse.wheel(0, direction * 240);
+    const {x,y} = point;
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
+    for (let i=1;i<=4;i++) {
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y:y-direction*i*20}]});
+    }
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  }
+  try {
+    await gesture(1);
+    await page.waitForFunction(el => el.scrollTop >= el.scrollHeight-el.clientHeight-1, owner, {timeout:2000})
+      .catch(() => assert.fail('鼠标或触摸在近期订单内向下滚动未到页底，起点 '+start+'，应到 '+end));
+    await gesture(-1);
+    await page.waitForFunction(el => el.scrollTop < el.scrollHeight-el.clientHeight-1, owner, {timeout:2000})
+      .catch(() => assert.fail('在近期订单上向回滚动未带动概览'));
+  } finally {
+    if (cdp) await cdp.detach();
+    await owner.dispose();
+  }
+}
+
 async function run(origin, password) {
   const site = await setupCodSite(origin, password);
   await site.stock('DISTRIBUTOR-UI', 30);
@@ -49,7 +100,7 @@ async function run(origin, password) {
   await site.action(cod, 'refund', refund);
   const browser = await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined});
   try {
-    const page = await browser.newPage({locale:'zh-CN', viewport:{width:1366,height:768}});
+    const page = await browser.newPage({locale:'zh-CN', hasTouch:true, viewport:{width:1366,height:768}});
     page.setDefaultTimeout(8000);
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
@@ -71,6 +122,7 @@ async function run(origin, password) {
         assert(await loc('#workspace-content').innerText(), title);
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), title + ' ' + width);
         if (title === '我的订单' || title === '业务概览') {
+          if (title === '业务概览') await checkOverviewGestures(page, width <= 768);
           if (title === '我的订单' && height === 600) await loc('#date-mode').selectOption('range');
           await checkPinned(detail(cod));
           await detail(cod).click();
@@ -289,10 +341,15 @@ async function run(origin, password) {
       assert.equal(await overview.locator('.metric strong').allTextContents().then(v=>v.join(',')),
         '0,$0.00,$0.00,0,0,0,0');
       assert(await profile.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await checkOverviewGestures(profile);
     }
     await profile.close();
     await navigate(page,'业务概览');
     await loc('#workspace-content').getByText('代收总金额',{exact:true}).waitFor();
+    await page.setViewportSize({width:1024,height:600});
+    assert.equal(await loc('.distributor-order-scroll tbody tr').count(),5);
+    await checkOverviewGestures(page);
+    await page.setViewportSize({width:1366,height:768});
     const original=(await site.buyer('state')).state.customers[0];
     const expected=Object.fromEntries(['allowCod','codLimit','codOutstandingLimit','codShortfallCreditLimit',
       'riskLevel','codEffectiveDate','codApprovalReason'].map(k=>[k,original[k]??null]));
