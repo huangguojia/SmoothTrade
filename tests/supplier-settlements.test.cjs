@@ -238,5 +238,22 @@ const replacementLeg=(await call('/'+competing)).data.payments.find(p=>p.replace
 assert.equal((await action(competing,'confirm',supplier,{paymentId:replacementLeg.id,paymentVersion:replacementLeg.version})).status,200);
 const closedOffset=(await call('/'+competing)).data.batch;
 assert.deepEqual([closedOffset.status,closedOffset.offset_cents,closedOffset.paid_cents,closedOffset.confirmed_cents],['已结清',500,900,900]);
+// When only one order from a rejected batch is resubmitted, its history shows only that order's share.
+const refiled=await target(['OFF-B']);
+assert.equal((await action(refiled,'approve',ops,{note:'再次通过'})).status,200);
+for(const role of [supplier,ops,finance]){
+ const {reviewHistory}= (await call('/'+refiled,role)).data;
+ assert.deepEqual(reviewHistory.map(e=>[e.batchId,e.action,e.orderNos,e.offsetCents,e.note]),[
+  [mergedOffset,'approve',['OFF-B'],600,''],[mergedOffset,'reject',['OFF-B'],600,'重新核对'],[refiled,'approve',['OFF-B'],0,'再次通过']]);
+ assert.equal(new Set(reviewHistory.map(e=>e.id)).size,3);
+}
+assert.equal((await call('/'+refiled,otherSupplier)).status,404);
+// Restricted operations can see the refiled order but cannot open or read notes from the mixed-category batch.
+state.skus.push({sku:'X1',category:'Private'});state.orders.find(o=>o.orderNo==='OFF-A').sku='X1';
+db.prepare('UPDATE app_state SET payload=?,version=version+1').run(JSON.stringify(state));
+assert.equal((await call('/'+mergedOffset,ops)).status,404);
+const limited=await call('/'+refiled,ops);
+assert.equal(limited.status,200);assert.deepEqual(limited.data.reviewHistory,[]);
+assert(!JSON.stringify(limited.data).includes(mergedOffset));
 console.log('PASS return offsets: source cap, multi-order allocation, rollback, release, competing claims, fully offset and supplier/currency isolation');
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -106,6 +106,31 @@ function settlementReturnHistory(orderedItems,allocations,bankReturns,payments){
  }
  return history;
 }
+async function readSettlementReviewHistory(env,items,allItems,batches,offsets){
+ const taskIds=new Set(items.map(i=>i.task_id));
+ const visible=new Map(batches.map(b=>[b.id,b]));
+ const ordersByBatch=new Map();
+ for(const item of allItems){
+  if(!taskIds.has(item.task_id)||!visible.has(item.batch_id))continue;
+  if(!ordersByBatch.has(item.batch_id))ordersByBatch.set(item.batch_id,new Set());
+  ordersByBatch.get(item.batch_id).add(item.order_no);
+ }
+ if(ordersByBatch.size<2)return [];
+ const batchIds=JSON.stringify([...ordersByBatch.keys()]);
+ const {results}=await env.DB.prepare(`SELECT id,object_id,action,username,created_at,
+  CASE WHEN json_valid(detail) THEN json_extract(detail,'$.note') END AS note
+  FROM supplier_settlement_events WHERE object_id IN (SELECT value FROM json_each(?))
+  AND action IN ('approve','reject') ORDER BY created_at,rowid`).bind(batchIds).all();
+ const sharedOffsets=offsets.filter(o=>ordersByBatch.has(o.target_batch_id)&&taskIds.has(o.target_task_id));
+ return results.map(e=>{
+  const dateField=e.action==='approve'?'approved_at':'released_at';
+  const amount=sharedOffsets.filter(o=>o.target_batch_id===e.object_id&&o[dateField]===e.created_at)
+   .reduce((sum,o)=>sum+o.amount_cents,0);
+  return {id:e.id,batchId:e.object_id,action:e.action,username:e.username,at:e.created_at,
+   note:e.note||'',orderNos:[...ordersByBatch.get(e.object_id)].sort(),
+   offsetCents:amount,currency:visible.get(e.object_id).currency};
+ });
+}
 async function supplierSettlementsApi(req,env,u,url){
  try{
  if(!['supplier','operations','finance','admin'].includes(u.role))return json({error:'无结算权限'},403);
@@ -260,7 +285,8 @@ async function supplierSettlementsApi(req,env,u,url){
    source_order_no:visibleIds.has(o.source_batch_id)?o.source_order_no:null,source_batch_id:visibleIds.has(o.source_batch_id)?o.source_batch_id:null,
    target_order_no:visibleIds.has(o.target_batch_id)?o.target_order_no:null,target_batch_id:visibleIds.has(o.target_batch_id)?o.target_batch_id:null,
   }));
-  return json({batch:present(batch),stockReturns:returnRows(batch),returnOffsets:relatedOffsets,
+  const reviewHistory=await readSettlementReviewHistory(env,items,allItems,ownBatches.filter(b=>b.supplier_id===batch.supplier_id),offsets);
+  return json({batch:present(batch),stockReturns:returnRows(batch),returnOffsets:relatedOffsets,reviewHistory,
    offsetChoices:u.role==='operations' && batch.status==='待审核'?offsetChoices(batch):[],items:items.map(i=>{
    const rows=allocations.filter(a=>a.task_id===i.task_id);
    const offset=taskOffsets(id,i.task_id);

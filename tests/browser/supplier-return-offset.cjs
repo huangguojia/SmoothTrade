@@ -5,7 +5,7 @@ const {signIn,shipTestOrder}=require('../helpers/local-site.cjs');
 const {check,dollar}=require('./workspace-helpers.cjs');
 const {settlementTab,acknowledgeBill,createBatch,openBatch}=require('./supplier-settlement-round.cjs');
 
-async function acceptReturnOffset(origin,password,oldNo,expectedReceipt){
+async function acceptReturnOffset(origin,password,oldNo,expectedReceipt,{stopBeforePayment=false}={}){
  const names=['sup.r1.self','sup.r1.ext','operations','finance','distributor','buyer.r1@example.test'];
  const [own,ext,ops,finance,parent,buyer]=await Promise.all(names.map(n=>signIn(origin,n,password)));
  const endpoint='supplier-settlements';
@@ -82,6 +82,13 @@ async function acceptReturnOffset(origin,password,oldNo,expectedReceipt){
   await ops(actionPath,review,409);
   console.log('重复审核 HTTP 409');
   await stage('待付款',800,0,800,0);
+  if(stopBeforePayment){
+   assert.equal((await get(own,target)).payments.length,0);
+   assert.equal((await get(own,sourceId)).stockReturns[0].availableCents,0);
+   assert.deepEqual(errors,[]);
+   console.log('已抵扣未付检查点',no,target);
+   return no;
+  }
   await finance(actionPath,{action:'pay',version:(await get(finance,target)).batch.version,amount:16,reference:'UAT-R4-OVER',requestId:randomUUID()},422);
   console.log('超出剩余应付的 $16 付款 HTTP 422');
   view=await drawer(fp,'财务',target,no);
