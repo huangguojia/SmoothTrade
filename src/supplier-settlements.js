@@ -121,14 +121,15 @@ function settlementCurrencyMetrics(data,unbatched,currency){
    ${labels.map(([k,l])=>`<span>${l}<b>${money(sums[k]/100,currency)}</b></span>`).join('')}
    ${Object.hasOwn(data.stockCosts||{},currency)?`<span>累计发货采购成本<b>${data.stockCosts[currency]==null?'成本待补':money(data.stockCosts[currency]/100,currency)}</b></span>`:''}</div>`;
 }
-// Exact order lookups follow recorded orders or payment allocations. Notes remain searchable as free text.
+// Known order and bank identifiers use the ledger fields; other text can match notes.
 function settlementRowFilter(data){
  const {month,currency,due,status}=settlementFilter;
  const query=settlementFilter.q.trim().toLowerCase();
  const hasOrder=row=>row.orderNo?.toLowerCase()===query||row.orderNos?.some(no=>no.toLowerCase()===query);
- const hasReturn=row=>row.returnReferences?.some(ref=>ref.toLowerCase()===query);
+ const hasReference=row=>row.reference?.toLowerCase()===query||row.returnReferences?.some(ref=>ref.toLowerCase()===query);
  const recordedOrder=query&&[data.batches,data.available,data.legacyPayments,data.excluded,data.payments].some(rows=>rows?.some(hasOrder));
- const exactReturn=!recordedOrder&&settlementTab==='payments'&&query&&data.payments?.some(hasReturn);
+ const exactReference=!recordedOrder&&settlementTab==='payments'&&query&&
+   (data.payments?.some(hasReference)||data.legacyPayments?.some(hasReference));
  const exactOrder=recordedOrder||/^so-\d{6}-\d{4,}$/.test(query);
  return row=>{
    const date=row.dueDate||row.due_date;
@@ -136,7 +137,7 @@ function settlementRowFilter(data){
    if(currency&&row.currency!==currency)return false;
    if(due&&!(row.unpaidSchedule||[{date}]).some(s=>s.date&&(due==='已到期（含逾期）'?s.date<=data.today:settlementDueLabel(s.date)===due)))return false;
    if(settlementTab!=='available'&&status&&(status==='到账异常'?!row.issue_cents:row.status!==status))return false;
-   if(exactReturn)return hasReturn(row)||row.reference?.toLowerCase()===query;
+   if(exactReference)return hasReference(row);
    return !query||(exactOrder?hasOrder(row):JSON.stringify(row).toLowerCase().includes(query));
  };
 }

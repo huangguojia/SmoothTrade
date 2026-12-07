@@ -89,6 +89,20 @@ assert(!host.innerHTML.includes('ORIGINAL-REF'));
  const withoutOrder=rows.filter(r=>!r.orderNos);
  assert.deepEqual(withoutOrder.filter(c.settlementRowFilter({...data,payments:withoutOrder})).map(r=>r.reference),['WIRE-8','WIRE-8-OTHER']);
 }
+{
+ const payments=[{reference:'FIRST-8'},{reference:'REPAY-3',note:'补付 FIRST-8'},
+  {reference:'REPAY-1',note:'原付款 FIRST-8，补付 REPAY-3，复核旧流水 ARCHIVED-9'}];
+ const legacyPayments=[{reference:'ARCHIVED-9',note:'FIRST-8'}];
+ const data={payments,legacyPayments,batches:[],available:[],excluded:[]};
+ function results(q){
+  c.lookup=q;vm.runInContext('settlementFilter.q=lookup',c);
+  return [...payments,...legacyPayments].filter(c.settlementRowFilter(data)).map(r=>r.reference);
+ }
+ assert.deepEqual(results(' first-8 '),['FIRST-8']);
+ assert.deepEqual(results('repay-3'),['REPAY-3']);
+ assert.deepEqual(results('ARCHIVED-9'),['ARCHIVED-9']);
+ assert.deepEqual(results('补付'),['REPAY-3','REPAY-1']);
+}
 
 (async()=>{
  let drawer;

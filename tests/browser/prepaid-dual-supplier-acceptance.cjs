@@ -202,7 +202,8 @@ async function run(origin,password) {
       check(v.name+' 出库件数和成本（美分）',issues.map(r=>[r.sku,r.qty,r.costCents]),v===own?[[v.sku,2,1000]]:[]);
     }
     console.log('PASS 双供应商同一预存款订单从导入至结清',no,track1,track2);
-    const bankReturn=process.argv.includes('--offset-bank-return');
+    const secondReturn=process.argv.includes('--offset-second-return');
+    const bankReturn=secondReturn||process.argv.includes('--offset-bank-return');
     const reapprove=bankReturn||process.argv.includes('--reapprove-return');
     const withOffset=reapprove||process.argv.includes('--offset-return');
     if(process.argv.includes('--after-sale') || process.argv.includes('--receive-return') || withOffset){
@@ -215,7 +216,8 @@ async function run(origin,password) {
         if(withOffset){
           const next=await require('./supplier-return-offset.cjs').acceptReturnOffset(origin,password,no,undefined,{stopBeforePayment:reapprove});
           if(reapprove)await require('./supplier-return-reapproval.cjs').acceptReturnReapproval(origin,password,no,next,{stopAfterPayment:bankReturn});
-          if(bankReturn)await require('./supplier-return-offset-bank.cjs').acceptOffsetBankReturn(origin,password,no,next);
+          if(bankReturn)await require('./supplier-return-offset-bank.cjs').acceptOffsetBankReturn(origin,password,no,next,{stopAfterRepayment:secondReturn});
+          if(secondReturn)await require('./supplier-offset-second-return.cjs').acceptOffsetSecondReturn(origin,password,no,next);
         }
       }
     }

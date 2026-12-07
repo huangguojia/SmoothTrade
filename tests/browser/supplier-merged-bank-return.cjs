@@ -144,7 +144,7 @@ function settlementBankActions(finance,s2,id){
     await field.fill(String(amount));
     await write(finance,form.locator('[data-settlement-action="review_receipt"]'),actionPath);
   }
-  async function repay(source,ref,amount,available=amount,otherSources=[]){
+  async function repay(source,ref,amount,{available=amount,otherSources=[],note=''}={}){
     const due=await batch(finance,'财务');
     assert.equal(await due.locator('[data-settlement-action="pay"]').count(),0);
     check('本批可重付来源数',await due.locator('[data-receipt-repay]').count(),1+otherSources.length);
@@ -156,6 +156,7 @@ function settlementBankActions(finance,s2,id){
     check(source+' 可重新支付金额',[await field.inputValue(),await field.getAttribute('max')],[String(available),String(available)]);
     await field.fill(String(amount));
     await form.locator('#settlement-pay-reference').fill(ref);
+    if(note)await form.locator('#settlement-pay-note').fill(note);
     await upload(finance,ref);
     await write(finance,form.locator('[data-settlement-action="pay"]'),actionPath);
   }

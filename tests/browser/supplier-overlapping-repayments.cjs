@@ -14,7 +14,7 @@ async function acceptOverlappingRepayments({parties,finance,orders,payments,id,b
   const returns=new Map([[root,{ref:bank,parts:[3,9]}]]);
   const sum=parts=>parts[0]+parts[1];
   async function pay(wire,available,otherSources=[]){
-    await repay(wire.source.ref,wire.ref,sum(wire.parts),available,otherSources.map(w=>w.ref));
+    await repay(wire.source.ref,wire.ref,sum(wire.parts),{available,otherSources:otherSources.map(w=>w.ref)});
     wires.push(wire);
   }
   async function partial(wire){

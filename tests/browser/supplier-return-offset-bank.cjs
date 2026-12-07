@@ -6,7 +6,7 @@ const {settlementTab}=require('./supplier-settlement-round.cjs');
 const {settlementBankActions}=require('./supplier-merged-bank-return.cjs');
 const {check,dollar}=require('./workspace-helpers.cjs');
 
-async function acceptOffsetBankReturn(origin,password,sourceOrder,order){
+async function withOffsetBankCase(origin,password,sourceOrder,order,run){
  const root='supplier-settlements',original='UAT-R5-NET-8',bank='UAT-R6-RETURN-3',replacement='UAT-R6-REPAY-3';
  const names=['sup.r1.self','operations','finance','sup.r1.ext'];
  const [own,ops,finance,ext]=await Promise.all(names.map(n=>signIn(origin,n,password)));
@@ -17,7 +17,7 @@ async function acceptOffsetBankReturn(origin,password,sourceOrder,order){
  const extId=(await ext(root)).batches.find(b=>b.orderNos.includes(sourceOrder)).id;
  const detail=(api,id)=>api(root+'/'+id);
  const [start,old,rejected,other]=await Promise.all([detail(own,id),detail(own,source),detail(own,first),detail(ext,extId)]);
- const [initial]=start.payments,[item]=start.items;
+ const initial=start.payments.find(p=>p.reference===original),[item]=start.items;
  assert.equal(initial.reference,original);
  assert.deepEqual(start.reviewHistory.map(e=>e.action),['approve','reject','approve']);
  assert.deepEqual(old.returnOffsets.map(o=>[o.target_batch_id,!!o.released_at,o.amount_cents]),[[first,true,800],[id,false,800]]);
@@ -41,6 +41,15 @@ async function acceptOffsetBankReturn(origin,password,sourceOrder,order){
    if(body.action==='pay')await api(actionPath,{...body,requestId:randomUUID()},409);
    console.log('重提已办理请求',body.action,'HTTP',code);
   }
+  await run({root,id,source,first,extId,original,bank,replacement,own,finance,ext,detail,start,old,rejected,other,initial,item,sp,fp,parties,ui,postAndRetry});
+  assert.deepEqual(errors,[]);
+ }finally{await browser.close();}
+}
+
+async function acceptOffsetBankReturn(origin,password,sourceOrder,order,{stopAfterRepayment=false}={}){
+ return withOffsetBankCase(origin,password,sourceOrder,order,async ({
+  root,id,source,first,extId,original,bank,replacement,own,finance,ext,detail,start,old,rejected,other,initial,item,sp,fp,parties,ui,postAndRetry
+ })=>{
   async function stage(label,status,paid,left,arrived,returned,repaid,issue){
    for(const [role,page,api] of parties){
     const [d,from]=await Promise.all([detail(api,id),detail(api,source)]);
@@ -81,6 +90,10 @@ async function acceptOffsetBankReturn(origin,password,sourceOrder,order){
   await stage('银行退回 3','部分付款',500,300,500,300,0,0);
   await postAndRetry(fp,finance,()=>ui.repay(original,replacement,3),200);
   await stage('财务按原流水重付 3','待确认到账',800,0,500,300,300,0);
+  if(stopAfterRepayment){
+   console.log('首次重付已付未确认检查点',order,id,replacement);
+   return;
+  }
   await postAndRetry(sp,own,()=>ui.confirm(replacement),409);
   await stage('确认重付到账','已结清',800,0,800,300,300,0);
   for(const [role,page,api] of parties){
@@ -109,7 +122,7 @@ async function acceptOffsetBankReturn(origin,password,sourceOrder,order){
   }
   const outside=await ext(root);assert(!JSON.stringify(outside).includes(bank));await ext(root+'/'+id,undefined,404);
   check('外部原付款/到账/抵扣（美分）',[other.batch.paid_cents,other.batch.confirmed_cents,other.batch.offset_cents],[700,700,0]);
-  assert.deepEqual(errors,[]);console.log('PASS 第六轮',sourceOrder,source,order,id,original,bank,replacement);
- }finally{await browser.close();}
+  console.log('PASS 第六轮',sourceOrder,source,order,id,original,bank,replacement);
+ });
 }
-module.exports={acceptOffsetBankReturn};
+module.exports={acceptOffsetBankReturn,withOffsetBankCase};
