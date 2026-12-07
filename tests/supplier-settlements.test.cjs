@@ -238,6 +238,12 @@ const replacementLeg=(await call('/'+competing)).data.payments.find(p=>p.replace
 assert.equal((await action(competing,'confirm',supplier,{paymentId:replacementLeg.id,paymentVersion:replacementLeg.version})).status,200);
 const closedOffset=(await call('/'+competing)).data.batch;
 assert.deepEqual([closedOffset.status,closedOffset.offset_cents,closedOffset.paid_cents,closedOffset.confirmed_cents],['已结清',500,900,900]);
+for(const role of [supplier,ops,finance]){
+ const ledger=(await call('',role)).data.payments;
+ assert.deepEqual(ledger.filter(p=>p.returnReferences.includes('OFF-C-RETURN')).map(p=>p.reference),['OFF-C-CASH']);
+ assert.deepEqual(ledger.find(p=>p.id===replacementLeg.id).returnReferences,[]);
+}
+assert(!(await call('',otherSupplier)).data.payments.some(p=>p.returnReferences.includes('OFF-C-RETURN')));
 // When only one order from a rejected batch is resubmitted, its history shows only that order's share.
 const refiled=await target(['OFF-B']);
 assert.equal((await action(refiled,'approve',ops,{note:'再次通过'})).status,200);

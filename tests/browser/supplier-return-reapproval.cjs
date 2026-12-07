@@ -5,7 +5,7 @@ const {signIn}=require('../helpers/local-site.cjs');
 const {check,dollar}=require('./workspace-helpers.cjs');
 const {settlementTab,openBatch}=require('./supplier-settlement-round.cjs');
 
-async function acceptReturnReapproval(origin,password,sourceOrder,order){
+async function acceptReturnReapproval(origin,password,sourceOrder,order,{stopAfterPayment=false}={}){
  const root='supplier-settlements',endpoint=id=>root+'/'+id;
  const logins=['sup.r1.self','operations','finance','sup.r1.ext'];
  const [own,ops,finance,external]=await Promise.all(logins.map(n=>signIn(origin,n,password)));
@@ -93,6 +93,11 @@ async function acceptReturnReapproval(origin,password,sourceOrder,order){
   await finance(endpoint(next)+'/action',{...pay.body,requestId:randomUUID()},409);
   console.log('按原额付 16 返回 422，同笔实付 8 重放返回 200，换请求号重复付款返回 409');
   await stage('财务付款',next,'待确认到账',800,800,0,0,0,1,1);
+  if(stopAfterPayment){
+   assert.deepEqual(errors,[]);
+   console.log('重审已付未确认检查点',order,next,ref);
+   return;
+  }
   d=await drawer(sp,'供应商',next);
   const confirm=await clickPost(sp,d.locator('[data-settlement-action=confirm]'),endpoint(next)+'/action');
   await own(endpoint(next)+'/action',confirm.body,409);

@@ -78,6 +78,18 @@ assert(!host.innerHTML.includes('data-settlement-action="pay"'));
 vm.runInContext("settlementFilter.currency='CNY';renderSettlementCenter()",c);
 assert(!host.innerHTML.includes('ORIGINAL-REF'));
 
+// A known order matches its own allocations. An unused order-shaped bank number identifies actual returns.
+{
+ const bank='SO-261207-0099';
+ const rows=[{reference:'WIRE-8',returnReferences:[bank]}, {reference:'WIRE-3',note:bank},
+  {orderNos:[bank],reference:'WIRE-SAME-ORDER'}, {reference:'WIRE-8-OTHER',returnReferences:[bank]}];
+ const data={payments:rows,batches:[],available:[],legacyPayments:[],excluded:[]};
+ vm.runInContext("settlementFilter={q:'so-261207-0099',month:'',currency:'',due:'',status:''};settlementTab='payments'",c);
+ assert.deepEqual(rows.filter(c.settlementRowFilter(data)).map(r=>r.reference),['WIRE-SAME-ORDER']);
+ const withoutOrder=rows.filter(r=>!r.orderNos);
+ assert.deepEqual(withoutOrder.filter(c.settlementRowFilter({...data,payments:withoutOrder})).map(r=>r.reference),['WIRE-8','WIRE-8-OTHER']);
+}
+
 (async()=>{
  let drawer;
  c.crypto=require('node:crypto').webcrypto;

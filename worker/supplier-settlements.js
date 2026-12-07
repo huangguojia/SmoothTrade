@@ -212,10 +212,12 @@ async function supplierSettlementsApi(req,env,u,url){
     SELECT json_group_array(DISTINCT i.order_no)
     FROM supplier_settlement_allocations a JOIN supplier_settlement_items i USING(batch_id,task_id)
     WHERE a.payment_id=p.id
-  ) AS order_nos FROM supplier_settlement_payment_balances p ORDER BY p.paid_at DESC`).all()).results||[];
+  ) AS order_nos, (SELECT json_group_array(r.reference) FROM supplier_settlement_bank_returns r
+    WHERE r.payment_id=p.id) AS return_refs
+  FROM supplier_settlement_payment_balances p ORDER BY p.paid_at DESC`).all()).results||[];
   const visibleBatchIds=new Set(ownBatches.map(b=>b.id));
   const payments=paymentRows.filter(p=>visibleBatchIds.has(p.batch_id))
-    .map(({order_nos,...payment})=>({...payment,orderNos:JSON.parse(order_nos)}));
+    .map(({order_nos,return_refs,...payment})=>({...payment,orderNos:JSON.parse(order_nos),returnReferences:JSON.parse(return_refs)}));
   const stockCosts={};
   if(u.role==='supplier')for(const issue of state.supplierStockBooks?.[u.supplierId]?.issues||[]){
    if(!Number.isSafeInteger(issue.costCents) || issue.costCents<0)stockCosts[issue.currency]=null;
