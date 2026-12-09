@@ -35,9 +35,15 @@ async function run(origin, password) {
     await page.goto(origin);
     await go(page,'SKU 管理');
     await page.locator('[data-sku-review-list]').click();
+    assert(await page.locator('[data-sku-bulk-decision="approve"]').isDisabled());
+    await page.locator('[data-sku-review-select]').first().check();
+    assert.equal(await page.locator('#sku-review-selected').innerText(),'已选 1 项');
     await page.locator('#sku-review-supplier').selectOption(first.id);
+    assert.equal(await page.locator('#sku-review-selected').innerText(),'已选 0 项');
+    assert(await page.locator('[data-sku-bulk-decision="reject"]').isDisabled());
     assert.equal(await page.locator('[data-sku-review-select]').count(),prices.size);
     await page.locator('#sku-review-select-all').check();
+    assert.equal(await page.locator('#sku-review-selected').innerText(),'已选 '+prices.size+' 项');
     await page.locator('[data-sku-bulk-decision="approve"]').click();
     assert.equal(await page.locator('[data-sku-bulk-price]').count(), prices.size);
     await page.locator('[data-sku-common-price="CNY"]').fill('42');

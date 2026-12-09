@@ -8,14 +8,14 @@ const {runLocalSite,signIn,grantCustomerCategories}=require('../helpers/local-si
 const {run:completeSplitOrder}=require('../mixed-supplier-fulfillment-journey.test.cjs');
 const {go,write}=require('./workspace-helpers.cjs');
 
-const distributor='业务概览 商品与价格 创建与导入订单 我的订单 采购付款 代收返款 账户资料 分销商往来账';
+const distributor='业务概览 商品与价格 创建与导入订单 我的订单 采购付款 代收返款 分销商往来账 账户资料';
 const suppliers=['工作概览','商品与 SKU','采购入库','库存管理','订单管理','财务中心'];
 const menus={
-  admin:'全局概览 账号与角色 品类权限 专属价格 代收费率 权限矩阵 审计日志 分销商订单收费 供应商管理'.split(' '),
-  operations:['运营概览','订单管理','分销商管理','SKU 管理','供应商履约','供应商结算','报价导出','导入模板'],
-  finance:'财务概览 收款对账 代收资金 返款复核 采购成本 利润报表 异常与审计 供应商结算 渠道收益结算'.split(' '),
+  admin:'全局概览 账号与角色 品类权限 供应商管理 权限矩阵 专属价格 分销商订单收费 代收费率 审计日志'.split(' '),
+  operations:['运营概览','订单管理','供应商履约','供应商结算','SKU 管理','分销商管理','报价导出','导入模板'],
+  finance:'财务概览 收款对账 代收资金 返款复核 供应商结算 渠道收益结算 采购成本 利润报表 异常与审计'.split(' '),
   distributor:[...distributor.split(' '),'My Portal','创建下级','管理下级','下级价格总览','渠道收益'],
-  'audit.child':(distributor+' 我的充值 订单售后').split(' '),
+  'audit.child':'业务概览 商品与价格 创建与导入订单 我的订单 订单售后 采购付款 代收返款 分销商往来账 我的充值 账户资料'.split(' '),
   'sup.split.platform':suppliers,'sup.split.external':suppliers,
 };
 const pageTitles={'全局概览':'全局治理中心','专属价格':'分销商专属价格','代收费率':'代收方式与手续费','权限矩阵':'角色权限矩阵','审计日志':'全局审计日志','运营概览':'运营数据中心','报价导出':'报价与利润','财务概览':'财务控制中心','业务概览':'我的业务中心','商品与价格':'商品与专属价格'};
@@ -36,6 +36,8 @@ async function checkDrawer(page,button){
   await button.click();
   const drawer=page.locator('#action-drawer.show');
   await drawer.waitFor();
+  assert.equal(await drawer.getAttribute('role'),'dialog');
+  assert(await page.locator('#erp-shell').evaluate(el=>el.inert),'弹窗打开后背景应退出键盘顺序');
   await page.waitForFunction(()=>{
     const content=document.querySelector('#drawer-content')?.innerText.trim();
     return content && !/正在读取|首次加载中/.test(content);
@@ -128,12 +130,39 @@ async function checkContent(page){
 
 async function checkPage(page,label,username){
   const toggle=page.locator('#nav-toggle');
+  if(username==='admin' && label==='全局概览' && await toggle.isVisible()){
+    await toggle.click();
+    assert(await page.locator('.erp-shell .main').evaluate(el=>el.inert));
+    await page.keyboard.press('Escape');
+    assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+    assert(await toggle.evaluate(el=>el===document.activeElement));
+  }
   if(await toggle.isVisible() && await toggle.getAttribute('aria-expanded')==='false')await toggle.click();
   await page.locator('#role-nav').getByRole('button',{name:label,exact:true}).click();
   assert.equal(await page.locator('#role-nav [aria-current="page"]').getAttribute('title'),label);
+  assert.equal(await page.locator('#workspace-title').textContent(),label);
   assert.equal(await page.locator('#top-open-tabs button.active').getAttribute('title'),label);
   const title=await checkContent(page);
   assert.equal(title,pageTitles[label]||label);
+  if(username==='operations' && label==='订单管理' && page.viewportSize().width===390){
+    const table=page.locator('.operations-order-scroll');
+    assert(await table.evaluate(el=>el.scrollWidth>el.clientWidth && getComputedStyle(el).overflowX==='auto'));
+    const headings=await table.locator('thead th').evaluateAll(cells=>cells.map(cell=>[cell.scrollWidth,cell.clientWidth]));
+    assert(headings.every(([text,cell])=>text<=cell+1),'窄屏订单表头应可横向查阅且文字不能互相覆盖');
+  }
+  if(username==='admin' && label==='品类权限'){
+    const trigger=page.locator('[data-new-category]').first();
+    await trigger.click();
+    const close=page.locator('#close-drawer');
+    assert(await close.evaluate(el=>el===document.activeElement));
+    await page.keyboard.press('Shift+Tab');
+    assert(await page.locator('#drawer-content').evaluate(el=>el.contains(document.activeElement)));
+    await page.keyboard.press('Tab');
+    assert(await close.evaluate(el=>el===document.activeElement));
+    await page.keyboard.press('Escape');
+    assert(await trigger.evaluate(el=>el===document.activeElement));
+    assert(!await page.locator('#erp-shell').evaluate(el=>el.inert));
+  }
   const panels=[];
   if(page.viewportSize().width===1440){
     const files=await checkDownloads(page);

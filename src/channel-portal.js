@@ -134,8 +134,7 @@ function portalOriginal(order,button,prepaid,earnings=null){
     '<section class="portal-original-section"><h4>原单全部收退款</h4>'+portalMoneySummary(totals.paid,totals.refunded)+portalLedger(order.events)+'</section>')+'</div>');
   if(!byId('portal-original'))return;
   if(!portalOrderTrigger?.isConnected || !button.closest('#portal-original'))portalOrderTrigger=button;
-  const drawer=byId('action-drawer'),close=byId('close-drawer');
-  drawer.setAttribute('role','dialog');drawer.setAttribute('aria-modal','true');drawer.setAttribute('aria-labelledby','drawer-title');
+  const close=byId('close-drawer');
   close.setAttribute('aria-label','关闭订单详情');close.focus();
   if(statement){
     const original=byId('portal-original');
@@ -156,22 +155,9 @@ function portalOriginal(order,button,prepaid,earnings=null){
 }
 function restorePortalOrderFocus(){
   if(!portalOrderTrigger)return;
-  const drawer=byId('action-drawer');
-  for(const attr of ['role','aria-modal','aria-labelledby'])drawer.removeAttribute(attr);
-  byId('close-drawer').removeAttribute('aria-label');
   if(portalOrderTrigger.isConnected)portalOrderTrigger.focus({preventScroll:true});
   portalOrderTrigger=null;
 }
-document.addEventListener('keydown',e=>{
-  if(!portalOrderTrigger || !byId('portal-original') || !byId('action-drawer').classList.contains('show'))return;
-  if(e.key==='Escape'){e.preventDefault();closeDrawer();}
-  if(e.key==='Tab'){
-    const targets=[byId('close-drawer'),byId('portal-original'),...byId('portal-original').querySelectorAll('button')];
-    if(!targets.includes(document.activeElement) || (e.shiftKey?document.activeElement===targets[0]:document.activeElement===targets.at(-1))){
-      e.preventDefault();(e.shiftKey?targets.at(-1):targets[0]).focus();
-    }
-  }
-});
 function portalAmounts(fields){
   return '<div class="portal-money-summary">'+fields.map(([label,value])=>
     '<span>'+label+' <b>'+channelMoney(value)+'</b></span>').join('')+'</div>';

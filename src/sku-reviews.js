@@ -278,11 +278,11 @@ function renderSkuReviewList(filter){
     (queue?'<small>'+skuReviewChangeSummary(r)+'</small>':'')+'</div><div>'+
     status(r.status,r.status==='已通过'?'green':r.status==='已驳回'?'red':'amber')+
     ' <button class="action-button" data-sku-request="'+esc(r.id)+'">'+(currentRole==='operations'&&r.status==='待审核'?'审核':'查看')+'</button></div></article>').join('');
-  showDrawer('SKU',currentRole==='supplier'?'申请记录':'SKU 审核','<label>审核状态<select id="sku-request-filter">'+
+  showDrawer('SKU',currentRole==='supplier'?'申请记录':'SKU 审核','<div class="review-filter-group" role="group" aria-label="筛选条件"><label>审核状态<select id="sku-request-filter">'+
     ['','待审核','已通过','已驳回'].map(value=>'<option value="'+value+'" '+(filter===value?'selected':'')+'>'+(value||'全部状态')+'</option>').join('')+
-    '</select></label>'+(queue?skuReviewFilters(queue,suppliers):'')+
+    '</select></label>'+(queue?skuReviewFilters(queue,suppliers):'')+'</div>'+
     (queue&&pending.length?'<section class="sku-review-toolbar"><label><input type="checkbox" id="sku-review-select-all">全选当前待审（'+pending.length+'）</label>'+
-      '<span id="sku-review-selected"></span><button class="approve" data-sku-bulk-decision="approve">批量通过</button>'+
+      '<span id="sku-review-selected" role="status"></span><button class="approve" data-sku-bulk-decision="approve">批量通过</button>'+
       '<button class="reject" data-sku-bulk-decision="reject">批量驳回</button></section>':'')+ (list||'<p class="drawer-help">0 条申请</p>'));
   if(queue)updateSkuReviewSelection(queue,pending.length);
 }

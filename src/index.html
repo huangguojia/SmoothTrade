@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#4f46e5" />
     <title>ProfitFlow 多角色 ERP</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%236366f1'/%3E%3Cpath d='M19 48V16h15c9 0 14 5 14 12s-5 12-14 12h-7v8H19zm8-15h7c4 0 6-2 6-5s-2-5-6-5h-7v10z' fill='white'/%3E%3C/svg%3E" />
-    <link rel="stylesheet" href="./styles.css?v=122" />
+    <link rel="stylesheet" href="./styles.css?v=123" />
     <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
   </head>
   <body>
@@ -59,11 +59,9 @@
         <div class="brand">
           <div class="brand-mark" aria-hidden="true"><span>P</span><span>F</span></div>
           <div><strong>ProfitFlow</strong><span>多角色采购与分销 ERP</span></div>
+          <button type="button" id="nav-close" aria-label="关闭导航">×</button>
         </div>
         <nav class="nav" id="role-nav" aria-label="主导航"></nav>
-        <div class="nav-footer">
-          <div class="row"><span>已连接云服务</span><i class="dot-ok"></i></div>
-        </div>
       </aside>
 
       <main class="main">
@@ -96,8 +94,8 @@
 
         <section class="workspace">
           <header class="page-head">
-            <span class="eyebrow" id="workspace-eyebrow">DISTRIBUTOR WORKSPACE</span>
-            <h1 id="workspace-title">分销商工作台</h1>
+            <span id="workspace-eyebrow"></span><span id="workspace-section"></span>
+            <h1 class="visually-hidden" id="workspace-title" tabindex="-1"></h1>
           </header>
           <div id="workspace-content"></div>
         </section>
@@ -105,8 +103,8 @@
     </div>
 
     <div class="drawer-backdrop" id="drawer-backdrop"></div>
-    <aside class="drawer" id="action-drawer"><div class="drawer-head"><div><span class="eyebrow" id="drawer-eyebrow">ORDER ACTION</span><h2 id="drawer-title">处理订单</h2></div><button id="close-drawer">×</button></div><div id="drawer-content"></div></aside>
-    <div class="toast" id="toast"></div>
-    <script type="module" src="./app.js?v=119"></script>
+    <aside class="drawer" id="action-drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" inert><div class="drawer-head"><div><span class="eyebrow" id="drawer-eyebrow"></span><h2 id="drawer-title">处理订单</h2></div><button type="button" id="close-drawer" aria-label="关闭">×</button></div><div id="drawer-content"></div></aside>
+    <div class="toast" id="toast" role="status"></div>
+    <script type="module" src="./app.js?v=120"></script>
   </body>
 </html>

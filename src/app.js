@@ -120,7 +120,11 @@ function orderFxDetail(lines){
 }
 
 const roles = {
-  supplier:{name:'供应商',en:'Supplier',initial:'S',eyebrow:'SUPPLIER WORKSPACE',title:'供应商工作台',nav:[['⌂','工作概览'],['▤','商品与 SKU'],['⇣','采购入库',5],['▦','库存管理',4],['⇄','订单管理',2],['$','财务中心',3]]},
+  supplier:{name:'供应商',en:'Supplier',initial:'S',eyebrow:'SUPPLIER WORKSPACE',title:'供应商工作台',nav: [
+      ["", [[0, "工作概览"]]],
+      ["商品与库存", [[1, "商品与 SKU"], [5, "采购入库"], [4, "库存管理"]]],
+      ["履约与结算", [[2, "订单管理"], [3, "财务中心"]]],
+    ]},
   distributor: {
     name: "分销商",
     en: "Distributor",
@@ -129,19 +133,10 @@ const roles = {
     title: "分销商工作台",
     username: "distributor.demo",
     nav: [
-      ["⌂", "业务概览"],
-      ["▤", "商品与价格"],
-      ["⇧", "创建与导入订单"],
-      ["⇄", "我的订单"],
-      ["$", "采购付款"],
-      ["↩", "代收返款"],
-      ["♙", "账户资料"],
-      ["⇄", "分销商往来账"],
-      ["⌂", "My Portal", 12],
-      ["♙", "创建下级", 8],
-      ["♙", "管理下级", 14],
-      ["$", "下级价格总览", 9],
-      ["$", "渠道收益", 10],
+      ["", [[0, "业务概览"]]],
+      ["采购与订单", [[1, "商品与价格"], [2, "创建与导入订单"], [3, "我的订单"], [11, "订单售后"]]],
+      ["资金与账户", [[4, "采购付款"], [5, "代收返款"], [7, "分销商往来账"], [13, "我的充值"], [6, "账户资料"]]],
+      ["下级经营", [[12, "My Portal"], [8, "创建下级"], [14, "管理下级"], [9, "下级价格总览"], [10, "渠道收益"]]],
     ],
   },
   operations: {
@@ -152,14 +147,9 @@ const roles = {
     title: "运营工作台",
     username: "operations.demo",
     nav: [
-      ["⌂", "运营概览", 0],
-      ["⇄", "订单管理", 6],
-      ["♙", "分销商管理", 1],
-      ["▤", "SKU 管理", 3],
-      ["▤", "供应商履约", 9],
-      ["$", "供应商结算", 10],
-      ["↗", "报价导出", 7],
-      ["↓", "导入模板", 8],
+      ["", [[0, "运营概览"]]],
+      ["订单与履约", [[6, "订单管理"], [9, "供应商履约"], [10, "供应商结算"]]],
+      ["货盘与分销", [[3, "SKU 管理"], [1, "分销商管理"], [7, "报价导出"], [8, "导入模板"]]],
     ],
   },
   finance: {
@@ -170,15 +160,9 @@ const roles = {
     title: "财务工作台",
     username: "finance.demo",
     nav: [
-      ["⌂", "财务概览"],
-      ["✓", "收款对账"],
-      ["$", "代收资金"],
-      ["↩", "返款复核"],
-      ["⇣", "采购成本"],
-      ["↗", "利润报表"],
-      ["!", "异常与审计"],
-      ["$", "供应商结算"],
-      ["$", "渠道收益结算"],
+      ["", [[0, "财务概览"]]],
+      ["收付与对账", [[1, "收款对账"], [2, "代收资金"], [3, "返款复核"], [7, "供应商结算"], [8, "渠道收益结算"]]],
+      ["核算与审计", [[4, "采购成本"], [5, "利润报表"], [6, "异常与审计"]]],
     ],
   },
   admin: {
@@ -189,15 +173,10 @@ const roles = {
     title: "系统管理工作台",
     username: "admin.demo",
     nav: [
-      ["⌂", "全局概览"],
-      ["♙", "账号与角色"],
-      ["⌘", "品类权限"],
-      ["$", "专属价格"],
-      ["％", "代收费率"],
-      ["▦", "权限矩阵"],
-      ["!", "审计日志"],
-      ["$", "分销商订单收费"],
-      ["▤", "供应商管理"],
+      ["", [[0, "全局概览"]]],
+      ["账号与授权", [[1, "账号与角色"], [2, "品类权限"], [8, "供应商管理"], [5, "权限矩阵"]]],
+      ["价格与费用", [[3, "专属价格"], [7, "分销商订单收费"], [4, "代收费率"]]],
+      ["审计", [[6, "审计日志"]]],
     ],
   },
 };
@@ -237,19 +216,20 @@ function navIcon(label){
   return `<svg viewBox="0 0 24 24" aria-hidden="true">${NAV_ICONS[k]}</svg>`;
 }
 function roleNavigation(role) {
-  const nav = roles[role].nav;
-  const entries=nav.map(([, label, page], index) => ({label, page: page ?? index}));
-  if(role==='distributor'){
-    const base=entries.filter(i=>i.page<8);
-    if(db?.channelTier===2)return [...base,{label:'我的充值',page:13},{label:'订单售后',page:11}];
-    if(!db?.channelPortalEnabled)return base;
-  }
-  return entries;
+  return roles[role].nav.flatMap(([section, pages]) => pages
+    .filter(([page]) => {
+      if (role !== 'distributor' || page < 8) return true;
+      if (page === 11 || page === 13) return db?.channelTier === 2;
+      return db?.channelTier !== 2 && db?.channelPortalEnabled;
+    })
+    .map(([page, label]) => ({page, label, section})));
 }
 function renderNav(role, page) {
-  return roleNavigation(role).map(item => {
+  return roleNavigation(role).map((item, index, items) => {
+    const heading = item.section && item.section !== items[index - 1]?.section
+      ? `<p class="nav-section">${item.section}</p>` : '';
     const active = item.page === page;
-    return `<button type="button" class="nav-item${active ? ' active' : ''}" data-nav="${item.page}" title="${item.label}"${active ? ' aria-current="page"' : ''}>${navIcon(item.label)}<span>${item.label}</span></button>`;
+    return heading + `<button type="button" class="nav-item${active ? ' active' : ''}" data-nav="${item.page}" title="${item.label}"${active ? ' aria-current="page"' : ''}>${navIcon(item.label)}<span>${item.label}</span></button>`;
   }).join('');
 }
 // 顶栏「已打开页面」标签（GoodJob 导航特征：首页固定，其余可关）
@@ -920,11 +900,10 @@ function emptyState(title, hint = "", actions = "") {
 }
 const tableRefreshButton = '<button class="table-refresh-button" type="button" data-refresh-table="1" aria-label="刷新当前表格数据" title="从数据库读取最新数据"><span aria-hidden="true">↻</span> 刷新数据</button>';
 const panel = (t, s, b, a = "") => {
-  const eyebrow = { admin: "ADMIN DATA", operations: "OPERATIONS DATA", finance: "FINANCE DATA", distributor: "DISTRIBUTOR DATA", supplier: "SUPPLIER DATA" }[currentRole] || "DATA",
-    refresh = b.includes("<table") ? tableRefreshButton : "",
+  const refresh = b.includes("<table") ? tableRefreshButton : "",
     actions =
       a || refresh ? `<div class="panel-actions">${a}${refresh}</div>` : "";
-  return `<section class="panel"><div class="panel-head"><div><span class="eyebrow">${eyebrow}</span><h3>${t}</h3>${s ? `<p>${s}</p>` : ""}</div>${actions}</div>${b}</section>`;
+  return `<section class="panel"><div class="panel-head"><div><h3>${t}</h3>${s ? `<p>${s}</p>` : ""}</div>${actions}</div>${b}</section>`;
 };
 function customerOrders() {
   return db.orders.filter(
@@ -1418,12 +1397,11 @@ function dateControls(label = "时间") {
   return `<div class="date-controls"><label>${label}<select id="date-mode"><option value="day" ${dateMode === "day" ? "selected" : ""}>按日期</option><option value="week" ${dateMode === "week" ? "selected" : ""}>本周</option><option value="month" ${dateMode === "month" ? "selected" : ""}>本月</option><option value="range" ${dateMode === "range" ? "selected" : ""}>自定义区间</option><option value="all" ${dateMode === "all" ? "selected" : ""}>全部时间</option></select></label><label>开始<input id="date-start" type="date" value="${dateStart}" ${["week", "month", "all"].includes(dateMode) ? "disabled" : ""}></label><label>结束<input id="date-end" type="date" value="${dateEnd}" ${dateMode !== "range" ? "disabled" : ""}></label></div>`;
 }
 // 统一页头：有筛选才分两行（标题 / 筛选+操作），无筛选时标题与操作同排
-function pageToolbar({ eyebrow, title, desc = "", filters = "", actions = "", cls = "", actionsInHeading = false }) {
-  const head = `<div class="toolbar-title">${eyebrow ? `<span class="eyebrow">${eyebrow}</span>` : ""}<h2>${title}</h2>${desc ? `<p>${desc}</p>` : ""}</div>`,
+function pageToolbar({ title, desc = "", filters = "", actions = "", cls = "" }) {
+  const head = `<div class="toolbar-title"><h2>${title}</h2>${desc ? `<p>${desc}</p>` : ""}</div>`,
     actionsHtml = actions ? `<div class="toolbar-actions">${actions}</div>` : "";
-  return filters
-    ? `<section class="ops-toolbar ${cls}"><div class="toolbar-head">${head}${actionsInHeading ? actionsHtml : ""}</div><div class="toolbar-controls"><div class="toolbar-filters">${filters}</div>${actionsInHeading ? "" : actionsHtml}</div></section>`
-    : `<section class="ops-toolbar ${cls}"><div class="toolbar-head">${head}${actionsHtml}</div></section>`;
+  const controls = filters ? `<div class="toolbar-controls"><div role="group" aria-label="筛选条件" class="toolbar-filters">${filters}</div></div>` : "";
+  return `<section class="ops-toolbar ${cls}"><div class="toolbar-head">${head}${actionsHtml}</div>${controls}</section>`;
 }
 function opHeader(title, desc, actions = "", options = {}) {
   const cats = ["ALL", ...db.assignedCategories],
@@ -1432,7 +1410,7 @@ function opHeader(title, desc, actions = "", options = {}) {
       ? ""
       : `<label>分销商<select id="customer-filter">${customers.map((c) => `<option ${c === currentCustomer ? "selected" : ""} value="${esc(c)}">${c === "ALL" ? "全部分销商" : esc(c)}</option>`).join("")}</select></label>`,
     filters = `${options.hideDates ? "" : dateControls()}${customerFilter}${options.hideCategory ? "" : `<label>品类<select id="category-filter">${cats.map((c) => `<option ${c === currentCategory ? "selected" : ""} value="${c}">${c === "ALL" ? "全部已分配品类" : c}</option>`).join("")}</select></label>`}${options.filters || ""}`;
-  return pageToolbar({ eyebrow: currentRole === "supplier" ? "SUPPLIER WORKSPACE" : "OPERATIONS CENTER", title, desc, filters, actions, cls: options.cls || "", actionsInHeading: options.actionsInHeading });
+  return pageToolbar({ title, desc, filters, actions, cls: options.cls || "" });
 }
 function importButton(type, label) {
   return `<button class="primary-button" data-import="${type}">⇧ ${label}</button><input class="file-input" id="file-${type}" type="file" accept=".xlsx,.xls,.csv" data-file="${type}">`;
@@ -1629,8 +1607,8 @@ function skuPage() {
   }
   const more = stampImagesForMaintenance().length ? moreMenu('<button type="button" class="more-menu-item" data-optimize-stamps="1">生成 Stamps 图片缩略图和预览图</button>') : "",
     search = `<label class="sku-search-control">搜索产品<input id="sku-search-input" value="${esc(skuSearch)}" placeholder="SKU / 名称 / 规格 / 分类"></label><button class="action-button secondary" data-search-sku="1">检索</button>${skuFiltersActive() ? '<button class="action-button secondary" data-clear-sku-search="1">清除筛选</button>' : ""}`,
-    actions = `<div class="sku-workspace-actions"><button class="primary-button" data-new-sku="single">＋ 新增 SKU</button>${skuBatchTools('sku')}<button class="action-button" data-sku-review-list>SKU 审核</button>${more}</div>`;
-  return `${opHeader("SKU 管理", "审核供应商提交的商品资料，也可直接新增 SKU。库存为当前供货方的可用数量。", actions, { hideCustomer: true, hideDates: true, actionsInHeading: true, cls: "sku-management-toolbar", filters: skuSupplierControls() + skuAttributeFilters() + search })}${skuResultsPanel()}`;
+    actions = `<div class="sku-workspace-actions"><button class="primary-button" data-sku-review-list>SKU 审核</button><button class="action-button secondary" data-new-sku="single">＋ 新增 SKU</button>${skuBatchTools('sku')}${more}</div>`;
+  return `${opHeader("SKU 管理", "审核供应商提交的商品资料，也可直接新增 SKU。库存为当前供货方的可用数量。", actions, { hideCustomer: true, hideDates: true, cls: "sku-management-toolbar", filters: skuSupplierControls() + skuAttributeFilters() + search })}${skuResultsPanel()}`;
 }
 function skuFiltersActive() {
   return currentCategory !== "ALL" || skuSupplierFilter !== "" || !!(skuSearch || skuClassFilter);
@@ -1685,7 +1663,7 @@ function skuResultsPanel() {
       items.map((s) => {
         const product=skuCatalog.rows?.get(s.sku);
         return [
-          `<span class="check-cell"><input class="row-check" type="checkbox" data-select-sku="${esc(s.sku)}" ${selectedSkus.has(s.sku) ? "checked" : ""}></span>`,
+          `<span class="check-cell"><input class="row-check" type="checkbox" aria-label="选择 ${esc(s.sku)}" data-select-sku="${esc(s.sku)}" ${selectedSkus.has(s.sku) ? "checked" : ""}></span>`,
           `<strong>${esc(s.sku)}</strong>`,
           skuProductCell(s),
           esc(s.category),
@@ -2350,7 +2328,7 @@ function operationsOrdersTable(groups) {
         `<div class="ops-review-payment"><span>审核</span>${reviewBadge(review)}<span>付款</span>${orderPaymentBadge(o)}</div>`,
         `<div class="order-state-stack">${fulfillmentBadge(o,g)}${logisticsBadge(o,g)}</div>${tracking}${orderFulfillmentRoute(o) !== "warehouse" ? status(fulfillmentSourceLabel(o),"blue") : ""}`,
         `${refund}${refundNotePreview(o)}`,
-        `<div class="order-next-step">${status(next.label, next.tone)}<div class="inline-actions"><button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看明细</button><button class="action-button secondary" data-view-payment-proofs="${esc(o.orderNo)}">付款凭证</button><button class="action-button secondary" data-edit-operations-order="${esc(o.orderNo)}">修改订单</button>${review==="已确认" && (orderFulfillmentRoute(o)==="supplier" || o.paymentStatus!=="已付款") && !isVoidedOrder(o) && !g.some(x=>x.trackingNo||["已发货","已签收"].includes(x.fulfillmentStatus)) ? `<button class="action-button secondary" data-fulfillment-source="${esc(o.orderNo)}">履约分配</button>` : ""}${action}</div></div>`,
+        `<div class="order-next-step">${status(next.label, next.tone)}<div class="inline-actions">${action}<button class="action-button secondary" data-order-detail="${esc(o.orderNo)}">查看明细</button><button class="action-button secondary" data-view-payment-proofs="${esc(o.orderNo)}">付款凭证</button><button class="action-button secondary" data-edit-operations-order="${esc(o.orderNo)}">修改订单</button>${review==="已确认" && (orderFulfillmentRoute(o)==="supplier" || o.paymentStatus!=="已付款") && !isVoidedOrder(o) && !g.some(x=>x.trackingNo||["已发货","已签收"].includes(x.fulfillmentStatus)) ? `<button class="action-button secondary" data-fulfillment-source="${esc(o.orderNo)}">履约分配</button>` : ""}</div></div>`,
       ];
     }),
     "distributor-order-scroll operations-order-scroll",
@@ -2419,8 +2397,9 @@ function table(headers, rows, scrollClass = "", emptyHtml = "") {
   const isMarkup = (c) =>
       /<(?:span|small|div|strong|button|a|br)\b/i.test(String(c)),
     numbered = currentRole === "distributor",
+    hasActions = ['操作', '下一步 / 操作'].includes(headers.at(-1)),
     visibleHeaders = numbered ? ["序号", ...headers] : headers;
-  return `<div class="scroll ${scrollClass}${rows.length ? "" : " is-empty"}"><table class="data-table wide${numbered ? " numbered-table" : ""}"><thead><tr>${visibleHeaders.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.length ? rows.map((r, rowIndex) => `<tr>${numbered ? `<td class="sequence-cell"><strong>${rowIndex + 1}</strong></td>` : ""}${r.map((c, i) => `<td>${i < 3 && !isMarkup(c) ? `<strong>${esc(c)}</strong>` : c}</td>`).join("")}</tr>`).join("") : `<tr><td colspan="${visibleHeaders.length}" class="empty-cell">${emptyHtml || emptyState("暂无数据", "没有符合当前条件的记录，调整筛选条件后再试。")}</td></tr>`}</tbody></table></div>`;
+  return `<div class="scroll ${scrollClass}${rows.length ? "" : " is-empty"}"><table class="data-table wide${hasActions ? " action-table" : ""}${numbered ? " numbered-table" : ""}"><thead><tr>${visibleHeaders.map((h) => `<th scope="col">${h}</th>`).join("")}</tr></thead><tbody>${rows.length ? rows.map((r, rowIndex) => `<tr>${numbered ? `<td class="sequence-cell"><strong>${rowIndex + 1}</strong></td>` : ""}${r.map((c, i) => `<td>${i < 3 && !isMarkup(c) ? `<strong>${esc(c)}</strong>` : c}</td>`).join("")}</tr>`).join("") : `<tr><td colspan="${visibleHeaders.length}" class="empty-cell">${emptyHtml || emptyState("暂无数据", "没有符合当前条件的记录，调整筛选条件后再试。")}</td></tr>`}</tbody></table></div>`;
 }
 function distributorProfile() {
   return (
@@ -2473,7 +2452,7 @@ function distributorGroups(filter = () => true) {
   );
 }
 function distributorHeader(title, desc, actions = "", showDates = true) {
-  return pageToolbar({ eyebrow: "DISTRIBUTOR CENTER", title, desc, filters: showDates ? dateControls() : "", actions, cls: "distributor-toolbar" });
+  return pageToolbar({ title, desc, filters: showDates ? dateControls() : "", actions, cls: "distributor-toolbar" });
 }
 function distributorPurchaseStage(lines) {
   const o = lines[0], review = orderReviewState(o), state = o.fulfillmentStatus;
@@ -3719,7 +3698,7 @@ function financeHeader(title, desc, actions = "") {
   const customers = ["ALL", ...db.customers.map((c) => c.name)],
     categories = ["ALL", ...new Set(db.skus.map((s) => s.category))],
     filters = `${dateControls()}<label>分销商<select id="customer-filter">${customers.map((c) => `<option value="${esc(c)}" ${c === currentCustomer ? "selected" : ""}>${c === "ALL" ? "全部分销商" : esc(c)}</option>`).join("")}</select></label><label>品类<select id="category-filter">${categories.map((c) => `<option value="${esc(c)}" ${c === currentCategory ? "selected" : ""}>${c === "ALL" ? "全部品类" : esc(c)}</option>`).join("")}</select></label>`;
-  return pageToolbar({ eyebrow: "FINANCE CONTROL CENTER", title, desc, filters, actions, cls: "finance-toolbar" });
+  return pageToolbar({ title, desc, filters, actions, cls: "finance-toolbar" });
 }
 function financeGroups(filter = () => true, cancelled = false) {
   const allowed = new Set(db.skus.filter(s=>currentCategory === "ALL" || s.category === currentCategory).map(s=>s.sku));
@@ -4240,7 +4219,7 @@ function exportFinance(type) {
   toast("财务报表已导出");
 }
 function adminHeader(title, desc, actions = "") {
-  return pageToolbar({ eyebrow: "SYSTEM GOVERNANCE", title, desc, actions, cls: "admin-toolbar" });
+  return pageToolbar({ title, desc, actions, cls: "admin-toolbar" });
 }
 function adminHome() {
   const inv = inventory(),
@@ -4793,8 +4772,10 @@ function renderRole(role, page = 0, channelContext = {}) {
   byId("role-name").textContent = d.name;
   byId("role-badge").textContent = d.en;
   byId("role-avatar").textContent = d.initial;
-  byId("workspace-eyebrow").textContent = d.eyebrow;
-  byId("workspace-title").textContent = d.title;
+  const location = roleNavigation(role).find(item => item.page === page);
+  byId("workspace-eyebrow").textContent = d.title;
+  byId("workspace-section").textContent = location?.section || '';
+  byId("workspace-title").textContent = location?.label || d.title;
   byId("signed-username").textContent = sessionUser.username;
   byId("role-nav").innerHTML = renderNav(role, page);
   renderOpenTabs(role, page);
@@ -5569,6 +5550,7 @@ function exportOrders(scope) {
 function orderRecipientSection(o) {
   return `<div class="drawer-section order-recipient-section"><h4>收件信息</h4>${[['收件人',o.recipientName],['电话',o.phone],['地址 1',o.address1],['地址 2',o.address2],['城市',o.city],['州 / 省',o.state],['邮编',o.postalCode],['国家 / 地区',o.country]].filter(([label,value])=>value||!['电话','地址 2'].includes(label)).map(([label,value])=>`<div class="detail-row"><span>${label}</span><strong>${esc(value||'—')}</strong></div>`).join('')}</div>`;
 }
+let drawerTrigger = null;
 function showDrawer(eyebrow, title, html) {
   if(typeof mayCloseSettlementPayment==='function'&&!mayCloseSettlementPayment())return;
   if(!html.includes('id="settlement-proof-list"')&&typeof resetSettlementProofs==='function')resetSettlementProofs();
@@ -5576,12 +5558,20 @@ function showDrawer(eyebrow, title, html) {
     if(!mayCloseSupplierOrderPanel())return;
     clearSupplierOrderPanel();
   }
+  const drawer = byId("action-drawer"), close = byId("close-drawer");
+  const wasOpen = drawer.classList.contains("show"), focus = document.activeElement;
+  const previousField = wasOpen && drawer.contains(focus) && byId("drawer-title").textContent === title ? focus.id : "";
+  if (!wasOpen) drawerTrigger = focus;
   byId("drawer-eyebrow").textContent = eyebrow;
   byId("drawer-title").textContent = title;
   byId("drawer-content").innerHTML = html;
   byId("drawer-content").scrollTop = 0;
-  byId("action-drawer").classList.add("show");
+  drawer.inert = false;
+  drawer.classList.add("show");
   byId("drawer-backdrop").classList.add("show");
+  byId("erp-shell").inert = true;
+  close.setAttribute("aria-label", "关闭");
+  (drawer.querySelector(previousField ? "#" + CSS.escape(previousField) : "#close-drawer") || close).focus({preventScroll:true});
 }
 function openPaymentDrawer(orderNo) {
   const lines = db.orders.filter((x) => x.orderNo === orderNo),
@@ -6133,8 +6123,16 @@ function closeDrawer() {
   if(typeof resetSettlementProofs==='function')resetSettlementProofs();
   if(typeof mayCloseSupplierOrderPanel==='function'&&!mayCloseSupplierOrderPanel())return;
   if(typeof clearSupplierOrderPanel==='function')clearSupplierOrderPanel();
-  byId("action-drawer").classList.remove("show");
+  const drawer = byId("action-drawer");
+  drawer.classList.remove("show");
+  drawer.inert = true;
+  byId("erp-shell").inert = false;
   byId("drawer-backdrop").classList.remove("show");
+  if (drawerTrigger) {
+    const target = drawerTrigger.isConnected && drawerTrigger !== document.body ? drawerTrigger : byId("workspace-title");
+    target.focus({preventScroll:true});
+    drawerTrigger = null;
+  }
   if(typeof restorePortalOrderFocus==='function')restorePortalOrderFocus();
 }
 function updateCollectionFee(orderNo, method, rate, fixed) {
@@ -6644,11 +6642,21 @@ byId("login-form").addEventListener("submit", async (e) => {
 });
 byId("logout-button").addEventListener("click", () => logout());
 // 移动端（<=720px）侧栏抽屉：汉堡按钮开合，选中或点遮罩关闭
-function setNavOpen(open) {
+function setNavOpen(open, focusTarget = byId("nav-toggle")) {
+  const wasOpen = document.body.classList.contains("nav-open");
   document.body.classList.toggle("nav-open", open);
-  const t = byId("nav-toggle");
-  if (t) t.setAttribute("aria-expanded", open ? "true" : "false");
+  byId("nav-toggle").setAttribute("aria-expanded", String(open));
+  document.querySelector(".erp-shell .main").inert = open;
+  if (open) document.querySelector('#role-nav [aria-current="page"]')?.focus();
+  else if (wasOpen) focusTarget.focus({preventScroll:true});
 }
+byId("nav-close").addEventListener("click", () => setNavOpen(false));
+document.querySelector(".sidebar").addEventListener("keydown", event => {
+  if (event.key === "Escape" && document.body.classList.contains("nav-open")) setNavOpen(false);
+});
+window.matchMedia("(max-width:720px)").addEventListener("change", event => {
+  if (!event.matches) setNavOpen(false, byId("workspace-title"));
+});
 byId("nav-toggle").addEventListener("click", () =>
   setNavOpen(!document.body.classList.contains("nav-open")),
 );
@@ -6664,7 +6672,7 @@ byId("role-nav").addEventListener("click", (e) => {
   const b = e.target.closest("[data-nav]");
   if (!b) return;
   navigateWorkspacePage(+b.dataset.nav);
-  if (window.matchMedia("(max-width:720px)").matches) setNavOpen(false);
+  if (window.matchMedia("(max-width:720px)").matches) setNavOpen(false, byId("workspace-title"));
 });
 byId("top-open-tabs").addEventListener("click", (e) => {
   const close = e.target.closest("[data-close-tab]");
@@ -6865,6 +6873,22 @@ byId("action-drawer").addEventListener("click", (e) => {
   }
 });
 byId("close-drawer").addEventListener("click", closeDrawer);
+byId("action-drawer").addEventListener("keydown", event => {
+  if (event.defaultPrevented || event.isComposing) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeDrawer();
+    return;
+  }
+  if (event.key !== "Tab") return;
+  const stops = [...event.currentTarget.querySelectorAll("button, input, select, textarea, a[href], summary, [tabindex]")]
+    .filter(el => el.tabIndex >= 0 && !el.matches(":disabled") && el.checkVisibility({visibilityProperty:true}));
+  const edge = event.shiftKey ? stops[0] : stops.at(-1);
+  if (edge && document.activeElement === edge) {
+    event.preventDefault();
+    (event.shiftKey ? stops.at(-1) : stops[0]).focus();
+  }
+});
 byId("drawer-backdrop").addEventListener("click", closeDrawer);
 byId("workspace-content").addEventListener("click", (e) => {
   const button = e.target.closest("[data-refresh-table]");

@@ -1574,3 +1574,140 @@ body.supplier-portal-mode .supplier-overview-metric strong .supplier-metric-amou
   overflow:auto;
   overscroll-behavior:contain;
 }
+
+/* Shared workbench: section, task, filter scope, then document rows. */
+.erp-shell, #action-drawer {
+  --ink:#1e293e;
+  --muted:#546177;
+  --line:#dce2eb;
+  --line-soft:#e9edf3;
+  --page:#f4f6f9;
+  --nav:#f8f9fc;
+  --surface-2:#f5f7fa;
+  --brand-strong:#3d43a0;
+  --brand:#5258b2;
+  --green:var(--brand-strong);
+  --brand-tint:#e9ebfb;
+  --soft:var(--brand-tint);
+  --brand-ring:rgba(72,79,165,.22);
+  --table-heading:#edf1f6;
+  --control-height:36px;
+  --task-title:clamp(20px,1.65vw,26px);
+}
+.visually-hidden {
+  position:absolute; width:1px; height:1px; padding:0; margin:-1px;
+  overflow:hidden; clip-path:inset(50%); white-space:nowrap;
+}
+.erp-shell { background:var(--page) }
+.erp-shell .sidebar { background:var(--nav); border-color:var(--line) }
+@media (min-width:1025px) {
+  .erp-shell { grid-template-columns:216px minmax(0,1fr) }
+}
+.erp-shell .brand-mark { width:36px; height:36px; flex-basis:36px; background:var(--ink); color:white; border:0; box-shadow:none }
+.erp-shell .brand-mark span:last-child { color:#ced2ff }
+#nav-close { display:none }
+.erp-shell .brand-mark::after { background:#a6acec }
+.erp-shell .brand:hover .brand-mark { transform:none; box-shadow:none }
+.erp-shell .brand > div:last-child strong { font-size:17px; letter-spacing:-.04em; color:var(--ink) }
+.erp-shell .nav { margin-top:2px; padding-bottom:16px }
+.erp-shell .nav-section {
+  margin:14px 10px 4px; padding-top:12px; border-top:1px solid var(--line);
+  color:var(--muted); font-weight:600; font-size:12px; line-height:1.4;
+}
+.erp-shell .nav > .nav-item { grid-template-columns:20px minmax(0,1fr); gap:10px; border-radius:6px; padding-inline:12px }
+.erp-shell .nav > .nav-item.active { box-shadow:none; color:var(--brand-strong) }
+.erp-shell .nav > .nav-item:hover, .erp-shell .nav > .nav-item:is(:hover,.active) > svg { transform:none }
+.erp-shell .nav > .nav-item.active::before { background:var(--brand-strong) }
+.erp-shell .topbar { background:var(--panel); border-color:var(--line) }
+.erp-shell .user-identity > span > span { display:inline; margin:0 }
+.erp-shell .page-head {
+  display:flex; align-items:center; flex:0 0 auto; gap:8px; margin:0 0 10px;
+  color:var(--muted); font-size:12px; font-weight:550; line-height:18px;
+}
+#workspace-section:empty { display:none }
+#workspace-section::before { content:""; display:inline-block; width:5px; height:5px; margin:0 9px 2px 0; border:solid var(--muted); border-width:1px 1px 0 0; transform:rotate(45deg) }
+#workspace-content :is(.toolbar-title,.orders-compact-head,.page-heading,.supplier-portal-heading,.earnings-report-head) h2 {
+  margin:0; color:var(--ink); font-size:var(--task-title); line-height:1.28; letter-spacing:-.025em; font-weight:700;
+}
+#workspace-content :is(.orders-compact-head,.ops-toolbar) { box-shadow:none; border:0; background:transparent; padding:0 0 8px }
+#workspace-content .toolbar-head { align-items:center }
+#workspace-content .toolbar-controls, #workspace-content .distributor-order-filters,
+#workspace-content .supplier-portal-filters, .review-filter-group {
+  border:1px solid var(--line); border-radius:8px; padding:12px; background:var(--panel);
+}
+#workspace-content :is(.toolbar-filters,.supplier-portal-filters,.distributor-order-filters) :is(input,select):not([type=checkbox]),
+#action-drawer :is(input,select,textarea):not([type=checkbox],[type=radio],[type=file]) {
+  border-color:var(--line); border-radius:6px; background:var(--surface-2); color:var(--ink);
+}
+#workspace-content :is(.toolbar-filters,.supplier-portal-filters,.distributor-order-filters) :is(input,select):focus,
+#action-drawer :is(input,select,textarea):focus-visible { border-color:var(--brand); outline:2px solid var(--brand-ring); background:var(--panel) }
+.erp-shell .primary-button, #action-drawer .approve { background:var(--brand-strong); color:white; border-radius:6px }
+.erp-shell .primary-button:hover, #action-drawer .approve:hover { background:#30367f }
+.erp-shell .primary-button.secondary-primary, .erp-shell .action-button.secondary,
+#workspace-content .table-refresh-button {
+  color:var(--text); border:1px solid var(--line); background:var(--panel); box-shadow:none;
+}
+.erp-shell .primary-button.secondary-primary:hover, .erp-shell .action-button.secondary:hover,
+#workspace-content .table-refresh-button:hover { color:var(--brand-strong); border-color:var(--brand); background:var(--surface-2) }
+#workspace-content .panel { border-color:var(--line); box-shadow:none }
+#workspace-content .panel:has(.data-table) > .panel-head h3 { font-size:15px; color:var(--ink); font-weight:650 }
+#workspace-content .scroll .data-table th, #workspace-content .supplier-table th,
+#action-drawer :is(.data-table,.supplier-table) th { background:var(--table-heading); color:#3d4960; font-weight:650 }
+:is(#workspace-content,#action-drawer) :is(table,.metric,.supplier-overview-metric,.portal-money-summary,.settlement-detail-totals) { font-variant-numeric:tabular-nums }
+#workspace-content .data-table tbody tr:focus-within td { background:var(--surface-2) }
+#workspace-content .operations-order-scroll [data-review-order-open] { background:var(--brand-strong); color:white }
+#workspace-content .operations-order-scroll .data-table td { vertical-align:top }
+@media (min-width:1200px) {
+  #workspace-content .operations-order-scroll .order-next-step { min-width:142px }
+  #workspace-content .operations-order-scroll .inline-actions { display:grid; grid-template-columns:repeat(2,max-content); gap:4px }
+}
+@media (min-width:1024px) {
+  /* Pin actions only in horizontally scrollable SKU and order lists. */
+  #workspace-content :is(.sku-attributes-scroll,.operations-order-scroll) .action-table :is(th,td):last-child:not([colspan]) {
+    position:sticky; right:0; left:auto; z-index:2; background:var(--panel); box-shadow:-1px 0 var(--line);
+  }
+  #workspace-content :is(.sku-attributes-scroll,.operations-order-scroll) .action-table th:last-child:not([colspan]) { z-index:5; background:var(--table-heading) }
+}
+@media (max-width:1023px) {
+  #workspace-content .operations-order-scroll { overflow-x:auto }
+  #workspace-content .operations-order-scroll .data-table { min-width:1020px; table-layout:auto }
+}
+#action-drawer .drawer-head { align-items:center; border-bottom:1px solid var(--line); padding-bottom:12px }
+#action-drawer .drawer-head h2 { color:var(--ink); font-size:20px; letter-spacing:-.02em }
+#close-drawer { min-width:var(--control-height); min-height:var(--control-height) }
+.review-filter-group { display:grid; gap:8px; margin:12px 0 }
+.review-filter-group label { margin:0; min-width:0 }
+.sku-review-toolbar { border-color:var(--line); gap:8px; padding:10px 0 }
+#sku-review-selected { margin-right:auto; color:var(--brand-strong); font-weight:650; font-variant-numeric:tabular-nums }
+.sku-request-row:has([data-sku-review-select]:checked),
+.settlement-content tr:has([data-settlement-select]:checked) td,
+#workspace-content tr:has([data-select-sku]:checked) td { background:var(--brand-tint) }
+#action-drawer .sku-review-toolbar button:disabled { color:var(--muted); background:var(--surface-2); opacity:1; cursor:default }
+@media (max-width:720px) {
+  body:not(.nav-open) .erp-shell .sidebar { visibility:hidden }
+  #nav-close { display:grid; place-items:center; margin-left:auto; min-width:36px; min-height:36px; border:1px solid var(--line); border-radius:6px; color:var(--ink); background:var(--panel); font-size:20px }
+  .erp-shell .topbar { position:static; row-gap:6px }
+  .erp-shell .top-core { display:grid; grid-template-columns:34px minmax(84px,1fr) minmax(0,.9fr); gap:6px }
+  .erp-shell .top-core .command { min-width:0; padding:0 4px }
+  .erp-shell .top-core .command-esc { display:none }
+  .erp-shell .top-core .top-tabs { order:0; padding:0 }
+  .erp-shell .top-actions { display:grid; grid-template-columns:auto minmax(0,1fr); width:100%; gap:6px }
+  .erp-shell .top-actions .language-picker { padding:2px 4px }
+  .erp-shell .top-actions .language-picker select { width:84px }
+  .erp-shell .user-menu { min-width:0; justify-content:flex-end; gap:4px; padding-left:0; border:0 }
+  .erp-shell .profile-entry, .erp-shell .user-identity { min-width:0 }
+  .erp-shell .user-identity b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+  .erp-shell .user-menu > button { flex-shrink:0 }
+  .erp-shell .page-head { margin-bottom:8px }
+  #workspace-content .orders-compact-head { align-items:flex-start; flex-wrap:wrap }
+  #workspace-content .ops-toolbar .toolbar-head .toolbar-actions { margin-left:0 }
+  #workspace-content .toolbar-controls { padding:8px }
+  #workspace-content .distributor-order-filters {
+    display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-block:0 8px;
+  }
+  #workspace-content .distributor-order-filters label { min-width:0; width:auto }
+  #workspace-content .distributor-order-filters .compact-date-filter { display:contents }
+  #workspace-content .distributor-order-filters .order-filter-clear { justify-self:start }
+  #workspace-content :is(#ops-order-results,#dist-order-results) .panel-head { flex-direction:row; justify-content:space-between }
+  #workspace-content :is(#ops-order-results,#dist-order-results) .panel-actions { width:auto }
+}
